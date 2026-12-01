@@ -30,4 +30,10 @@ wheels/
 .vscode/
 *.swp
 *.swo
-.DS_Store 
+.DS_Store
+
+# Upstream raw game data cache (fetched reproducibly via src/sync.py)
+data/
+.pytest_cache/
+*.spec
+

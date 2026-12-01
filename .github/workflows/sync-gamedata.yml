@@ -1,0 +1,73 @@
+name: Sync Arknights Gamedata
+
+on:
+  schedule:
+    # Run daily at 03:00 UTC (12:00 KST)
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      server:
+        description: "Target server folder (leave empty to keep lockfile server)"
+        required: false
+        default: ""
+        type: choice
+        options:
+          - ""
+          - kr
+          - cn
+          - en
+          - jp
+          - tw
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements-data.txt"
+
+      - name: Install data pipeline dependencies
+        run: pip install -r requirements-data.txt
+
+      - name: Check upstream & fetch pinned JSON tables if updated
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -n "${{ inputs.server }}" ]; then
+            python -m src.sync --update-lock --server "${{ inputs.server }}"
+          else
+            python -m src.sync --update-lock
+          fi
+
+      - name: Rebuild operator vectors & run integrity tests
+        run: |
+          python -m src.vectorizer
+          pytest tests/test_data_integrity.py -v
+
+      - name: Create Pull Request if lockfile or artifacts changed
+        uses: peter-evans/create-pull-request@v7
+        with:
+          commit-message: "chore(data): update Arknights gamedata and operator vectors"
+          title: "chore(data): update Arknights gamedata"
+          body: |
+            Automated sync from `ArknightsAssets/ArknightsGamedata`.
+
+            - Updated `gamedata.lock.json` to the latest upstream commit SHA
+            - Rebuilt `artifacts/operators.json`, `artifacts/vectors.npz`, and `artifacts/metadata.json`
+            - Verified all schema and vector integrity tests (`pytest tests/test_data_integrity.py`)
+          branch: "bot/sync-gamedata"
+          delete-branch: true
+          add-paths: |
+            gamedata.lock.json
+            artifacts/

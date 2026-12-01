@@ -1,0 +1,273 @@
+"""Synchronize pinned ArknightsGamedata files from GitHub without cloning the full repo.
+
+Usage:
+    python -m src.sync                    # Download files pinned in gamedata.lock.json
+    python -m src.sync --update-lock      # Check upstream latest commit, update lock & download
+    python -m src.sync --check-only       # Only report whether upstream has a newer commit
+    python -m src.sync --server kr        # Switch target server (kr/cn/en/jp/tw)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from src.config import DATA_DIR, DEFAULT_EXCEL_TABLES, LOCK_FILE, SUPPORTED_SERVERS
+
+GITHUB_API_BASE = "https://api.github.com"
+GITHUB_RAW_BASE = "https://raw.githubusercontent.com"
+USER_AGENT = "Stonefish-Gamedata-Sync/1.0"
+REQUEST_TIMEOUT_SEC = 60
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    updated: bool
+    previous_sha: str
+    current_sha: str
+    downloaded_files: list[Path]
+    skipped_files: list[Path]
+
+
+def _build_headers() -> dict[str, str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": USER_AGENT,
+    }
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def load_lock(lock_path: Path = LOCK_FILE) -> dict[str, Any]:
+    if not lock_path.exists():
+        raise FileNotFoundError(f"Lock file not found: {lock_path}")
+    return json.loads(lock_path.read_text(encoding="utf-8"))
+
+
+def save_lock(lock_data: dict[str, Any], lock_path: Path = LOCK_FILE) -> None:
+    lock_path.write_text(
+        json.dumps(lock_data, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def compute_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fetch_latest_commit(repo: str, branch: str) -> tuple[str, str]:
+    """Return (commit_sha, committed_at_iso) for the upstream branch HEAD."""
+    url = f"{GITHUB_API_BASE}/repos/{repo}/commits/{branch}"
+    resp = requests.get(url, headers=_build_headers(), timeout=REQUEST_TIMEOUT_SEC)
+    resp.raise_for_status()
+    payload = resp.json()
+    sha = payload["sha"]
+    committed_at = (
+        payload.get("commit", {}).get("committer", {}).get("date")
+        or payload.get("commit", {}).get("author", {}).get("date")
+        or ""
+    )
+    return sha, committed_at
+
+
+def build_raw_url(repo: str, commit_sha: str, file_path: str) -> str:
+    clean_path = file_path.lstrip("/")
+    return f"{GITHUB_RAW_BASE}/{repo}/{commit_sha}/{clean_path}"
+
+
+def local_path_for(file_path: str, data_dir: Path = DATA_DIR) -> Path:
+    return data_dir / Path(file_path)
+
+
+def download_file(url: str, dest: Path) -> str:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest.with_suffix(dest.suffix + ".tmp")
+    digest = hashlib.sha256()
+
+    with requests.get(
+        url,
+        headers={"User-Agent": USER_AGENT},
+        stream=True,
+        timeout=REQUEST_TIMEOUT_SEC,
+    ) as resp:
+        resp.raise_for_status()
+        with tmp_path.open("wb") as out:
+            for chunk in resp.iter_content(chunk_size=65536):
+                if chunk:
+                    out.write(chunk)
+                    digest.update(chunk)
+
+    tmp_path.replace(dest)
+    return digest.hexdigest()
+
+
+def rewrite_files_for_server(server: str) -> list[str]:
+    if server not in SUPPORTED_SERVERS:
+        raise ValueError(
+            f"Unsupported server '{server}'. Choose from: {', '.join(SUPPORTED_SERVERS)}"
+        )
+    return [f"{server}/gamedata/excel/{name}" for name in DEFAULT_EXCEL_TABLES]
+
+
+def sync_gamedata(
+    *,
+    lock_path: Path = LOCK_FILE,
+    data_dir: Path = DATA_DIR,
+    update_lock: bool = False,
+    force: bool = False,
+    server: str | None = None,
+    check_only: bool = False,
+) -> SyncResult:
+    lock_data = load_lock(lock_path)
+    repo = lock_data["repo"]
+    branch = lock_data.get("branch", "master")
+    previous_sha = lock_data.get("commit_sha", "")
+    current_sha = previous_sha
+    lock_changed = False
+
+    if server and server != lock_data.get("server"):
+        lock_data["server"] = server
+        lock_data["files"] = rewrite_files_for_server(server)
+        lock_data["file_hashes"] = {}
+        lock_changed = True
+
+    if update_lock or check_only:
+        latest_sha, committed_at = fetch_latest_commit(repo, branch)
+        if check_only:
+            return SyncResult(
+                updated=(latest_sha != previous_sha),
+                previous_sha=previous_sha,
+                current_sha=latest_sha,
+                downloaded_files=[],
+                skipped_files=[],
+            )
+        if latest_sha != previous_sha:
+            current_sha = latest_sha
+            lock_data["commit_sha"] = latest_sha
+            lock_data["committed_at"] = committed_at
+            lock_data["file_hashes"] = {}
+            lock_changed = True
+        elif not lock_data.get("committed_at") and committed_at:
+            lock_data["committed_at"] = committed_at
+            lock_changed = True
+
+    if not current_sha:
+        raise ValueError(
+            "commit_sha is empty in gamedata.lock.json. Run with --update-lock first."
+        )
+
+    file_hashes: dict[str, str] = dict(lock_data.get("file_hashes") or {})
+    downloaded_files: list[Path] = []
+    skipped_files: list[Path] = []
+
+    for rel_path in lock_data["files"]:
+        dest = local_path_for(rel_path, data_dir=data_dir)
+        expected_hash = file_hashes.get(rel_path)
+
+        if not force and dest.exists() and expected_hash:
+            actual_hash = compute_sha256(dest)
+            if actual_hash == expected_hash:
+                skipped_files.append(dest)
+                continue
+
+        url = build_raw_url(repo, current_sha, rel_path)
+        actual_hash = download_file(url, dest)
+
+        if expected_hash and not lock_changed and not force and actual_hash != expected_hash:
+            dest.unlink(missing_ok=True)
+            raise ValueError(
+                f"SHA-256 mismatch for {rel_path} at commit {current_sha}: "
+                f"expected {expected_hash}, got {actual_hash}"
+            )
+
+        if file_hashes.get(rel_path) != actual_hash:
+            file_hashes[rel_path] = actual_hash
+            lock_changed = True
+
+        downloaded_files.append(dest)
+
+    if lock_changed:
+        lock_data["file_hashes"] = file_hashes
+        save_lock(lock_data, lock_path)
+
+    return SyncResult(
+        updated=(current_sha != previous_sha),
+        previous_sha=previous_sha,
+        current_sha=current_sha,
+        downloaded_files=downloaded_files,
+        skipped_files=skipped_files,
+    )
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Sync pinned ArknightsGamedata JSON files into local cache."
+    )
+    parser.add_argument(
+        "--update-lock",
+        action="store_true",
+        help="Check upstream HEAD and update gamedata.lock.json if a newer commit exists.",
+    )
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Check if upstream has a newer commit without downloading or modifying files.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download all files even if local cache matches recorded hashes.",
+    )
+    parser.add_argument(
+        "--server",
+        choices=SUPPORTED_SERVERS,
+        default=None,
+        help="Switch server folder (kr, cn, en, jp, tw) and update file list.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    result = sync_gamedata(
+        update_lock=args.update_lock,
+        force=args.force,
+        server=args.server,
+        check_only=args.check_only,
+    )
+
+    if args.check_only:
+        if result.updated:
+            print(
+                f"[UPDATE AVAILABLE] {result.previous_sha[:10]} -> {result.current_sha[:10]}"
+            )
+        else:
+            print(f"[UP TO DATE] {result.current_sha[:10]}")
+        return 0
+
+    status = "UPDATED" if result.updated else "PINNED"
+    print(
+        f"[{status}] commit={result.current_sha[:10]} "
+        f"downloaded={len(result.downloaded_files)} skipped={len(result.skipped_files)}"
+    )
+    for path in result.downloaded_files:
+        print(f"  + {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
