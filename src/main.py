@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import sys
 
+from src.combat import evaluate_loadout_cycle
 from src.config import ARTIFACTS_DIR, LOCK_FILE, SUPPORTED_SERVERS
+from src.loadout import LoadoutSimilarityEngine, VALID_LOADOUT_MODES
 from src.similarity import OperatorLookupError, SimilarityEngine, VALID_VECTOR_MODES
 from src.surface import SurfaceEngine
 from src.sync import load_lock, sync_gamedata
@@ -201,12 +203,16 @@ def _cmd_detail(args: argparse.Namespace) -> int:
     ]
 
     print(f"=== {op.name} ({op.appellation}) [{op.char_id}] ===")
-    print(f"  분류: {op.rarity}★ | {prof_kr} ({sub_kr}) | {op.position}")
+    print(f"  분류: {op.rarity}★ | {prof_kr} ({sub_kr}) | {op.position} | 기본속성: {op.basic_damage_type}")
     print(
         f"  만렙(신뢰100%): HP {op.effective_hp} / ATK {op.effective_atk} / "
         f"DEF {op.effective_def} / RES {op.effective_magic_resistance:g} / "
         f"Cost {op.cost} / Block {op.block_cnt} / BAT {op.base_attack_time}s / "
-        f"DPS {op.dps_raw:.1f} / Range {op.range_tiles}칸"
+        f"Range {op.range_tiles}칸 (폭±{op.range_lateral_width}, 후방 {op.range_back_reach})"
+    )
+    print(
+        f"  화력 지표: 평타DPS {op.dps_raw:.1f} | "
+        f"최대 스킬 단일DPS {op.kit.peak_skill_dps:.1f} / 다수DPS {op.kit.peak_skill_total_dps:.1f}"
     )
     if op.trait_description:
         print(f"  특성: {op.trait_description}")
@@ -240,6 +246,17 @@ def _cmd_detail(args: argparse.Namespace) -> int:
                 f"[{sp_kr} · {st_kr} | SP {s.init_sp}/{s.sp_cost} | {dur_str}{charge_str}{rng_str}]"
             )
             print(f"     {s.description}")
+
+    if op.tokens:
+        print(f"\n[소환수 · 함정 · 지원 장치 ({len(op.tokens)}개)]")
+        for tok in op.tokens:
+            dps_s = f" | DPS {tok.dps_raw:.0f} ({tok.damage_type})" if tok.can_attack else ""
+            print(
+                f"  - {tok.name} [{tok.kind}] HP {tok.max_hp} / ATK {tok.atk} / DEF {tok.defense} / "
+                f"RES {tok.magic_resistance:g} / 저지 {tok.block_cnt} / 코스트 {tok.cost}{dps_s}"
+            )
+            if tok.description:
+                print(f"     {tok.description}")
 
     if op.modules.count > 0:
         print(f"\n[모듈 ({op.modules.count}개)]")
@@ -374,6 +391,152 @@ def _cmd_match(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_combat(args: argparse.Namespace) -> int:
+    engine = SimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    try:
+        _, a = engine.resolve_operator(args.operator_a)
+        _, b = engine.resolve_operator(args.operator_b)
+    except OperatorLookupError as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+
+    frag = args.fragile / 100.0
+    elem_frag = args.elemental_fragile / 100.0
+    ca = evaluate_loadout_cycle(
+        a,
+        skill_slot=args.skill_a,
+        enemy_def=args.enemy_def,
+        enemy_res=args.enemy_res,
+        fragile_pct=frag,
+        elemental_fragile_pct=elem_frag,
+    )
+    cb = evaluate_loadout_cycle(
+        b,
+        skill_slot=args.skill_b,
+        enemy_def=args.enemy_def,
+        enemy_res=args.enemy_res,
+        fragile_pct=frag,
+        elemental_fragile_pct=elem_frag,
+    )
+    ea, eb = ca.active, cb.active
+    ia, ib = ca.inactive, cb.inactive
+    print(
+        f"[실전 전투 비교] 적 DEF={args.enemy_def:g}, RES={args.enemy_res:g}, "
+        f"취약={args.fragile:g}%, 원소취약={args.elemental_fragile:g}%\n"
+        f"  A: {a.name} [{ea.skill_name}] ({ca.archetype})\n"
+        f"  B: {b.name} [{eb.skill_name}] ({cb.archetype})\n"
+    )
+    print(f"{'지표':<26}  {a.name:>18}  {b.name:>18}")
+    print("-" * 66)
+    print(f"{'활성 속성':<26}  {ea.damage_type:>18}  {eb.damage_type:>18}")
+    print(
+        f"{'평시(비활성) 단일 DPS':<26}  "
+        f"{('공격불가' if not ia.can_attack else f'{ia.inactive_single_dps:.1f}'):>18}  "
+        f"{('공격불가' if not ib.can_attack else f'{ib.inactive_single_dps:.1f}'):>18}"
+    )
+    print(f"{'활성 타당 ATK':<26}  {ea.active_atk_per_hit:>18.0f}  {eb.active_atk_per_hit:>18.0f}")
+    print(
+        f"{'1타 피해 (DPH)':<26}  "
+        f"{(f'{ea.hit_damage:.1f}' + (' [5%]' if ea.hit_scratch_floor else '')):>18}  "
+        f"{(f'{eb.hit_damage:.1f}' + (' [5%]' if eb.hit_scratch_floor else '')):>18}"
+    )
+    print(
+        f"{'연사 × 타겟':<26}  "
+        f"{f'{ea.hit_count}연 × {ea.max_targets}타겟':>18}  "
+        f"{f'{eb.hit_count}연 × {eb.max_targets}타겟':>18}"
+    )
+    print(f"{'활성 단일 DPS (30FPS)':<26}  {ea.single_target_dps:>18.1f}  {eb.single_target_dps:>18.1f}")
+    print(f"{'활성 다수 타겟 DPS':<26}  {ea.multi_target_dps:>18.1f}  {eb.multi_target_dps:>18.1f}")
+    print(f"{'사이클 평균 단일 DPS':<26}  {ca.cycle_single_dps:>18.1f}  {cb.cycle_single_dps:>18.1f}")
+    print(f"{'사이클 평균 다수 DPS':<26}  {ca.cycle_multi_dps:>18.1f}  {cb.cycle_multi_dps:>18.1f}")
+    print(
+        f"{'첫발동 / 주기 (가동률)':<26}  "
+        f"{f'{ca.first_cast_sec:.1f}s / {ca.cycle_sec:.1f}s ({ca.uptime*100:.0f}%)':>18}  "
+        f"{f'{cb.first_cast_sec:.1f}s / {cb.cycle_sec:.1f}s ({cb.uptime*100:.0f}%)':>18}"
+    )
+    print(
+        f"{'스킬 화력 의존도':<26}  "
+        f"{f'{ca.skill_dps_dependency*100:.0f}%':>18}  "
+        f"{f'{cb.skill_dps_dependency*100:.0f}%':>18}"
+    )
+    print(
+        f"{'평시→활성 저지':<26}  "
+        f"{f'{ia.inactive_block} -> {ea.active_block}':>18}  "
+        f"{f'{ib.inactive_block} -> {eb.active_block}':>18}"
+    )
+    print(f"{'활성 HP / DEF / RES':<26}  {f'{ea.active_hp:.0f}/{ea.active_def:.0f}/{ea.active_res:.0f}':>18}  {f'{eb.active_hp:.0f}/{eb.active_def:.0f}/{eb.active_res:.0f}':>18}")
+    if ca.token is not None or cb.token is not None:
+        ta = f"{ca.token.name}({ca.token.cycle_dps:.0f})" if ca.token else "-"
+        tb = f"{cb.token.name}({cb.token.cycle_dps:.0f})" if cb.token else "-"
+        print(f"{'소환물/장치 (사이클DPS)':<26}  {ta:>18}  {tb:>18}")
+        print(f"{'본체+소환물 합산 DPS':<26}  {ca.combined_cycle_dps:>18.1f}  {cb.combined_cycle_dps:>18.1f}")
+    return 0
+
+
+def _cmd_loadout(args: argparse.Namespace) -> int:
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    try:
+        src_lo, matches = engine.find_similar(
+            args.operator,
+            skill_slot=args.skill,
+            top_k=args.top_k,
+            mode=args.mode,
+            exclude_same_operator=not args.include_same_operator,
+            profession=args.profession,
+            rarity=args.rarity,
+            same_profession=args.same_profession,
+            exclude_same_profession=args.diff_profession,
+        )
+    except OperatorLookupError as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+
+    op = src_lo.operator
+    cyc = src_lo.cycle
+    inact = cyc.inactive
+    ev = cyc.active
+    prof_kr = PROFESSION_LABELS.get(op.profession, op.profession)
+    caps = ", ".join(src_lo.capabilities) if src_lo.capabilities else "-"
+    off_txt = "공격불가" if not inact.can_attack else f"{inact.inactive_single_dps:.0f}"
+    tok_str = ""
+    if cyc.token is not None:
+        tk = cyc.token
+        tok_str = (
+            f"  유틸리티: {tk.name} [{tk.kind}] HP {tk.active_hp:.0f} / DEF {tk.active_def:.0f} / "
+            f"저지 {tk.block_cnt} / 코스트 {tk.cost}"
+            + (f" / DPS {tk.cycle_dps:.0f} (활성 {tk.active_dps:.0f})" if tk.can_attack else "")
+            + f" | 합산DPS {cyc.combined_cycle_dps:.0f}\n"
+        )
+    print(
+        f"[로드아웃 유사도] 기준: {src_lo.display_name} [{src_lo.loadout_id}] ({cyc.archetype})\n"
+        f"  {op.rarity}★ {prof_kr} | 활성속성 {ev.damage_type} | "
+        f"평시DPS {off_txt} -> 활성DPS {ev.single_target_dps:.0f} (다수 {ev.multi_target_dps:.0f}) | "
+        f"사이클DPS {cyc.cycle_single_dps:.0f} (의존도 {cyc.skill_dps_dependency*100:.0f}%)\n"
+        f"  첫발동 {cyc.first_cast_sec:.1f}s / 주기 {cyc.cycle_sec:.1f}s (지속 {cyc.active_duration_sec:.1f}s · 가동률 {cyc.uptime*100:.0f}%) | "
+        f"저지 {inact.inactive_block}->{ev.active_block} / 사거리 {ev.active_range_tiles}칸\n"
+        f"{tok_str}"
+        f"  단독 전술 태그: {caps}\n"
+        f"  모드: {args.mode} (Top {len(matches)})\n"
+    )
+    print(
+        f"{'순위':>4}  {'유사도':>7}  {'화력':>6}  {'생존':>6}  {'운영':>6}  {'스킬':>6}  "
+        f"{'오퍼레이터':<14}  {'장착 스킬':<18}  {'레어':>4}  {'직군':<8}"
+    )
+    print("-" * 106)
+    for rank, match in enumerate(matches, start=1):
+        lo = match.loadout
+        cop = lo.operator
+        p_kr = PROFESSION_LABELS.get(cop.profession, cop.profession)
+        gs = match.group_similarities
+        print(
+            f"{rank:>4}  {match.cosine_similarity:>7.4f}  "
+            f"{gs.get('offense', 0.0):>6.3f}  {gs.get('survivability', 0.0):>6.3f}  "
+            f"{gs.get('utility', 0.0):>6.3f}  {gs.get('skill', 0.0):>6.3f}  "
+            f"{cop.name:<14}  {lo.skill_short_label:<18}  {cop.rarity:>3}★  {p_kr:<8}"
+        )
+    return 0
+
+
 def _cmd_gui(_args: argparse.Namespace) -> int:
     try:
         from src.gui import launch_gui
@@ -428,6 +591,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_det = sub.add_parser("detail", help="오퍼레이터의 스킬·재능·잠재·모듈 세부 성능 정보 출력")
     p_det.add_argument("operator", help="오퍼레이터 이름, 영문명, 또는 char_id")
     p_det.set_defaults(func=_cmd_detail)
+
+    p_cbt = sub.add_parser("combat", help="적 방어력·마법저항·취약·스킬 발동 조건에서 두 오퍼레이터 비교")
+    p_cbt.add_argument("operator_a", help="첫 번째 오퍼레이터")
+    p_cbt.add_argument("operator_b", help="두 번째 오퍼레이터")
+    p_cbt.add_argument("--skill-a", type=int, choices=(0, 1, 2, 3), default=0, help="A 스킬 슬롯 (0=평타, 1~3=S1~S3)")
+    p_cbt.add_argument("--skill-b", type=int, choices=(0, 1, 2, 3), default=0, help="B 스킬 슬롯 (0=평타, 1~3=S1~S3)")
+    p_cbt.add_argument("--enemy-def", type=float, default=500.0, help="적 방어력 (기본 500)")
+    p_cbt.add_argument("--enemy-res", type=float, default=30.0, help="적 마법 저항 (기본 30)")
+    p_cbt.add_argument("--fragile", type=float, default=0.0, help="일반 취약 % (기본 0)")
+    p_cbt.add_argument("--elemental-fragile", type=float, default=0.0, help="원소 취약 % (기본 0)")
+    p_cbt.set_defaults(func=_cmd_combat)
+
+    p_lo = sub.add_parser("loadout", help="(오퍼레이터 × 장착 스킬) 로드아웃 단위 유사도 검색")
+    p_lo.add_argument("operator", help="오퍼레이터 이름 또는 '실버애쉬 S3' / 'char_172_svrash#S3'")
+    p_lo.add_argument("--skill", type=int, choices=(0, 1, 2, 3), default=None, help="장착 스킬 슬롯 (미지정 시 최고 스킬)")
+    p_lo.add_argument("-k", "--top-k", type=int, default=10, help="상위 K개 로드아웃 출력 (기본 10)")
+    p_lo.add_argument(
+        "--mode",
+        choices=VALID_LOADOUT_MODES,
+        default="full",
+        help="full(5축전체), stats(순수스탯), offense(화력), survivability(생존), utility(운영), skill(스킬단독)",
+    )
+    p_lo.add_argument("--include-same-operator", action="store_true", help="같은 오퍼레이터의 다른 스킬도 결과에 포함")
+    p_lo.add_argument("--profession", default=None, help="특정 직군만 필터")
+    p_lo.add_argument("--rarity", type=int, choices=range(1, 7), default=None, help="특정 레어도 필터")
+    p_lo.add_argument("--same-profession", action="store_true", help="같은 직군만")
+    p_lo.add_argument("--diff-profession", action="store_true", help="다른 직군만")
+    p_lo.set_defaults(func=_cmd_loadout)
 
     p_surf = sub.add_parser("surface", help="[일반 모드] 두 오퍼레이터의 육성 면(레벨×신뢰도) 최소 거리 탐색")
     p_surf.add_argument("operator", help="기준 오퍼레이터 이름, 영문명, 또는 char_id")

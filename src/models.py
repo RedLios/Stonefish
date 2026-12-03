@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
+from src.combat import DamageType
+
 ProfessionType = Literal[
     "PIONEER",
     "WARRIOR",
@@ -18,6 +20,34 @@ ProfessionType = Literal[
 ]
 
 PositionType = Literal["MELEE", "RANGED"]
+TokenKind = Literal["COMBAT_SUMMON", "TRAP", "SUPPORT_DEVICE"]
+
+
+class TokenSummary(BaseModel):
+    """Parsed max-level stats for an operator's summon, trap, or support device (`token_*`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    kind: TokenKind = "SUPPORT_DEVICE"
+    position: str = Field(default="MELEE")
+    damage_type: DamageType = Field(default="PHYSICAL")
+    max_hp: int = Field(default=0, ge=0)
+    atk: int = Field(default=0, ge=0)
+    defense: int = Field(default=0, ge=0)
+    magic_resistance: float = Field(default=0.0, ge=0.0, le=100.0)
+    cost: int = Field(default=0, ge=0)
+    block_cnt: int = Field(default=0, ge=0)
+    base_attack_time: float = Field(default=1.0, gt=0.0)
+    respawn_time: int = Field(default=0, ge=0)
+    taunt_level: int = Field(default=0)
+    range_tiles: int = Field(default=0, ge=0)
+    is_aoe: bool = Field(default=False)
+    is_invulnerable: bool = Field(default=False)
+    can_attack: bool = Field(default=False)
+    dps_raw: float = Field(default=0.0, ge=0.0)
+    description: str = Field(default="")
 
 
 class ModuleSummary(BaseModel):
@@ -36,6 +66,43 @@ class ModuleSummary(BaseModel):
     best_aspd_bonus: float = Field(default=0.0)
 
 
+class SkillModifiers(BaseModel):
+    """Parsed stat and combat modifiers active while a skill is triggered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    atk_pct: float = Field(default=0.0)
+    atk_scale: float = Field(default=1.0, gt=0.0)
+    hit_count: int = Field(default=1, ge=1, le=20)
+    hp_pct: float = Field(default=0.0)
+    hp_flat: float = Field(default=0.0)
+    def_pct: float = Field(default=0.0)
+    def_flat: float = Field(default=0.0)
+    res_pct: float = Field(default=0.0)
+    res_flat: float = Field(default=0.0)
+    aspd_flat: float = Field(default=0.0)
+    bat_delta: float = Field(default=0.0)
+    bat_multiplier: float = Field(default=1.0, gt=0.0)
+    block_delta: int = Field(default=0)
+    max_targets: int = Field(default=1, ge=1, le=20)
+    range_forward_extend: int = Field(default=0, ge=0)
+    enemy_def_shred_flat: float = Field(default=0.0, ge=0.0)
+    enemy_def_shred_pct: float = Field(default=0.0, ge=0.0, le=1.0)
+    enemy_res_shred_flat: float = Field(default=0.0, ge=0.0)
+    enemy_res_shred_pct: float = Field(default=0.0, ge=0.0, le=1.0)
+    damage_type_override: DamageType | None = None
+    stops_attacking: bool = Field(default=False)
+    body_stops_drones_attack: bool = Field(default=False)
+    extra_drones: int = Field(default=0, ge=0, le=10)
+    aoe_all_in_range: bool = Field(default=False)
+    aoe_all_blocked: bool = Field(default=False)
+    trait_up: float = Field(default=1.0, gt=0.0)
+    zone_dps_atk_ratio: float = Field(default=0.0, ge=0.0)
+    end_burst_atk_scale: float = Field(default=0.0, ge=0.0)
+    ramp_avg_factor: float = Field(default=1.0, gt=0.0, le=1.0)
+    ep_damage_ratio: float = Field(default=0.0, ge=0.0)
+
+
 class SkillSummary(BaseModel):
     """Parsed max-level (typically M3) summary of a single operator skill."""
 
@@ -52,12 +119,15 @@ class SkillSummary(BaseModel):
     max_charge: int = Field(default=1, ge=1)
     duration: float = Field(default=0.0)  # -1 = infinite, 0 = instant, >0 = timed
     is_ammo: bool = Field(default=False)
+    ammo_count: int = Field(default=0, ge=0)
     is_infinite: bool = Field(default=False)
     is_instant: bool = Field(default=False)
     range_id: str | None = None
     range_tiles: int = Field(default=0, ge=0)
+    override_token_id: str | None = None
     description: str = Field(default="")
     blackboard: dict[str, float] = Field(default_factory=dict)
+    modifiers: SkillModifiers = Field(default_factory=SkillModifiers)
 
 
 class TalentSummary(BaseModel):
@@ -89,10 +159,14 @@ class KitProfile(BaseModel):
     avg_sp_cost: float = Field(default=0.0, ge=0.0)
     min_sp_cost: float = Field(default=0.0, ge=0.0)
     max_init_sp_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    helidrop_time: float = Field(default=0.0, ge=0.0)
+    best_uptime: float = Field(default=0.0, ge=0.0, le=1.0)
     max_duration: float = Field(default=0.0, ge=0.0)
     skill_range_expansion: float = Field(default=0.0, ge=0.0)
     max_atk_multiplier: float = Field(default=1.0, ge=0.0)
     max_target_count: float = Field(default=1.0, ge=1.0)
+    peak_skill_dps: float = Field(default=0.0, ge=0.0)
+    peak_skill_total_dps: float = Field(default=0.0, ge=0.0)
 
     has_manual_skill: float = Field(default=0.0, ge=0.0, le=1.0)
     has_auto_skill: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -177,6 +251,8 @@ class OperatorStats(BaseModel):
     attack_speed: float = Field(gt=0.0, le=500.0)
     base_attack_time: float = Field(gt=0.0, le=20.0)
     respawn_time: int = Field(ge=0, le=500)
+    taunt_level: int = Field(default=0, ge=-5, le=5)
+    basic_damage_type: DamageType = Field(default="PHYSICAL")
 
     # Trust (100% favor) bonuses
     favor_max_hp: int = Field(default=0, ge=0, le=5000)
@@ -188,12 +264,17 @@ class OperatorStats(BaseModel):
     range_id: str | None = None
     range_tiles: int = Field(default=0, ge=0, le=100)
     range_max_forward: int = Field(default=0, ge=0, le=20)
+    range_lateral_width: int = Field(default=0, ge=0, le=10)
+    range_back_reach: int = Field(default=0, ge=0, le=10)
+    range_has_blind_spot: float = Field(default=0.0, ge=0.0, le=1.0)
 
     # Module summary
     modules: ModuleSummary = Field(default_factory=ModuleSummary)
 
-    # Detailed kit info: trait, skills, talents, potentials, and structured kit profile
+    # Detailed kit info: trait, skills, talents, potentials, tokens, and structured kit profile
     trait_description: str = Field(default="")
+    trait_blackboard: dict[str, float] = Field(default_factory=dict)
+    tokens: list[TokenSummary] = Field(default_factory=list)
     skills: list[SkillSummary] = Field(default_factory=list)
     talents: list[TalentSummary] = Field(default_factory=list)
     potentials: list[PotentialSummary] = Field(default_factory=list)
@@ -207,6 +288,25 @@ class OperatorStats(BaseModel):
         if feature_name.startswith("kit."):
             return float(getattr(self.kit, feature_name[4:]))
         return float(getattr(self, feature_name))
+
+    def token_for_skill(self, skill_slot: int) -> TokenSummary | None:
+        """Return the summon/trap/device active for the given equipped skill slot, if any."""
+        if not self.tokens:
+            return None
+        by_id = {t.token_id: t for t in self.tokens}
+
+        # 1. Explicit skill-specific overrideTokenKey takes precedence (e.g. Ling S1/S2/S3, Wis'adel S3)
+        if skill_slot > 0:
+            for s in self.skills:
+                if s.slot == skill_slot and s.override_token_id:
+                    return by_id.get(s.override_token_id)
+
+        # 2. Otherwise fall back to a permanent/talent-linked token NOT exclusively bound to another skill
+        skill_bound_ids = {s.override_token_id for s in self.skills if s.override_token_id}
+        for tok in self.tokens:
+            if tok.token_id not in skill_bound_ids:
+                return tok
+        return None
 
     def get_phase_spec(self, phase: int) -> OperatorPhaseSpec:
         for spec in self.phases:
@@ -292,6 +392,26 @@ class OperatorStats(BaseModel):
     def is_ranged(self) -> float:
         return 1.0 if self.position == "RANGED" else 0.0
 
+    @computed_field
+    @property
+    def is_arts_basic(self) -> float:
+        return 1.0 if self.basic_damage_type == "ARTS" else 0.0
+
+    @computed_field
+    @property
+    def is_heal_basic(self) -> float:
+        return 1.0 if self.basic_damage_type == "HEAL" else 0.0
+
+    @computed_field
+    @property
+    def dps_per_cost(self) -> float:
+        return round(self.dps_raw / max(1, self.cost), 3)
+
+    @computed_field
+    @property
+    def hp_per_cost(self) -> float:
+        return round(self.effective_hp / max(1, self.cost), 2)
+
     @model_validator(mode="after")
     def validate_cross_fields(self) -> OperatorStats:
         if self.effective_magic_resistance > 100.0:
@@ -300,6 +420,14 @@ class OperatorStats(BaseModel):
                 f"({self.effective_magic_resistance})"
             )
         return self
+
+
+class OperatorLookupError(LookupError):
+    """Raised when an operator or loadout query cannot be uniquely resolved."""
+
+    def __init__(self, message: str, candidates: list[OperatorStats] | None = None):
+        super().__init__(message)
+        self.candidates = candidates or []
 
 
 class ArtifactMetadata(BaseModel):
@@ -314,6 +442,7 @@ class ArtifactMetadata(BaseModel):
     commit_sha: str
     committed_at: str
     operator_count: int = Field(ge=1)
+    loadout_count: int = Field(default=0, ge=0)
     stat_groups: dict[str, list[str]]
     log_features: list[str]
     group_weights: dict[str, float]

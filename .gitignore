@@ -35,5 +35,4 @@ wheels/
 # Upstream raw game data cache (fetched reproducibly via src/sync.py)
 data/
 .pytest_cache/
-*.spec
 

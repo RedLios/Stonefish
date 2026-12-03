@@ -8,11 +8,6 @@ if exist ".venv\Scripts\pythonw.exe" (
     exit /b 0
 )
 
-if exist "dist\Stonefish.exe" (
-    start "" "dist\Stonefish.exe"
-    exit /b 0
-)
-
 where pythonw >nul 2>&1
 if %errorlevel%==0 (
     start "" pythonw -m src.main gui
@@ -26,6 +21,6 @@ if %errorlevel%==0 (
     exit /b %errorlevel%
 )
 
-echo [오류] .venv, dist\Stonefish.exe, 또는 시스템 Python을 찾을 수 없습니다.
+echo [오류] .venv 또는 시스템 Python을 찾을 수 없습니다.
 pause
 exit /b 1

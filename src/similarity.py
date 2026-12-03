@@ -9,7 +9,7 @@ from typing import Literal
 import numpy as np
 
 from src.config import ARTIFACTS_DIR
-from src.models import OperatorStats
+from src.models import OperatorLookupError, OperatorStats
 from src.vectorizer import VectorBundle, load_artifacts
 
 VectorMode = Literal["full", "stats", "offense", "survivability", "utility", "kit", "custom"]
@@ -40,14 +40,6 @@ class PairwiseComparison:
     cosine_similarity_stats: float
     group_similarities: dict[str, float]
     stat_diffs_by_group: dict[str, dict[str, tuple[float, float, float]]]
-
-
-class OperatorLookupError(LookupError):
-    """Raised when an operator query cannot be uniquely resolved."""
-
-    def __init__(self, message: str, candidates: list[OperatorStats] | None = None):
-        super().__init__(message)
-        self.candidates = candidates or []
 
 
 class SimilarityEngine:

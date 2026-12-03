@@ -38,6 +38,7 @@ from src.config import (
     STAT_GROUPS,
     VECTORS_ARTIFACT,
 )
+from src.loadout import save_loadout_vectors, vectorize_loadouts
 from src.models import ArtifactMetadata, OperatorStats
 from src.parser import parse_operators_from_cache
 from src.sync import load_lock
@@ -230,6 +231,9 @@ def save_artifacts(
 
     np.savez_compressed(vectors_path, **npz_payload)
 
+    loadout_bundle = vectorize_loadouts(bundle.operators)
+    save_loadout_vectors(loadout_bundle, artifacts_dir=artifacts_dir)
+
     metadata = ArtifactMetadata(
         schema_version=SCHEMA_VERSION,
         repo=lock_data["repo"],
@@ -238,6 +242,7 @@ def save_artifacts(
         commit_sha=lock_data["commit_sha"],
         committed_at=lock_data.get("committed_at", ""),
         operator_count=len(bundle.operators),
+        loadout_count=len(loadout_bundle.loadouts),
         stat_groups=bundle.stat_groups,
         log_features=bundle.log_features,
         group_weights=bundle.group_weights,

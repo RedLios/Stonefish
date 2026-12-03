@@ -7,6 +7,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+from src.combat import (
+    DamageType,
+    classify_basic_damage_type,
+    evaluate_operator_with_skill,
+)
 from src.config import DATA_DIR, LOCK_FILE
 from src.models import (
     KitProfile,
@@ -14,8 +19,11 @@ from src.models import (
     OperatorPhaseSpec,
     OperatorStats,
     PotentialSummary,
+    SkillModifiers,
     SkillSummary,
     TalentSummary,
+    TokenKind,
+    TokenSummary,
 )
 from src.sync import load_lock
 
@@ -92,15 +100,21 @@ def parse_rarity(raw_rarity: Any) -> int:
 
 def _extract_range_geometry(
     range_id: str | None, range_table: dict[str, Any]
-) -> tuple[int, int]:
+) -> tuple[int, int, int, int, float]:
+    """Return (tile_count, max_forward, lateral_width, back_reach, has_blind_spot)."""
     if not range_id or range_id not in range_table:
-        return 0, 0
+        return 0, 0, 0, 0, 0.0
     grids = range_table[range_id].get("grids") or []
     if not grids:
-        return 0, 0
+        return 0, 0, 0, 0, 0.0
+    cols = [int(g.get("col", 0)) for g in grids]
+    rows = [int(g.get("row", 0)) for g in grids]
     tile_count = len(grids)
-    max_forward = max((int(g.get("col", 0)) for g in grids), default=0)
-    return tile_count, max(0, max_forward)
+    max_forward = max(0, max(cols))
+    lateral_width = max(abs(r) for r in rows)
+    back_reach = max(0, -min(cols))
+    has_blind_spot = 1.0 if min(cols) > 0 else 0.0
+    return tile_count, max_forward, lateral_width, back_reach, has_blind_spot
 
 
 def _extract_favor_bonuses(raw_char: dict[str, Any]) -> tuple[int, int, int, float]:
@@ -176,6 +190,484 @@ def _extract_module_summary(
     )
 
 
+_MULTI_HIT_RE = re.compile(r"(\d+)\s*(?:연\s*사격|연\s*공격|연타|회\s*연속\s*공격|연속\s*치료|연속\s*공격)")
+_EXTRA_DRONE_RE = re.compile(r"공중\s*유닛\s*\+(\d+)")
+_EP_DESC_RE = re.compile(r"공격력의\s*(\d+)%에\s*해당하는\s*(?:쇠약|소각|신경|침식|원소)\s*손상")
+_ZONE_DOT_DESC_RE = re.compile(r"초당\s*(?:[^%]{0,28})?공격력(?:의)?\s*(\d+)%")
+_AMMO_DESC_RE = re.compile(r"(?:발동\s*시\s*|장전[되는]*\s*)?(\d+)\s*발의\s*탄약|탄약\s*(\d+)\s*발(?:이\s*장전|을\s*장전)")
+_ATK_SCALE_SUFFIX_RE = re.compile(
+    r"^(?:attack@)?(?:s\d+[._])?(?:multi_|defensive_|base_)?atk_scale(?:_s?\d+)?$|^.*\[atk_scale\]\.atk_scale$"
+)
+_MAX_TARGET_SUFFIX_RE = re.compile(r"^(?:attack@)?(?:plus_)?max_target(?:_s?\d+)?$")
+
+
+def _extract_ammo_count(bb: dict[str, float], clean_desc: str) -> int:
+    """Extract ammo count for AMMO-type skills from blackboard trigger_time or description."""
+    # Prefer explicit ammo count in description when phrased as "N발의 탄약"
+    m = _AMMO_DESC_RE.search(clean_desc)
+    desc_val = 0
+    if m:
+        for grp in m.groups():
+            if grp:
+                desc_val = int(grp)
+                break
+
+    # Check blackboard trigger_time / ammo keys (handles upgraded variants like another_trigger_time)
+    bb_candidates: list[float] = []
+    for key in ("attack@another_trigger_time", "attack@trigger_time", "trigger_time", "ammo"):
+        if key in bb and 1.0 <= bb[key] <= 200.0:
+            bb_candidates.append(bb[key])
+    for key, val in bb.items():
+        if key.endswith("trigger_time") and "max_trigger_time" not in key and 1.0 <= val <= 200.0:
+            bb_candidates.append(val)
+
+    if desc_val >= 1:
+        return desc_val
+    if bb_candidates:
+        return int(round(max(bb_candidates)))
+    return 1
+
+
+def _placeholder_is_pct(raw_desc: str, key: str) -> bool:
+    escaped = re.escape(key)
+    return bool(re.search(rf"\{{-?{escaped}:[^}}]*%\}}", raw_desc, re.IGNORECASE))
+
+
+def _is_enemy_stat_context(raw_desc: str, key: str) -> bool:
+    """Detect whether a blackboard key in raw_desc debuffs enemies rather than the operator."""
+    escaped = re.escape(key)
+    match = re.search(rf"\{{-?{escaped}(?::[^}}]*)?\}}", raw_desc, re.IGNORECASE)
+    if not match:
+        return False
+    prefix = clean_rich_text(raw_desc[max(0, match.start() - 48) : match.start()])
+    return any(tok in prefix for tok in ("적의", "목표의", "목표는", "명중된", "피격된", "범위 내 적", "모든 적"))
+
+
+def parse_skill_modifiers(
+    raw_desc: str,
+    clean_desc: str,
+    bb: dict[str, float],
+) -> SkillModifiers:
+    """Infer skill-active stat modifiers by cross-parsing blackboard values and description templates."""
+    # Prefer upgraded 2nd-activation or mode-scoped keys (e.g. `[b].atk`, `[switch_mode].atk`, `[bonus].atk`)
+    eff_bb = dict(bb)
+    for k, v in bb.items():
+        if "]." in k:
+            prefix_tag, suffix = k.rsplit("].", 1)
+            tag_low = prefix_tag.lower()
+            if any(skip in tag_low for skip in ("overload", "token", "shield", "enemy", "cost")):
+                continue
+            if suffix in ("atk", "def", "attack_speed", "max_hp", "magic_resistance"):
+                if suffix not in eff_bb or abs(v) > abs(eff_bb[suffix]):
+                    eff_bb[suffix] = v
+
+    atk_pct = 0.0
+    if "atk" in eff_bb and not _is_enemy_stat_context(raw_desc, "atk"):
+        val = eff_bb["atk"]
+        if -0.95 <= val <= 10.0:
+            atk_pct = val
+
+    atk_scale = 1.0
+    for scale_key in (
+        "attack@atk_scale",
+        "atk_scale",
+        "bird_atk_scale",
+        "aoe_scale",
+        "extra_atk_scale",
+        "extra_damage_ratio",
+    ):
+        if scale_key in eff_bb and eff_bb[scale_key] > 0.1:
+            val = eff_bb[scale_key]
+            # Ignore small periodic aura DoT ticks (e.g. Ling S3 `atk_scale=0.2, interval=0.5`)
+            # when the skill already has a direct ATK% buff.
+            if atk_pct > 0.0 and val < 0.5 and ("interval" in eff_bb or "초당" in clean_desc or "마다" in clean_desc):
+                continue
+            # Additive bonus hits ("추가로 공격력의 180%/290%"): total = 1.0 (base) + bonus
+            if scale_key in ("extra_atk_scale", "extra_damage_ratio") and "추가로" in clean_desc:
+                atk_scale = min(10.0, 1.0 + val)
+            else:
+                atk_scale = min(10.0, val)
+            break
+    if atk_scale == 1.0 and "attack@heal_scale" in eff_bb and ("치료" in clean_desc or "HP 회복" in clean_desc):
+        if 0.2 <= eff_bb["attack@heal_scale"] <= 5.0 and "초당" not in clean_desc:
+            atk_scale = eff_bb["attack@heal_scale"]
+    if atk_scale == 1.0:
+        for k, v in eff_bb.items():
+            if _ATK_SCALE_SUFFIX_RE.match(k) and 0.1 < v <= 10.0:
+                if atk_pct > 0.0 and v < 0.5 and ("interval" in eff_bb or "초당" in clean_desc):
+                    continue
+                atk_scale = max(atk_scale, v) if v > 1.0 else v
+                break
+
+    hit_count = 1
+    if "attack@times" in eff_bb and 1.0 <= eff_bb["attack@times"] <= 20.0:
+        if abs(eff_bb["attack@times"] - round(eff_bb["attack@times"])) < 1e-3:
+            hit_count = int(round(eff_bb["attack@times"]))
+    else:
+        m_hit = _MULTI_HIT_RE.search(clean_desc)
+        if m_hit:
+            parsed_hits = int(m_hit.group(1))
+            if 2 <= parsed_hits <= 15:
+                hit_count = parsed_hits
+        elif "추가로 공격력의" in clean_desc and "atk_scale" in eff_bb and eff_bb["atk_scale"] >= 1.5 and "공중 부양" in clean_desc:
+            # e.g. Irene S1: 200% hit + levitate + additional 200% hit
+            hit_count = 2
+
+    hp_pct = 0.0
+    hp_flat = 0.0
+    if "max_hp" in eff_bb and not _is_enemy_stat_context(raw_desc, "max_hp"):
+        val = eff_bb["max_hp"]
+        if abs(val) > 10.0:
+            hp_flat = val
+        elif -0.95 <= val <= 10.0:
+            hp_pct = val
+
+    def_pct = 0.0
+    def_flat = 0.0
+    enemy_def_shred_flat = 0.0
+    enemy_def_shred_pct = 0.0
+    if "def" in eff_bb:
+        val = eff_bb["def"]
+        if _is_enemy_stat_context(raw_desc, "def") and val < 0:
+            if _placeholder_is_pct(raw_desc, "def") or abs(val) <= 1.0:
+                enemy_def_shred_pct = min(1.0, abs(val))
+            else:
+                enemy_def_shred_flat = abs(val)
+        else:
+            if _placeholder_is_pct(raw_desc, "def") or abs(val) <= 5.0:
+                def_pct = max(-0.99, val)
+            else:
+                def_flat = val
+
+    if "def_penetrate" in eff_bb and eff_bb["def_penetrate"] > 0:
+        val = eff_bb["def_penetrate"]
+        if val <= 1.0:
+            enemy_def_shred_pct = max(enemy_def_shred_pct, val)
+        else:
+            enemy_def_shred_flat = max(enemy_def_shred_flat, val)
+
+    res_pct = 0.0
+    res_flat = 0.0
+    enemy_res_shred_flat = 0.0
+    enemy_res_shred_pct = 0.0
+    if "magic_resistance" in eff_bb:
+        val = eff_bb["magic_resistance"]
+        if _is_enemy_stat_context(raw_desc, "magic_resistance") and val < 0:
+            if _placeholder_is_pct(raw_desc, "magic_resistance") or abs(val) <= 1.0:
+                enemy_res_shred_pct = min(1.0, abs(val))
+            else:
+                enemy_res_shred_flat = abs(val)
+        else:
+            if _placeholder_is_pct(raw_desc, "magic_resistance"):
+                res_pct = max(-1.0, val)
+            else:
+                res_flat = val
+
+    if "magic_resist_penetrate" in eff_bb and eff_bb["magic_resist_penetrate"] > 0:
+        val = eff_bb["magic_resist_penetrate"]
+        if val <= 1.0:
+            enemy_res_shred_pct = max(enemy_res_shred_pct, val)
+        else:
+            enemy_res_shred_flat = max(enemy_res_shred_flat, val)
+
+    aspd_flat = 0.0
+    if "attack_speed" in eff_bb and not _is_enemy_stat_context(raw_desc, "attack_speed"):
+        aspd_flat = eff_bb["attack_speed"]
+
+    bat_delta = 0.0
+    bat_multiplier = 1.0
+    if "base_attack_time" in eff_bb:
+        val = eff_bb["base_attack_time"]
+        if val < 0:
+            bat_delta = val
+        elif val > 0:
+            if ("딜레이" in clean_desc or "간격" in clean_desc) and "감소" in clean_desc and val < 1.0:
+                bat_multiplier = max(0.05, val)
+            else:
+                bat_delta = val
+
+    block_delta = 0
+    if "block_cnt" in eff_bb:
+        block_delta = int(round(eff_bb["block_cnt"]))
+
+    max_targets = 1
+    for tgt_key in ("attack@max_target", "max_target"):
+        if tgt_key in eff_bb and eff_bb[tgt_key] > 1.0:
+            max_targets = max(1, min(20, int(round(eff_bb[tgt_key]))))
+            break
+    if max_targets == 1:
+        for k, v in eff_bb.items():
+            if _MAX_TARGET_SUFFIX_RE.match(k) and v > 1.0:
+                max_targets = max(1, min(20, int(round(v))))
+                break
+
+    range_forward_extend = 0
+    if "ability_range_forward_extend" in eff_bb and eff_bb["ability_range_forward_extend"] > 0:
+        range_forward_extend = int(round(eff_bb["ability_range_forward_extend"]))
+
+    trait_up = 1.0
+    if "trait_up" in eff_bb and eff_bb["trait_up"] > 0.0:
+        trait_up = min(5.0, float(eff_bb["trait_up"]))
+
+    extra_drones = 0
+    m_drone = _EXTRA_DRONE_RE.search(clean_desc)
+    if m_drone:
+        extra_drones = max(0, min(10, int(m_drone.group(1))))
+    elif "공중 유닛" in clean_desc and "attack@cnt" in eff_bb and eff_bb["attack@cnt"] > 0:
+        extra_drones = max(0, min(10, int(round(eff_bb["attack@cnt"]))))
+
+    stop_phrases = ("공격을 진행하지 않", "공격을 중지", "공격 중지")
+    has_stop = any(p in clean_desc for p in stop_phrases)
+    is_heal_switch = has_stop and ("HP 회복" in clean_desc or "치료" in clean_desc)
+    body_stops_drones_attack = has_stop and ("공중 유닛을 사용하여" in clean_desc)
+
+    # Layer 1: Detect periodic zone DoT or end-of-skill detonation on "공격 중지" skills
+    zone_dps_atk_ratio = 0.0
+    end_burst_atk_scale = 0.0
+    if has_stop and not is_heal_switch and not body_stops_drones_attack:
+        if "초당" in clean_desc and ("대미지" in clean_desc or "피해" in clean_desc):
+            m_dot = _ZONE_DOT_DESC_RE.search(clean_desc)
+            if m_dot:
+                zone_dps_atk_ratio = int(m_dot.group(1)) / 100.0
+            elif atk_scale != 1.0:
+                zone_dps_atk_ratio = atk_scale
+            # Lava Alter S2 puts a ring on both herself AND an ally (2 overlapping rings)
+            if "자신과 해당 아군에게" in clean_desc and zone_dps_atk_ratio > 0:
+                zone_dps_atk_ratio *= 2.0
+        elif ("스킬 종료 시" in clean_desc or "던져 주변에" in clean_desc) and ("대미지" in clean_desc or "피해" in clean_desc):
+            if atk_scale > 1.0:
+                end_burst_atk_scale = atk_scale
+
+    stops_attacking = (
+        has_stop
+        and not is_heal_switch
+        and not body_stops_drones_attack
+        and zone_dps_atk_ratio <= 0.0
+        and end_burst_atk_scale <= 0.0
+    )
+
+    # Ramp / decay linear time-average factor (e.g. Kal'tsit S3 +260%->0%, Carnelian S3 0->+280%)
+    ramp_avg_factor = 1.0
+    if (
+        ("공격력이 점진적으로 +" in clean_desc and "까지 증가" in clean_desc)
+        or ("공격력과 방어력이 점진적으로 +" in clean_desc and "까지 증가" in clean_desc)
+        or ("점차 +0%로 하락" in clean_desc)
+    ):
+        ramp_avg_factor = 0.50
+
+    # Elemental injury buildup ratio (Ritualists, Primal Casters, Primal Protectors)
+    ep_damage_ratio = 0.0
+    for ep_k in ("ep_damage_ratio", "attack@ep_damage_ratio", "ep_damage"):
+        if ep_k in eff_bb and 0.0 < eff_bb[ep_k] <= 5.0:
+            ep_damage_ratio = max(ep_damage_ratio, float(eff_bb[ep_k]))
+    if ep_damage_ratio == 0.0:
+        m_ep = _EP_DESC_RE.search(clean_desc)
+        if m_ep:
+            ep_damage_ratio = int(m_ep.group(1)) / 100.0
+
+    aoe_all_blocked = "저지하고 있는 모든 적" in clean_desc
+    aoe_all_in_range = any(
+        p in clean_desc
+        for p in (
+            "범위 내 모든 적",
+            "범위 내의 모든 적",
+            "주변의 모든 적",
+            "주변의 모든 지상 적",
+            "주변 4칸의 모든 적",
+            "주위 모든 적",
+            "범위 내 모든 지상 적",
+        )
+    ) or (
+        any(p in clean_desc for p in ("범위 내 모든 아군", "주변의 모든 아군"))
+        and any(h in clean_desc for h in ("모두 치료", "HP를 회복", "HP 회복", "초당 공격력의"))
+    )
+
+    dmg_override: DamageType | None = None
+    if is_heal_switch:
+        dmg_override = "HEAL"
+    elif "트루 대미지로 변경" in clean_desc or "트루 대미지로 전환" in clean_desc:
+        dmg_override = "TRUE"
+    elif "원소 대미지로 변경" in clean_desc or "원소 대미지로 전환" in clean_desc:
+        dmg_override = "ELEMENTAL"
+    elif "마법 대미지로 변경" in clean_desc or "마법 대미지로 전환" in clean_desc:
+        dmg_override = "ARTS"
+    elif "물리 대미지로 변경" in clean_desc or "물리 대미지로 전환" in clean_desc:
+        dmg_override = "PHYSICAL"
+    else:
+        # Pick the primary (earliest non-rider) damage type mentioned in the skill description.
+        # Ignore flat DoT or secondary rider phrases like "추가로 ... 트루 대미지" or "초당 200의 트루 대미지".
+        candidates: list[tuple[int, DamageType]] = []
+        for phrase, dtype in (
+            ("트루 대미지", "TRUE"),
+            ("원소 대미지", "ELEMENTAL"),
+            ("마법 대미지", "ARTS"),
+            ("물리 대미지", "PHYSICAL"),
+        ):
+            pos = clean_desc.find(phrase)
+            if pos >= 0:
+                prefix = clean_desc[max(0, pos - 28) : pos]
+                if dtype in ("TRUE", "ELEMENTAL") and any(
+                    r in prefix for r in ("추가로", "초당", "이동 거리에 비례", "이동한 거리에 비례")
+                ):
+                    continue
+                candidates.append((pos, dtype))
+        if candidates:
+            candidates.sort(key=lambda item: item[0])
+            dmg_override = candidates[0][1]
+
+    return SkillModifiers(
+        atk_pct=round(atk_pct, 4),
+        atk_scale=round(atk_scale, 4),
+        hit_count=hit_count,
+        hp_pct=round(hp_pct, 4),
+        hp_flat=round(hp_flat, 2),
+        def_pct=round(def_pct, 4),
+        def_flat=round(def_flat, 2),
+        res_pct=round(res_pct, 4),
+        res_flat=round(res_flat, 2),
+        aspd_flat=round(aspd_flat, 2),
+        bat_delta=round(bat_delta, 4),
+        bat_multiplier=round(bat_multiplier, 4),
+        block_delta=block_delta,
+        max_targets=max_targets,
+        range_forward_extend=range_forward_extend,
+        enemy_def_shred_flat=round(enemy_def_shred_flat, 2),
+        enemy_def_shred_pct=round(enemy_def_shred_pct, 4),
+        enemy_res_shred_flat=round(enemy_res_shred_flat, 2),
+        enemy_res_shred_pct=round(enemy_res_shred_pct, 4),
+        damage_type_override=dmg_override,
+        stops_attacking=stops_attacking,
+        body_stops_drones_attack=body_stops_drones_attack,
+        extra_drones=extra_drones,
+        aoe_all_in_range=aoe_all_in_range,
+        aoe_all_blocked=aoe_all_blocked,
+        trait_up=round(trait_up, 3),
+        zone_dps_atk_ratio=round(zone_dps_atk_ratio, 4),
+        end_burst_atk_scale=round(end_burst_atk_scale, 4),
+        ramp_avg_factor=round(ramp_avg_factor, 3),
+        ep_damage_ratio=round(ep_damage_ratio, 4),
+    )
+
+
+_TOKEN_BLOCK_RE = re.compile(r"적\s*(\d+)\s*명\s*저지\s*가능")
+
+
+def _extract_tokens(
+    raw_char: dict[str, Any],
+    sub_prof_id: str,
+    character_table: dict[str, Any],
+    range_table: dict[str, Any],
+) -> list[TokenSummary]:
+    """Extract all linked summon/trap/device tokens for an operator from character_table."""
+    ordered_ids: list[str] = []
+    for tk in (raw_char.get("displayTokenDict") or {}).keys():
+        if tk and tk not in ordered_ids:
+            ordered_ids.append(str(tk))
+    for sref in raw_char.get("skills") or []:
+        tk = sref.get("overrideTokenKey")
+        if tk and tk not in ordered_ids:
+            ordered_ids.append(str(tk))
+
+    tokens: list[TokenSummary] = []
+    for tid in ordered_ids:
+        raw_tok = character_table.get(tid)
+        if not raw_tok:
+            continue
+        phases = raw_tok.get("phases") or []
+        if not phases:
+            continue
+        final_phase = phases[-1]
+        keyframes = final_phase.get("attributesKeyFrames") or []
+        if not keyframes:
+            continue
+        d = keyframes[-1].get("data") or {}
+
+        raw_desc = raw_tok.get("description") or ""
+        desc = clean_rich_text(raw_desc)
+        hp = max(0, int(d.get("maxHp", 0) or 0))
+        atk = max(0, int(d.get("atk", 0) or 0))
+        defense = max(0, int(d.get("def", 0) or 0))
+        res = max(0.0, min(100.0, float(d.get("magicResistance", 0.0) or 0.0)))
+        cost = max(0, int(d.get("cost", 0) or 0))
+        blk = max(0, int(d.get("blockCnt", 0) or 0))
+        bat = max(0.1, float(d.get("baseAttackTime", 1.0) or 1.0))
+        rsp = max(0, int(d.get("respawnTime", 0) or 0))
+        taunt = int(d.get("tauntLevel", 0) or 0)
+        pos = str(raw_tok.get("position") or "MELEE")
+        r_tiles, _, _, _, _ = _extract_range_geometry(final_phase.get("rangeId"), range_table)
+
+        # Tactician summons list block count in description ("적 1명 저지 가능") even when base blockCnt=0
+        if blk == 0:
+            m_blk = _TOKEN_BLOCK_RE.search(desc)
+            if m_blk:
+                blk = int(m_blk.group(1))
+
+        is_return_marker = "복귀" in desc or "배치 불가" in desc and "적이 있는" not in desc
+        is_invuln = any(k in desc for k in ("공격을 받지 않", "공격받지 않", "피격되지 않"))
+        is_trap = (
+            sub_prof_id == "traper"
+            or "적이 있는" in desc
+            or "trap" in tid.lower()
+            or "mine" in tid.lower()
+            or tid == "token_10008_cqbw_box"
+        )
+        is_heal_drone = ("HP 회복" in desc or "치료" in desc) and atk > 0 and "기능공" not in desc
+
+        if is_trap:
+            kind: TokenKind = "TRAP"
+        elif is_return_marker:
+            kind = "SUPPORT_DEVICE"
+        elif atk >= 150 or blk >= 1 or (hp >= 2500 and defense >= 200 and not is_invuln):
+            kind = "COMBAT_SUMMON"
+        else:
+            kind = "SUPPORT_DEVICE"
+
+        if is_heal_drone:
+            dmg_type = "HEAL"
+        elif "트루 대미지" in desc:
+            dmg_type = "TRUE"
+        elif "마법 대미지" in desc:
+            dmg_type = "ARTS"
+        else:
+            dmg_type = "PHYSICAL"
+
+        # Distinguishes real attacking summons/turrets/heal-drones from dummy ATK=100 placeholders
+        no_attack = ("공격하지 않" in desc) or ("공격을 진행하지 않" in desc) or is_return_marker or is_trap
+        can_attack = (not no_attack) and (
+            is_heal_drone or (kind == "COMBAT_SUMMON" and atk >= 150)
+        )
+        is_aoe = any(
+            k in desc for k in ("모든 적", "광역", "주변 아군", "범위 내")
+        )
+        dps_raw = round(atk / bat, 2) if can_attack else 0.0
+
+        tokens.append(
+            TokenSummary(
+                token_id=tid,
+                name=str(raw_tok.get("name") or tid),
+                kind=kind,
+                position=pos,
+                damage_type=dmg_type,
+                max_hp=hp,
+                atk=atk,
+                defense=defense,
+                magic_resistance=res,
+                cost=cost,
+                block_cnt=blk,
+                base_attack_time=bat,
+                respawn_time=rsp,
+                taunt_level=taunt,
+                range_tiles=r_tiles,
+                is_aoe=is_aoe,
+                is_invulnerable=is_invuln,
+                can_attack=can_attack,
+                dps_raw=dps_raw,
+                description=desc,
+            )
+        )
+    return tokens
+
+
 def _extract_skills(
     raw_char: dict[str, Any],
     skill_table: dict[str, Any],
@@ -205,8 +697,37 @@ def _extract_skills(
 
         duration = float(top.get("duration") or 0.0)
         range_id = top.get("rangeId")
-        r_tiles, _ = _extract_range_geometry(range_id, range_table)
-        desc = format_skill_description(top.get("description"), bb)
+        r_tiles, _, _, _, _ = _extract_range_geometry(range_id, range_table)
+        raw_desc = str(top.get("description") or "")
+        desc = format_skill_description(raw_desc, bb)
+        modifiers = parse_skill_modifiers(raw_desc, desc, bb)
+
+        skill_type = str(top.get("skillType") or "MANUAL")
+        is_ammo = top.get("durationType") == "AMMO"
+        ammo_count = _extract_ammo_count(bb, desc) if is_ammo else 0
+        # In Arknights skill_table.json, duration=-1 is used for BOTH infinite/toggle skills
+        # AND instant/charge/trap-acquisition skills. Require explicit infinite/toggle phrases.
+        is_inf_desc = any(
+            kw in desc
+            for kw in (
+                "무한 지속",
+                "지속 시간 무한",
+                "전환 가능",
+                "전환하며",
+                "수동 종료 가능",
+                "수동으로 종료",
+                "퇴각할 때까지",
+                "HP가 점차 감소",
+                "지속해서 폭격",
+            )
+        )
+        is_infinite = (not is_ammo) and (skill_type != "PASSIVE") and (duration <= 0.0) and is_inf_desc
+        is_instant = (
+            (not is_ammo)
+            and (not is_infinite)
+            and (duration <= 0.0)
+            and (skill_type != "PASSIVE")
+        )
 
         skills.append(
             SkillSummary(
@@ -214,19 +735,22 @@ def _extract_skills(
                 skill_id=sid,
                 name=str(top.get("name") or sid),
                 max_level=len(levels),
-                skill_type=str(top.get("skillType") or "MANUAL"),
+                skill_type=skill_type,
                 sp_type=raw_sp_type,
                 sp_cost=max(0, int(sp_data.get("spCost") or 0)),
                 init_sp=max(0, int(sp_data.get("initSp") or 0)),
                 max_charge=max(1, int(sp_data.get("maxChargeTime") or 1)),
                 duration=duration,
-                is_ammo=(top.get("durationType") == "AMMO"),
-                is_infinite=(duration < 0.0),
-                is_instant=(duration == 0.0 and str(top.get("skillType")) != "PASSIVE"),
+                is_ammo=is_ammo,
+                ammo_count=ammo_count,
+                is_infinite=is_infinite,
+                is_instant=is_instant,
                 range_id=range_id,
                 range_tiles=r_tiles,
+                override_token_id=sref.get("overrideTokenKey") or None,
                 description=desc,
                 blackboard=bb,
+                modifiers=modifiers,
             )
         )
     return skills
@@ -277,6 +801,30 @@ def _extract_kit_profile(
         min(1.0, s.init_sp / s.sp_cost) for s in skills if s.sp_cost > 0
     ]
     max_init_ratio = max(init_ratios) if init_ratios else 0.0
+
+    # Helidrop readiness: shortest wait (seconds/SP) before first activation after deploy
+    helidrop_waits = [
+        max(0.0, float(s.sp_cost - s.init_sp))
+        for s in skills
+        if s.sp_cost > 0 and s.skill_type != "PASSIVE"
+    ]
+    if any(s.skill_type == "PASSIVE" for s in skills):
+        helidrop_time = 0.0
+    elif helidrop_waits:
+        helidrop_time = min(90.0, min(helidrop_waits))
+    else:
+        helidrop_time = 0.0
+
+    # Best theoretical uptime across skills (infinite/passive -> 1.0)
+    uptimes: list[float] = []
+    for s in skills:
+        if s.is_infinite or s.skill_type == "PASSIVE":
+            uptimes.append(1.0)
+        elif s.duration > 0.0 and (s.sp_cost + s.duration) > 0.0:
+            uptimes.append(s.duration / (s.sp_cost + s.duration))
+        else:
+            uptimes.append(0.0)
+    best_uptime = max(uptimes) if uptimes else 0.0
 
     timed_durs = [min(60.0, s.duration) for s in skills if s.duration > 0.0]
     max_dur = max(timed_durs) if timed_durs else 0.0
@@ -387,6 +935,8 @@ def _extract_kit_profile(
         avg_sp_cost=round(avg_sp, 2),
         min_sp_cost=round(min_sp, 2),
         max_init_sp_ratio=round(max_init_ratio, 4),
+        helidrop_time=round(helidrop_time, 2),
+        best_uptime=round(best_uptime, 4),
         max_duration=round(max_dur, 2),
         skill_range_expansion=range_exp,
         max_atk_multiplier=round(max_atk_mult, 3),
@@ -440,6 +990,7 @@ def parse_single_operator(
     skill_table: dict[str, Any] | None = None,
     uniequip_table: dict[str, Any] | None = None,
     battle_equip_table: dict[str, Any] | None = None,
+    character_table: dict[str, Any] | None = None,
 ) -> OperatorStats:
     """Parse one raw character_table entry into a validated OperatorStats model."""
     range_table = range_table or {}
@@ -465,7 +1016,9 @@ def parse_single_operator(
         first_d = p_frames[0]["data"]
         last_d = p_frames[-1]["data"]
         p_range_id = p_data.get("rangeId")
-        p_range_tiles, p_range_forward = _extract_range_geometry(p_range_id, range_table)
+        p_range_tiles, p_range_forward, _, _, _ = _extract_range_geometry(
+            p_range_id, range_table
+        )
         phase_specs.append(
             OperatorPhaseSpec(
                 phase=p_idx,
@@ -490,7 +1043,13 @@ def parse_single_operator(
         )
 
     range_id = final_phase.get("rangeId")
-    range_tiles, range_max_forward = _extract_range_geometry(range_id, range_table)
+    (
+        range_tiles,
+        range_max_forward,
+        range_lateral_width,
+        range_back_reach,
+        range_has_blind_spot,
+    ) = _extract_range_geometry(range_id, range_table)
     favor_hp, favor_atk, favor_def, favor_res = _extract_favor_bonuses(raw_char)
 
     sub_prof_id = raw_char.get("subProfessionId") or "unknown"
@@ -498,8 +1057,21 @@ def parse_single_operator(
     sub_prof_name = (sub_prof_dict.get(sub_prof_id) or {}).get("subProfessionName", "")
 
     tags = [t for t in (raw_char.get("tagList") or []) if t]
-    trait_desc = clean_rich_text(raw_char.get("description"))
+    trait_bb: dict[str, float] = {}
+    raw_trait = raw_char.get("trait") or {}
+    trait_cands = raw_trait.get("candidates") or []
+    if trait_cands:
+        for item in trait_cands[-1].get("blackboard") or []:
+            k = item.get("key")
+            v = item.get("value")
+            if k and isinstance(v, (int, float)):
+                trait_bb[str(k)] = float(v)
+    trait_desc = format_skill_description(raw_char.get("description"), trait_bb)
+    basic_damage_type = classify_basic_damage_type(
+        raw_char["profession"], sub_prof_id, trait_desc
+    )
     modules = _extract_module_summary(char_id, uniequip_table, battle_equip_table)
+    tokens = _extract_tokens(raw_char, sub_prof_id, character_table or {}, range_table)
     skills = _extract_skills(raw_char, skill_table, range_table)
     talents = _extract_talents(raw_char)
     potentials = _extract_potentials(raw_char)
@@ -512,7 +1084,7 @@ def parse_single_operator(
         modules=modules,
     )
 
-    return OperatorStats(
+    op = OperatorStats(
         char_id=char_id,
         name=raw_char["name"],
         appellation=raw_char.get("appellation") or "",
@@ -533,6 +1105,8 @@ def parse_single_operator(
         attack_speed=float(stats["attackSpeed"]),
         base_attack_time=float(stats["baseAttackTime"]),
         respawn_time=int(stats["respawnTime"]),
+        taunt_level=int(stats.get("tauntLevel", 0) or 0),
+        basic_damage_type=basic_damage_type,
         favor_max_hp=favor_hp,
         favor_atk=favor_atk,
         favor_def=favor_def,
@@ -540,14 +1114,34 @@ def parse_single_operator(
         range_id=range_id,
         range_tiles=range_tiles,
         range_max_forward=range_max_forward,
+        range_lateral_width=range_lateral_width,
+        range_back_reach=range_back_reach,
+        range_has_blind_spot=range_has_blind_spot,
         modules=modules,
         trait_description=trait_desc,
+        trait_blackboard=trait_bb,
+        tokens=tokens,
         skills=skills,
         talents=talents,
         potentials=potentials,
         kit=kit,
         phases=phase_specs,
     )
+
+    # Populate peak intrinsic active-skill output across S0..S3 (no enemy stat assumptions)
+    base_ev = evaluate_operator_with_skill(op, skill_slot=0, enemy_def=0.0, enemy_res=0.0)
+    peak_dps = base_ev.single_target_dps
+    peak_total_dps = base_ev.multi_target_dps
+    for s in op.skills:
+        ev = evaluate_operator_with_skill(
+            op, skill_slot=s.slot, enemy_def=0.0, enemy_res=0.0
+        )
+        peak_dps = max(peak_dps, ev.single_target_dps)
+        peak_total_dps = max(peak_total_dps, ev.multi_target_dps)
+
+    op.kit.peak_skill_dps = round(peak_dps, 2)
+    op.kit.peak_skill_total_dps = round(peak_total_dps, 2)
+    return op
 
 
 def parse_operators_from_tables(
@@ -571,6 +1165,7 @@ def parse_operators_from_tables(
                 skill_table=skill_table,
                 uniequip_table=uniequip_table,
                 battle_equip_table=battle_equip_table,
+                character_table=character_table,
             )
         )
     return operators

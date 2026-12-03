@@ -29,6 +29,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from src.gui_search import OperatorSearchWidget
 from src.models import OperatorStats
 from src.similarity import OperatorLookupError
 from src.surface import SurfaceEngine, SurfaceMatch
@@ -234,13 +235,12 @@ class SurfaceCompareTab(QWidget):
 
         op_box = QGroupBox("기준 오퍼레이터 (면 A)")
         op_layout = QVBoxLayout(op_box)
-        self.source_combo = QComboBox()
-        self.source_combo.setEditable(True)
-        self.source_combo.setInsertPolicy(QComboBox.NoInsert)
-        self.source_combo.lineEdit().setPlaceholderText("이름, 영문명 또는 char_id...")
-        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
-        self.source_combo.lineEdit().returnPressed.connect(self._on_source_return)
-        op_layout.addWidget(self.source_combo)
+        self.source_picker = OperatorSearchWidget(
+            placeholder="이름 · 초성(ㅅㅂㅇㅅ) · 영문명 입력..."
+        )
+        self.source_combo = self.source_picker.combo
+        self.source_picker.operatorSelected.connect(self._on_source_selected)
+        op_layout.addWidget(self.source_picker)
 
         quick_grid = QGridLayout()
         quick_grid.setSpacing(4)
@@ -404,15 +404,10 @@ class SurfaceCompareTab(QWidget):
             _populate_surface_diff_panel(None, self.headline_label, self.closeness_bar, self.diff_table)
             return
 
-        self._updating = True
-        try:
-            _populate_combo(
-                self.source_combo,
-                engine.operators,
-                None if initial else self._current_source_id,
-            )
-        finally:
-            self._updating = False
+        self.source_picker.set_operators(
+            engine.operators,
+            preserve_char_id=None if initial else self._current_source_id,
+        )
 
         if initial and not self._current_source_id:
             if not self.select_by_query("실버애쉬", silent=True) and engine.operators:
@@ -421,15 +416,9 @@ class SurfaceCompareTab(QWidget):
             self.refresh()
 
     def _set_source_id(self, char_id: str) -> None:
-        idx = self.source_combo.findData(char_id)
-        if idx < 0:
+        if not self.source_picker.set_current_char_id(char_id, emit_signal=False):
             return
-        self._updating = True
-        try:
-            self.source_combo.setCurrentIndex(idx)
-            self._current_source_id = char_id
-        finally:
-            self._updating = False
+        self._current_source_id = char_id
         self.refresh()
 
     def select_by_query(self, query: str, *, silent: bool = False) -> bool:
@@ -444,23 +433,11 @@ class SurfaceCompareTab(QWidget):
         self._set_source_id(op.char_id)
         return True
 
-    def _on_source_changed(self, idx: int) -> None:
-        if self._updating or idx < 0:
+    def _on_source_selected(self, char_id: str) -> None:
+        if self._updating or not char_id:
             return
-        cid = self.source_combo.itemData(idx)
-        if cid:
-            self._current_source_id = cid
-            self.refresh()
-
-    def _on_source_return(self) -> None:
-        text = self.source_combo.currentText().strip()
-        if not text:
-            return
-        idx = self.source_combo.findText(text)
-        if idx >= 0:
-            self._set_source_id(self.source_combo.itemData(idx))
-        else:
-            self.select_by_query(text)
+        self._current_source_id = char_id
+        self.refresh()
 
     def _on_same_toggled(self, checked: bool) -> None:
         if checked and self.chk_diff.isChecked():
@@ -615,13 +592,12 @@ class PointSurfaceMatchTab(QWidget):
         ol = QVBoxLayout(op_box)
         ol.setSpacing(6)
 
-        self.source_combo = QComboBox()
-        self.source_combo.setEditable(True)
-        self.source_combo.setInsertPolicy(QComboBox.NoInsert)
-        self.source_combo.lineEdit().setPlaceholderText("이름, 영문명 또는 char_id...")
-        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
-        self.source_combo.lineEdit().returnPressed.connect(self._on_source_return)
-        ol.addWidget(self.source_combo)
+        self.source_picker = OperatorSearchWidget(
+            placeholder="이름 · 초성(ㅅㅂㅇㅅ) · 영문명 입력..."
+        )
+        self.source_combo = self.source_picker.combo
+        self.source_picker.operatorSelected.connect(self._on_source_selected)
+        ol.addWidget(self.source_picker)
 
         quick_grid = QGridLayout()
         quick_grid.setSpacing(4)
@@ -823,15 +799,10 @@ class PointSurfaceMatchTab(QWidget):
             _populate_surface_diff_panel(None, self.headline_label, self.closeness_bar, self.diff_table)
             return
 
-        self._updating = True
-        try:
-            _populate_combo(
-                self.source_combo,
-                engine.operators,
-                None if initial else self._current_source_id,
-            )
-        finally:
-            self._updating = False
+        self.source_picker.set_operators(
+            engine.operators,
+            preserve_char_id=None if initial else self._current_source_id,
+        )
 
         if initial and not self._current_source_id:
             if not self.select_by_query("실버애쉬", silent=True) and engine.operators:
@@ -876,15 +847,9 @@ class PointSurfaceMatchTab(QWidget):
             self._updating = False
 
     def _set_source_id(self, char_id: str, *, prefer_mid: bool = False) -> None:
-        idx = self.source_combo.findData(char_id)
-        if idx < 0:
+        if not self.source_picker.set_current_char_id(char_id, emit_signal=False):
             return
-        self._updating = True
-        try:
-            self.source_combo.setCurrentIndex(idx)
-            self._current_source_id = char_id
-        finally:
-            self._updating = False
+        self._current_source_id = char_id
         self._sync_phase_controls(prefer_mid_phase=prefer_mid)
         self.refresh()
 
@@ -900,24 +865,12 @@ class PointSurfaceMatchTab(QWidget):
         self._set_source_id(op.char_id, prefer_mid=(self._current_source_id is None))
         return True
 
-    def _on_source_changed(self, idx: int) -> None:
-        if self._updating or idx < 0:
+    def _on_source_selected(self, char_id: str) -> None:
+        if self._updating or not char_id:
             return
-        cid = self.source_combo.itemData(idx)
-        if cid:
-            self._current_source_id = cid
-            self._sync_phase_controls()
-            self.refresh()
-
-    def _on_source_return(self) -> None:
-        text = self.source_combo.currentText().strip()
-        if not text:
-            return
-        idx = self.source_combo.findText(text)
-        if idx >= 0:
-            self._set_source_id(self.source_combo.itemData(idx))
-        else:
-            self.select_by_query(text)
+        self._current_source_id = char_id
+        self._sync_phase_controls()
+        self.refresh()
 
     def _on_phase_changed(self) -> None:
         if self._updating:
