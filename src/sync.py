@@ -20,7 +20,13 @@ from typing import Any
 
 import requests
 
-from src.config import DATA_DIR, DEFAULT_EXCEL_TABLES, LOCK_FILE, SUPPORTED_SERVERS
+from src.config import (
+    DATA_DIR,
+    DEFAULT_EXCEL_TABLES,
+    DEFAULT_EXTRA_GAMEDATA_FILES,
+    LOCK_FILE,
+    SUPPORTED_SERVERS,
+)
 
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_RAW_BASE = "https://raw.githubusercontent.com"
@@ -120,7 +126,9 @@ def rewrite_files_for_server(server: str) -> list[str]:
         raise ValueError(
             f"Unsupported server '{server}'. Choose from: {', '.join(SUPPORTED_SERVERS)}"
         )
-    return [f"{server}/gamedata/excel/{name}" for name in DEFAULT_EXCEL_TABLES]
+    excel_files = [f"{server}/gamedata/excel/{name}" for name in DEFAULT_EXCEL_TABLES]
+    extra_files = [f"{server}/gamedata/{rel}" for rel in DEFAULT_EXTRA_GAMEDATA_FILES]
+    return excel_files + extra_files
 
 
 def sync_gamedata(
@@ -144,6 +152,15 @@ def sync_gamedata(
         lock_data["files"] = rewrite_files_for_server(server)
         lock_data["file_hashes"] = {}
         lock_changed = True
+    else:
+        active_server = str(lock_data.get("server") or "kr")
+        required_files = rewrite_files_for_server(active_server)
+        existing_files = list(lock_data.get("files") or [])
+        for req in required_files:
+            if req not in existing_files:
+                existing_files.append(req)
+                lock_changed = True
+        lock_data["files"] = existing_files
 
     if update_lock or check_only:
         latest_sha, committed_at = fetch_latest_commit(repo, branch)

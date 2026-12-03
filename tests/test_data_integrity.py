@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import re
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from pydantic import ValidationError
 
+from src.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
 from src.combat import (
     calculate_hit_damage,
     effective_attack_interval,
@@ -19,7 +22,9 @@ from src.config import ARTIFACTS_DIR, LOADOUT_GROUPS, LOCK_FILE, STAT_GROUPS
 from src.loadout import LoadoutSimilarityEngine
 from src.models import OperatorStats
 from src.parser import is_playable_operator, parse_operators_from_tables, parse_rarity
+from src.recommender import StageRecommender
 from src.similarity import OperatorLookupError, SimilarityEngine
+from src.stage import StageProfile, StageRepository, map_image_candidates, parse_stage_from_level_json
 from src.surface import SurfaceEngine
 from src.sync import load_lock
 from src.vectorizer import load_artifacts, vectorize_operators
@@ -151,9 +156,14 @@ class TestLockAndArtifactIntegrity:
         assert lock["repo"] == "ArknightsAssets/ArknightsGamedata"
         assert lock["server"] in ("kr", "cn", "en", "jp", "tw")
         assert SHA_PATTERN.match(lock["commit_sha"]), "commit_sha must be a 40-char git SHA"
-        assert len(lock["files"]) >= 1
+        assert len(lock["files"]) >= 8
         for rel_path in lock["files"]:
-            assert rel_path.startswith(f"{lock['server']}/gamedata/excel/")
+            assert rel_path.startswith(f"{lock['server']}/gamedata/")
+            assert rel_path in lock["file_hashes"]
+        joined = " ".join(lock["files"])
+        assert "stage_table.json" in joined
+        assert "zone_table.json" in joined
+        assert "enemy_database.json" in joined
 
     def test_artifacts_match_lockfile_and_pass_integrity_checks(self) -> None:
         lock = load_lock(LOCK_FILE)
@@ -819,3 +829,352 @@ class TestLoadoutVectors:
         assert logos_s1.features["has_execute"] == 1.0
         _, virt_s1 = engine.resolve_loadout("비르투오사", skill_slot=1)
         assert virt_s1.features["elemental_injury_dps"] > 0.0
+
+
+def _mval(val: object) -> dict[str, object]:
+    return {"m_defined": True, "m_value": val}
+
+
+def _make_synthetic_stage(
+    stage_id: str,
+    code: str,
+    *,
+    melee_tiles: int = 12,
+    ranged_tiles: int = 10,
+    hole_tiles: int = 0,
+    hazard_tiles: int = 0,
+    boss_def: float = 2000.0,
+    boss_res: float = 70.0,
+    aerial_count: int = 0,
+    stealth_count: int = 0,
+) -> StageProfile:
+    tiles = (
+        [{"tileKey": "tile_road", "buildableType": "MELEE"} for _ in range(melee_tiles)]
+        + [{"tileKey": "tile_wall", "buildableType": "RANGED"} for _ in range(ranged_tiles)]
+        + [{"tileKey": "tile_hole", "buildableType": "NONE"} for _ in range(hole_tiles)]
+        + [{"tileKey": "tile_volcano", "buildableType": "MELEE"} for _ in range(hazard_tiles)]
+        + [{"tileKey": "tile_start", "buildableType": "NONE"}, {"tileKey": "tile_end", "buildableType": "NONE"}]
+    )
+    enemy_db = {
+        "enemy_grunt": [
+            {
+                "level": 0,
+                "enemyData": {
+                    "name": _mval("테스트 잡몹"),
+                    "description": _mval(""),
+                    "levelType": _mval("NORMAL"),
+                    "motion": _mval("WALK"),
+                    "applyWay": _mval("MELEE"),
+                    "attributes": {
+                        "maxHp": _mval(4000),
+                        "atk": _mval(450),
+                        "def": _mval(300),
+                        "magicResistance": _mval(10.0),
+                        "moveSpeed": _mval(1.0),
+                        "baseAttackTime": _mval(2.0),
+                        "massLevel": _mval(1),
+                    },
+                },
+            }
+        ],
+        "enemy_boss": [
+            {
+                "level": 0,
+                "enemyData": {
+                    "name": _mval("장갑 보스"),
+                    "description": _mval("강력한 마법 대미지"),
+                    "levelType": _mval("BOSS"),
+                    "motion": _mval("WALK"),
+                    "applyWay": _mval("RANGED"),
+                    "rangeRadius": _mval(2.5),
+                    "attributes": {
+                        "maxHp": _mval(45000),
+                        "atk": _mval(1400),
+                        "def": _mval(500),
+                        "magicResistance": _mval(20.0),
+                        "moveSpeed": _mval(0.6),
+                        "baseAttackTime": _mval(3.0),
+                        "massLevel": _mval(6),
+                        "stunImmune": _mval(True),
+                        "frozenImmune": _mval(True),
+                        "sleepImmune": _mval(True),
+                    },
+                },
+            }
+        ],
+        "enemy_drone": [
+            {
+                "level": 0,
+                "enemyData": {
+                    "name": _mval("무인 드론"),
+                    "description": _mval("비행 유닛"),
+                    "levelType": _mval("ELITE"),
+                    "motion": _mval("FLY"),
+                    "applyWay": _mval("RANGED"),
+                    "rangeRadius": _mval(2.2),
+                    "attributes": {
+                        "maxHp": _mval(5500),
+                        "atk": _mval(500),
+                        "def": _mval(200),
+                        "magicResistance": _mval(30.0),
+                        "massLevel": _mval(2),
+                    },
+                },
+            }
+        ],
+        "enemy_stealth": [
+            {
+                "level": 0,
+                "enemyData": {
+                    "name": _mval("은신 저격수"),
+                    "description": _mval("은신 상태 유지"),
+                    "levelType": _mval("ELITE"),
+                    "motion": _mval("WALK"),
+                    "applyWay": _mval("RANGED"),
+                    "rangeRadius": _mval(3.0),
+                    "attributes": {
+                        "maxHp": _mval(6000),
+                        "atk": _mval(700),
+                        "def": _mval(250),
+                        "magicResistance": _mval(20.0),
+                        "massLevel": _mval(2),
+                    },
+                },
+            }
+        ],
+    }
+
+    actions = [
+        {"actionType": "SPAWN", "key": "enemy_grunt", "count": 20, "interval": 1.5, "preDelay": 2.0},
+        {"actionType": "SPAWN", "key": "enemy_boss", "count": 1, "interval": 1.0, "preDelay": 40.0},
+    ]
+    if aerial_count > 0:
+        actions.append(
+            {"actionType": "SPAWN", "key": "enemy_drone", "count": aerial_count, "interval": 2.0, "preDelay": 10.0}
+        )
+    if stealth_count > 0:
+        actions.append(
+            {"actionType": "SPAWN", "key": "enemy_stealth", "count": stealth_count, "interval": 3.0, "preDelay": 15.0}
+        )
+
+    level_json = {
+        "options": {
+            "characterLimit": 8,
+            "maxLifePoint": 3,
+            "initialCost": 10,
+            "maxCost": 99,
+            "costIncreaseTime": 1.0,
+        },
+        "mapData": {"map": [[0] * 10 for _ in range(6)], "tiles": tiles},
+        "routes": [{"motionMode": "E_WALK"}] + ([{"motionMode": "E_FLY"}] if aerial_count > 0 else []),
+        "enemyDbRefs": [
+            {"id": "enemy_grunt", "level": 0, "overwrittenData": None},
+            {
+                "id": "enemy_boss",
+                "level": 0,
+                "overwrittenData": {
+                    "attributes": {
+                        "def": _mval(boss_def),
+                        "magicResistance": _mval(boss_res),
+                    }
+                },
+            },
+            {"id": "enemy_drone", "level": 0, "overwrittenData": None},
+            {"id": "enemy_stealth", "level": 0, "overwrittenData": None},
+        ],
+        "waves": [{"preDelay": 0.0, "fragments": [{"preDelay": 0.0, "actions": actions}]}],
+    }
+    stage_meta = {
+        "stageId": stage_id,
+        "code": code,
+        "name": f"테스트 {code}",
+        "levelId": f"test/{stage_id}",
+        "dangerLevel": "E2 Lv.40",
+    }
+    return parse_stage_from_level_json(stage_meta, level_json, enemy_db)
+
+
+class TestStageRecommendationModel:
+    def test_stage_level_parsing_tiles_enemy_overrides_and_feature_vector(self) -> None:
+        st = _make_synthetic_stage(
+            "test_boss_01",
+            "T-1",
+            melee_tiles=10,
+            ranged_tiles=8,
+            hole_tiles=2,
+            hazard_tiles=4,
+            boss_def=2100.0,
+            boss_res=75.0,
+            aerial_count=6,
+            stealth_count=2,
+        )
+        assert st.tiles.cols == 10 and st.tiles.rows == 6
+        assert st.tiles.melee_tiles == 14  # 10 road + 4 volcano(MELEE)
+        assert st.tiles.ranged_tiles == 8
+        assert st.tiles.hole_tiles == 2
+        assert st.tiles.hazard_tiles == 4
+        assert st.fly_route_count == 1
+        assert st.enemies.total_enemies == 29
+        assert st.enemies.boss_count == 1
+        assert st.enemies.aerial_count == 6
+        assert st.enemies.stealth_count == 2
+        assert st.enemies.dual_tank_count == 1
+        # Stage-level overwrittenData must override enemy_database base DEF=500 / RES=20
+        assert st.enemies.max_def == 2100.0
+        assert st.enemies.max_res == 75.0
+
+        vec = st.to_feature_vector()
+        assert vec.shape == (26,)
+        assert np.all(np.isfinite(vec))
+        assert np.linalg.norm(vec) == pytest.approx(1.0, abs=1e-5)
+
+    def test_clear_record_store_crud_and_quality_weight(self, tmp_path: Path) -> None:
+        store = ClearRecordStore(tmp_path / "clears.jsonl")
+        assert store.load_all() == []
+
+        rec_elite = ClearRecord(
+            stage_id="main_07-16",
+            stage_code="7-18",
+            squad=[
+                ClearSquadMember(char_id="char_003_kalts", skill_slot=3, is_core=True),
+                ClearSquadMember(char_id="char_172_svrash", skill_slot=3, is_core=True),
+                ClearSquadMember(char_id="char_151_myrtle", skill_slot=1),
+            ],
+            stars=3,
+            challenge_mode=True,
+            auto_stable=True,
+        )
+        rec_bloated = ClearRecord(
+            stage_id="main_01-07",
+            stage_code="1-7",
+            squad=[ClearSquadMember(char_id=f"char_{i:03d}_x", skill_slot=1) for i in range(12)],
+            stars=2,
+            challenge_mode=False,
+            auto_stable=False,
+        )
+        assert rec_elite.quality_weight() > rec_bloated.quality_weight() * 2.0
+
+        store.add(rec_elite)
+        store.add(rec_bloated)
+        assert len(store.load_all()) == 2
+        assert len(store.filter_by_stage("7-18")) == 1
+        assert len(store.filter_by_stage("main_07-16")) == 1
+        assert store.delete(rec_bloated.record_id) is True
+        assert store.delete("nonexistent") is False
+        assert len(store.load_all()) == 1
+
+    def test_hybrid_recommender_cold_start_and_clear_record_learning(self, tmp_path: Path) -> None:
+        loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+        store = ClearRecordStore(tmp_path / "clears.jsonl")
+
+        boss_stage = _make_synthetic_stage(
+            "test_dual_tank",
+            "TB-1",
+            melee_tiles=12,
+            ranged_tiles=10,
+            boss_def=2100.0,
+            boss_res=75.0,
+            aerial_count=0,
+        )
+        similar_boss_stage = _make_synthetic_stage(
+            "test_dual_tank_2",
+            "TB-2",
+            melee_tiles=11,
+            ranged_tiles=10,
+            boss_def=2000.0,
+            boss_res=70.0,
+            aerial_count=0,
+        )
+        air_stage = _make_synthetic_stage(
+            "test_air_heavy",
+            "TA-1",
+            melee_tiles=2,
+            ranged_tiles=16,
+            boss_def=300.0,
+            boss_res=20.0,
+            aerial_count=20,
+        )
+
+        # Provide in-memory stage repository so transfer learning works completely offline
+        class _StubStageRepo(StageRepository):
+            def __init__(self, profiles: dict[str, StageProfile]):
+                self._profiles = profiles
+
+            def load_stage(self, query: str) -> StageProfile:
+                return self._profiles[query]
+
+        stub_repo = _StubStageRepo(
+            {
+                boss_stage.stage_id: boss_stage,
+                similar_boss_stage.stage_id: similar_boss_stage,
+                air_stage.stage_id: air_stage,
+            }
+        )
+        recommender = StageRecommender(loadout_engine, clear_store=store, stage_repo=stub_repo)
+
+        # 1. Cold-start (0 clear records): alpha == 0, unique operators in balanced squad
+        cold_boss = recommender.recommend(boss_stage, top_k=15, squad_size=12)
+        assert cold_boss.learned_blend_alpha == 0.0
+        assert cold_boss.clear_record_count_total == 0
+        assert len(cold_boss.top_loadouts) == 15
+        assert len(cold_boss.recommended_squad) == 12
+        squad_ids = [r.loadout.operator.char_id for r in cold_boss.recommended_squad]
+        assert len(set(squad_ids)) == 12
+
+        # Aerial-heavy ranged stage must favor ranged/anti-air in Top 15
+        cold_air = recommender.recommend(air_stage, top_k=15, squad_size=12)
+        ranged_in_top = sum(
+            1 for r in cold_air.top_loadouts if r.loadout.features["is_ranged"] >= 0.5
+        )
+        assert ranged_in_top >= 10, "Aerial-heavy ranged map should strongly prefer ranged operators"
+
+        # 2. Add real clear records on boss_stage -> alpha > 0, boosts exact members & substitutes
+        _, kal_s3 = loadout_engine.resolve_loadout("켈시", skill_slot=3)
+        _, sa_s3 = loadout_engine.resolve_loadout("실버애쉬", skill_slot=3)
+        _, myr_s1 = loadout_engine.resolve_loadout("머틀", skill_slot=1)
+        for _ in range(3):
+            store.add(
+                ClearRecord(
+                    stage_id=boss_stage.stage_id,
+                    stage_code=boss_stage.code,
+                    squad=[
+                        ClearSquadMember(char_id=kal_s3.operator.char_id, skill_slot=3, is_core=True),
+                        ClearSquadMember(char_id=sa_s3.operator.char_id, skill_slot=3, is_core=True),
+                        ClearSquadMember(char_id=myr_s1.operator.char_id, skill_slot=1),
+                    ],
+                    stars=3,
+                )
+            )
+
+        warm_boss = recommender.recommend(boss_stage, top_k=30, squad_size=12)
+        assert warm_boss.clear_record_count_direct == 3
+        assert warm_boss.learned_blend_alpha > 0.35
+        warm_map = {r.loadout.loadout_id: r for r in warm_boss.top_loadouts}
+        assert kal_s3.loadout_id in warm_map
+        assert warm_map[kal_s3.loadout_id].learned_score > 0.85
+
+        # 3. Cross-stage transfer learning: unseen similar_boss_stage gets alpha > 0 from boss_stage clears!
+        transfer_report = recommender.recommend(similar_boss_stage, top_k=30, squad_size=12)
+        assert transfer_report.clear_record_count_direct == 0
+        assert transfer_report.clear_record_count_total == 3
+        assert transfer_report.learned_blend_alpha > 0.15
+        transfer_map = {r.loadout.loadout_id: r for r in transfer_report.top_loadouts}
+        assert kal_s3.loadout_id in transfer_map
+        assert transfer_map[kal_s3.loadout_id].learned_score > 0.60
+
+    def test_stage_map_candidates_and_tile_grid_extraction(self) -> None:
+        # Standard main, challenge-mode (#f#), story-mode (easy_), and rerun (_rep_) mappings
+        assert map_image_candidates("main_07-16", "Obt/Main/level_main_07-16")[0] == "main_07-16.png"
+        assert map_image_candidates("main_07-16#f#", "Obt/Main/level_main_07-16")[0] == "main_07-16.png"
+        easy_cands = map_image_candidates("easy_09-01", "Obt/Main/level_easy_09-01")
+        assert "main_09-01.png" in easy_cands
+        easy_sub = map_image_candidates("easy_sub_09-1-1", "Obt/Main/level_easy_sub_09-1-1")
+        assert "sub_09-1-1.png" in easy_sub
+        rep_cands = map_image_candidates("act20side_rep_01", "")
+        assert "act20side_01.png" in rep_cands
+
+        # Tile grid & route preview orientation from synthetic stage
+        st = _make_synthetic_stage("test_grid", "TG-1", melee_tiles=4, ranged_tiles=2, aerial_count=2)
+        assert len(st.tile_grid) == 6
+        assert len(st.tile_grid[0]) == 10
+        assert st.tile_grid[0][0].row == 0 and st.tile_grid[0][0].col == 0

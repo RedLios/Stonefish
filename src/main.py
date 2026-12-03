@@ -15,10 +15,15 @@ from __future__ import annotations
 import argparse
 import sys
 
+from pathlib import Path
+
+from src.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
 from src.combat import evaluate_loadout_cycle
-from src.config import ARTIFACTS_DIR, LOCK_FILE, SUPPORTED_SERVERS
+from src.config import ARTIFACTS_DIR, CLEAR_RECORDS_FILE, LOCK_FILE, SUPPORTED_SERVERS
 from src.loadout import LoadoutSimilarityEngine, VALID_LOADOUT_MODES
+from src.recommender import StageRecommender
 from src.similarity import OperatorLookupError, SimilarityEngine, VALID_VECTOR_MODES
+from src.stage import StageRepository
 from src.surface import SurfaceEngine
 from src.sync import load_lock, sync_gamedata
 from src.vectorizer import build_artifacts, load_artifacts
@@ -537,6 +542,224 @@ def _cmd_loadout(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_stage_info(args: argparse.Namespace) -> int:
+    repo = StageRepository()
+    try:
+        st = repo.load_stage(args.stage)
+    except (LookupError, ValueError, RuntimeError) as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+
+    t = st.tiles
+    e = st.enemies
+    print(f"=== 스테이지 정보: {st.code} {st.name} [{st.stage_id}] ===")
+    print(
+        f"  권장 레벨: {st.danger_level or '-'} | 레벨ID: {st.level_id}\n"
+        f"  배치 상한: {st.character_limit}명 | 방어선 HP: {st.max_life_point} | "
+        f"초기 코스트: {st.initial_cost} (최대 {st.max_cost}, 회복 {st.cost_increase_time:g}초/1DP)"
+    )
+    print(
+        f"\n[타일 구성 ({t.cols}x{t.rows}, 총 {t.total_tiles}칸)]"
+    )
+    print(
+        f"  배치 가능: {t.total_deployable}칸 (근거리 {t.melee_tiles} [{t.melee_ratio*100:.0f}%] / "
+        f"원거리 {t.ranged_tiles} [{t.ranged_ratio*100:.0f}%] / 겸용 {t.all_buildable_tiles})\n"
+        f"  특수 타일: 구멍 {t.hole_tiles} | 위험(독/용암 등) {t.hazard_tiles} | "
+        f"버프/특수 {t.buff_tiles} | 출현 {t.spawn_tiles} -> 방어 {t.goal_tiles} | "
+        f"이동경로 {st.route_count}개 (비행 {st.fly_route_count})"
+    )
+    print(f"\n[적 웨이브 & 스탯 분포 (총 {e.total_enemies}체)]")
+    print(
+        f"  등급/특성: 보스 {e.boss_count} | 정예 {e.elite_count} | 비행 {e.aerial_count} | "
+        f"원거리 {e.ranged_enemy_count} | 은신 {e.stealth_count} | 마법딜 {e.arts_enemy_count} | "
+        f"원소손상 {e.elemental_enemy_count} | 쌍방탱커 {e.dual_tank_count}\n"
+        f"  방어력(DEF): 평균 {e.avg_def:.0f} / P90 {e.p90_def:.0f} / 최대 {e.max_def:.0f}\n"
+        f"  마법저항(RES): 평균 {e.avg_res:.0f} / P90 {e.p90_res:.0f} / 최대 {e.max_res:.0f}\n"
+        f"  위협도: 최대 HP {e.max_hp:,.0f} | 최대 ATK {e.max_atk:,.0f} | "
+        f"최대 스폰속도 {e.peak_spawn_rate:.2f}/s | 초반 25초 러시 {e.early_rush_count}체"
+    )
+
+    if e.entries:
+        print(f"\n[주요 등장 적 (상위 {min(args.max_enemies, len(e.entries))}종)]")
+        print(
+            f"{'등급':<6}  {'수량':>4}  {'이동':<4}  {'HP':>8}  {'ATK':>6}  {'DEF':>5}  {'RES':>4}  {'무게':>3}  {'이름'}"
+        )
+        print("-" * 74)
+        for ent in e.entries[: args.max_enemies]:
+            print(
+                f"{ent.level_type:<6}  {ent.count:>4}  {ent.motion:<4}  "
+                f"{ent.max_hp:>8.0f}  {ent.atk:>6.0f}  {ent.defense:>5.0f}  "
+                f"{ent.magic_resistance:>4.0f}  {ent.mass_level:>3}  {ent.name}"
+            )
+    return 0
+
+
+def _cmd_recommend(args: argparse.Namespace) -> int:
+    loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else CLEAR_RECORDS_FILE)
+    recommender = StageRecommender(loadout_engine, clear_store=store)
+    try:
+        report = recommender.recommend(
+            args.stage,
+            top_k=args.top_k,
+            squad_size=args.squad_size,
+            unique_operators=not args.include_same_operator,
+        )
+    except (LookupError, ValueError, RuntimeError) as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+
+    st = report.stage
+    t = st.tiles
+    e = st.enemies
+    print(f"=== 스테이지 추천 분석: {st.code} {st.name} [{st.stage_id}] ===")
+    print(
+        f"  타일: 근거리 {t.melee_tiles} ({t.melee_ratio*100:.0f}%) / 원거리 {t.ranged_tiles} ({t.ranged_ratio*100:.0f}%) / "
+        f"배치상한 {st.character_limit} / 초기DP {st.initial_cost}"
+    )
+    print(
+        f"  적군: 총 {e.total_enemies}체 (보스 {e.boss_count}, 정예 {e.elite_count}, 비행 {e.aerial_count}, "
+        f"은신 {e.stealth_count}) | DEF 평균 {e.avg_def:.0f} (P90 {e.p90_def:.0f}) / "
+        f"RES 평균 {e.avg_res:.0f} (P90 {e.p90_res:.0f})"
+    )
+    print(
+        f"  클리어 학습 반영: 직접 {report.clear_record_count_direct}건 / 전체 {report.clear_record_count_total}건 "
+        f"(학습 가중치 α={report.learned_blend_alpha:.2f})\n"
+    )
+
+    print(f"[추천 로드아웃 Top {len(report.top_loadouts)}]")
+    print(
+        f"{'순위':>4}  {'총점':>6}  {'물리':>5}  {'학습':>5}  {'역할':<10}  "
+        f"{'오퍼레이터':<14}  {'스킬':<16}  {'실전DPS':>7}  {'추천 근거'}"
+    )
+    print("-" * 114)
+    for rank, rec in enumerate(report.top_loadouts, start=1):
+        lo = rec.loadout
+        reasons_txt = " · ".join(rec.reasons) if rec.reasons else "-"
+        print(
+            f"{rank:>4}  {rec.total_score:>6.3f}  {rec.physics_score:>5.3f}  {rec.learned_score:>5.3f}  "
+            f"{rec.primary_role:<10}  {lo.operator.name:<14}  {lo.skill_short_label:<16}  "
+            f"{rec.live_single_dps:>7.0f}  {reasons_txt}"
+        )
+
+    if not args.no_squad and report.recommended_squad:
+        print(f"\n[역할 균형 추천 편성 ({len(report.recommended_squad)}인)]")
+        print(
+            f"{'역할':<10}  {'총점':>6}  {'오퍼레이터':<14}  {'장착 스킬':<18}  {'레어':>4}  {'근거'}"
+        )
+        print("-" * 96)
+        for rec in report.recommended_squad:
+            lo = rec.loadout
+            reasons_txt = " · ".join(rec.reasons[:2]) if rec.reasons else "-"
+            print(
+                f"{rec.primary_role:<10}  {rec.total_score:>6.3f}  {lo.operator.name:<14}  "
+                f"{lo.skill_short_label:<18}  {lo.operator.rarity:>3}★  {reasons_txt}"
+            )
+    return 0
+
+
+def _cmd_clear_add(args: argparse.Namespace) -> int:
+    loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    repo = StageRepository()
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else CLEAR_RECORDS_FILE)
+
+    try:
+        stage_meta = repo.resolve_stage_meta(args.stage)
+    except (LookupError, ValueError, RuntimeError) as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+
+    core_queries = {q.strip().lower() for q in (args.core or []) if q.strip()}
+    members: list[ClearSquadMember] = []
+    seen_char_ids: set[str] = set()
+    resolved_labels: list[str] = []
+
+    for token in args.loadouts:
+        try:
+            _, lo = loadout_engine.resolve_loadout(token)
+        except OperatorLookupError as exc:
+            print(f"오류 (편성 '{token}'): {exc}", file=sys.stderr)
+            return 1
+        cid = lo.operator.char_id
+        if cid in seen_char_ids:
+            continue
+        seen_char_ids.add(cid)
+        is_core = (
+            token.strip().lower() in core_queries
+            or lo.operator.name.lower() in core_queries
+            or lo.operator.char_id.lower() in core_queries
+            or lo.loadout_id.lower() in core_queries
+        )
+        members.append(
+            ClearSquadMember(
+                char_id=cid,
+                skill_slot=lo.skill_slot,
+                phase=lo.operator.max_phase,
+                level=lo.operator.max_level,
+                is_core=is_core,
+            )
+        )
+        resolved_labels.append(f"{lo.operator.name} S{lo.skill_slot}" + ("*" if is_core else ""))
+
+    record = ClearRecord(
+        stage_id=str(stage_meta["stageId"]),
+        stage_code=str(stage_meta.get("code") or stage_meta["stageId"]),
+        squad=members,
+        stars=args.stars,
+        challenge_mode=args.cm,
+        auto_stable=not args.unstable,
+        source=args.source,
+        notes=args.notes,
+    )
+    store.add(record)
+    print(
+        f"[저장 완료] id={record.record_id} | 스테이지={record.stage_code} ({record.stage_id}) | "
+        f"{record.stars}★{' [강습]' if record.challenge_mode else ''} | 가중치={record.quality_weight():.2f}"
+    )
+    print(f"  편성 ({len(members)}인): {', '.join(resolved_labels)}")
+    print(f"  파일: {store.path}")
+    return 0
+
+
+def _cmd_clear_list(args: argparse.Namespace) -> int:
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else CLEAR_RECORDS_FILE)
+    records = store.filter_by_stage(args.stage) if args.stage else store.load_all()
+    if not records:
+        print(f"저장된 클리어 기록이 없습니다. ({store.path})")
+        return 0
+
+    name_map: dict[str, str] = {}
+    try:
+        bundle, _ = load_artifacts(ARTIFACTS_DIR)
+        name_map = {op.char_id: op.name for op in bundle.operators}
+    except Exception:
+        pass
+
+    print(f"=== 저장된 클리어 기록 ({len(records)}건) [{store.path}] ===")
+    for r in records:
+        squad_txt = ", ".join(
+            f"{name_map.get(m.char_id, m.char_id)} S{m.skill_slot}{'*' if m.is_core else ''}"
+            for m in r.squad
+        )
+        flags = f"{r.stars}★" + (" 강습" if r.challenge_mode else "") + ("" if r.auto_stable else " 불안정")
+        print(
+            f"  [{r.record_id}] {r.stage_code:<8} ({r.stage_id}) | {flags} | "
+            f"{len(r.squad)}인 (w={r.quality_weight():.2f}) | {squad_txt}"
+        )
+        if r.notes:
+            print(f"     메모: {r.notes}")
+    return 0
+
+
+def _cmd_clear_delete(args: argparse.Namespace) -> int:
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else CLEAR_RECORDS_FILE)
+    if store.delete(args.record_id):
+        print(f"[삭제 완료] id={args.record_id}")
+        return 0
+    print(f"오류: 기록을 찾을 수 없습니다: '{args.record_id}'", file=sys.stderr)
+    return 1
+
+
 def _cmd_gui(_args: argparse.Namespace) -> int:
     try:
         from src.gui import launch_gui
@@ -547,6 +770,18 @@ def _cmd_gui(_args: argparse.Namespace) -> int:
         )
         return 1
     return launch_gui([])
+
+
+def _cmd_map(args: argparse.Namespace) -> int:
+    try:
+        from src.map_viewer_app import launch_map_viewer
+    except ImportError as exc:
+        print(
+            f"오류: PyQt5 맵 뷰어를 불러올 수 없습니다 ({exc}). `pip install PyQt5`로 설치하세요.",
+            file=sys.stderr,
+        )
+        return 1
+    return launch_map_viewer([], initial_stage=args.stage)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -644,11 +879,51 @@ def build_parser() -> argparse.ArgumentParser:
     p_match.add_argument("--diff-profession", action="store_true", help="다른 직군만")
     p_match.set_defaults(func=_cmd_match)
 
+    p_st = sub.add_parser("stage-info", help="스테이지 타일 구조 및 등장 적 스탯/웨이브 정보 조회")
+    p_st.add_argument("stage", help="스테이지 코드(예: 7-18, 1-7) 또는 stageId(예: main_07-16)")
+    p_st.add_argument("--max-enemies", type=int, default=15, help="표시할 최대 적 종류 수 (기본 15)")
+    p_st.set_defaults(func=_cmd_stage_info)
+
+    p_rec = sub.add_parser("recommend", help="스테이지 타일·적 스탯 + 클리어 기록 기반 추천 오퍼레이터/편성 산출")
+    p_rec.add_argument("stage", help="스테이지 코드(예: 7-18, 1-7) 또는 stageId")
+    p_rec.add_argument("-k", "--top-k", type=int, default=15, help="상위 K개 로드아웃 출력 (기본 15)")
+    p_rec.add_argument("--squad-size", type=int, default=12, help="역할 균형 추천 편성 인원 (기본 12)")
+    p_rec.add_argument("--no-squad", action="store_true", help="역할 균형 편성 표 생략")
+    p_rec.add_argument("--include-same-operator", action="store_true", help="같은 오퍼레이터의 다른 스킬도 Top-K에 포함")
+    p_rec.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 JSONL 파일 경로")
+    p_rec.set_defaults(func=_cmd_recommend)
+
+    p_cadd = sub.add_parser("clear-add", help="실제 스테이지 클리어 편성 기록 추가 (학습 데이터 축적)")
+    p_cadd.add_argument("stage", help="스테이지 코드(예: 7-18) 또는 stageId")
+    p_cadd.add_argument("loadouts", nargs="+", help="클리어 편성 로드아웃 목록 (예: '실버애쉬 S3' '켈시 S3' '머틀 S1')")
+    p_cadd.add_argument("--core", action="append", default=[], help="핵심(캐리) 오퍼레이터 지정 (여러 번 지정 가능)")
+    p_cadd.add_argument("--stars", type=int, choices=(1, 2, 3), default=3, help="클리어 성급 (기본 3)")
+    p_cadd.add_argument("--cm", action="store_true", help="강습 작전 클리어 여부")
+    p_cadd.add_argument("--unstable", action="store_true", help="자동 지휘 불안정 클리어 표시")
+    p_cadd.add_argument("--source", default="manual", help="기록 출처 태그 (기본 manual)")
+    p_cadd.add_argument("--notes", default="", help="메모/택틱 설명")
+    p_cadd.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 JSONL 파일 경로")
+    p_cadd.set_defaults(func=_cmd_clear_add)
+
+    p_clist = sub.add_parser("clear-list", help="저장된 스테이지 클리어 기록 목록 조회")
+    p_clist.add_argument("--stage", default=None, help="특정 스테이지 코드/ID만 필터")
+    p_clist.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 JSONL 파일 경로")
+    p_clist.set_defaults(func=_cmd_clear_list)
+
+    p_cdel = sub.add_parser("clear-delete", help="저장된 클리어 기록 삭제")
+    p_cdel.add_argument("record_id", help="삭제할 기록의 record_id")
+    p_cdel.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 JSONL 파일 경로")
+    p_cdel.set_defaults(func=_cmd_clear_delete)
+
     p_info = sub.add_parser("info", help="현재 Lock 파일 및 벡터 아티팩트 상태 확인")
     p_info.set_defaults(func=_cmd_info)
 
     p_gui = sub.add_parser("gui", help="오퍼레이터 유사도 테스트용 PyQt5 데스크톱 GUI 실행")
     p_gui.set_defaults(func=_cmd_gui)
+
+    p_map = sub.add_parser("map", help="스테이지 맵 뷰어 GUI 바로 열기 (ArknightsGameResource 맵 + 타일 격자)")
+    p_map.add_argument("stage", nargs="?", default=None, help="바로 열 스테이지 코드 또는 ID (예: 7-18, 1-7)")
+    p_map.set_defaults(func=_cmd_map)
 
     return parser
 

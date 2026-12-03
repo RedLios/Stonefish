@@ -45,6 +45,7 @@ from PyQt5.QtWidgets import (
 from src.combat import evaluate_loadout_cycle
 from src.config import ARTIFACTS_DIR, LOADOUT_GROUP_WEIGHTS, LOCK_FILE
 from src.gui_search import OperatorSearchWidget
+from src.gui_stage_map_tab import StageMapViewerTab
 from src.gui_surface_tabs import PointSurfaceMatchTab, SurfaceCompareTab
 from src.loadout import (
     LoadoutSimilarityEngine,
@@ -661,13 +662,30 @@ class StonefishWindow(QMainWindow):
         # Tab 3: Advanced Mode (Point vs Surface)
         self.point_match_tab = PointSurfaceMatchTab(self.statusBar().showMessage)
 
+        # Tab 4: Stage Map Viewer (ArknightsGameResource map preview + tactical tile grid)
+        self.stage_map_tab = StageMapViewerTab(self.statusBar().showMessage)
+
         self.tabs.addTab(max_tab, "로드아웃 유사도 (오퍼×스킬)")
         self.tabs.addTab(self.surface_tab, "일반 모드 (면 vs 면)")
         self.tabs.addTab(self.point_match_tab, "고급 모드 (점 vs 면)")
+        self.tabs.addTab(self.stage_map_tab, "스테이지 맵 뷰어")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
         root_layout.addWidget(self.tabs, stretch=1)
         self.setCentralWidget(root)
         self.statusBar().showMessage("준비 완료")
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self.tabs.widget(index) is self.stage_map_tab:
+            self.stage_map_tab.ensure_index_loaded()
+
+    def open_stage_map(self, stage_query: str | None = None) -> None:
+        """Switch directly to the Stage Map Viewer tab and optionally load a stage."""
+        self.tabs.setCurrentWidget(self.stage_map_tab)
+        if stage_query:
+            self.stage_map_tab.load_stage_query(stage_query)
+        else:
+            self.stage_map_tab.ensure_index_loaded()
 
     def _build_header(self) -> QFrame:
         bar = QFrame()
@@ -1839,13 +1857,20 @@ class StonefishWindow(QMainWindow):
         QMessageBox.warning(self, "데이터 파이프라인 오류", error_msg)
 
 
-def launch_gui(argv: list[str] | None = None) -> int:
+def launch_gui(
+    argv: list[str] | None = None,
+    *,
+    initial_tab: str | None = None,
+    initial_stage: str | None = None,
+) -> int:
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(argv if argv is not None else sys.argv)
     app.setStyleSheet(DARK_STYLESHEET)
 
     window = StonefishWindow()
+    if initial_tab == "stage_map" or initial_stage:
+        window.open_stage_map(initial_stage)
     window.show()
     return app.exec_()
 

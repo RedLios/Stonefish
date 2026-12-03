@@ -8,7 +8,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 LOCK_FILE = PROJECT_ROOT / "gamedata.lock.json"
 DATA_DIR = PROJECT_ROOT / "data"
+MAP_CACHE_DIR = DATA_DIR / "maps"
+MAP_IMAGE_BASE_URL = "https://raw.githubusercontent.com/yuanyan3060/ArknightsGameResource/main/map"
 ARTIFACTS_DIR = PROJECT_ROOT / "artifacts"
+RECORDS_DIR = PROJECT_ROOT / "records"
+CLEAR_RECORDS_FILE = RECORDS_DIR / "clear_records.jsonl"
 
 OPERATORS_ARTIFACT = ARTIFACTS_DIR / "operators.json"
 VECTORS_ARTIFACT = ARTIFACTS_DIR / "vectors.npz"
@@ -23,6 +27,12 @@ DEFAULT_EXCEL_TABLES = (
     "skill_table.json",
     "uniequip_table.json",
     "battle_equip_table.json",
+    "stage_table.json",
+    "zone_table.json",
+)
+
+DEFAULT_EXTRA_GAMEDATA_FILES = (
+    "levels/enemydata/enemy_database.json",
 )
 
 # Right-skewed or outlier-heavy stats transformed via log1p(x) prior to z-score scaling.
