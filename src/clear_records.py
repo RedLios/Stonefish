@@ -33,8 +33,19 @@ class ClearSquadMember(BaseModel):
         return f"{self.char_id}#S{self.skill_slot}"
 
 
+FAIL_REASON_OPTIONS: tuple[str, ...] = (
+    "",
+    "초반 코스트/누수",
+    "대공 누수",
+    "고방어/고마저 돌파 부족",
+    "탱커/보스 생존 실패",
+    "기믹 대응 부족",
+    "배치/화력 총량 부족",
+)
+
+
 class ClearRecord(BaseModel):
-    """One verified stage clear entry used to train/sharpen stage recommendations."""
+    """One verified stage clear (or boundary failure) entry used to train recommendations."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -42,9 +53,12 @@ class ClearRecord(BaseModel):
     stage_id: str = Field(min_length=1)
     stage_code: str = Field(min_length=1)
     squad: list[ClearSquadMember] = Field(min_length=1, max_length=13)
-    stars: int = Field(default=3, ge=1, le=3)
+    cleared: bool = Field(default=True)
+    stars: int = Field(default=3, ge=0, le=3)
     challenge_mode: bool = Field(default=False)
     auto_stable: bool = Field(default=True)
+    fail_reason: str = Field(default="")
+    query_id: str = Field(default="")
     source: str = Field(default="manual")
     notes: str = Field(default="")
     created_at: str = Field(
@@ -52,7 +66,13 @@ class ClearRecord(BaseModel):
     )
 
     def quality_weight(self) -> float:
-        """Empirical reliability weight for this clear record."""
+        """Empirical reliability weight for this clear or boundary-fail record."""
+        if not self.cleared:
+            # Boundary failure records strongly anchor the minimum-spec lower bound!
+            w = 1.05 if self.fail_reason else 0.90
+            if self.challenge_mode:
+                w *= 1.10
+            return round(w, 4)
         w = 1.0 if self.stars == 3 else (0.65 if self.stars == 2 else 0.35)
         if self.challenge_mode:
             w *= 1.15

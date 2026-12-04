@@ -657,6 +657,7 @@ def _extract_tokens(
                 base_attack_time=bat,
                 respawn_time=rsp,
                 taunt_level=taunt,
+                range_id=str(final_phase.get("rangeId")) if final_phase.get("rangeId") else None,
                 range_tiles=r_tiles,
                 is_aoe=is_aoe,
                 is_invulnerable=is_invuln,

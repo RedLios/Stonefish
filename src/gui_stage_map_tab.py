@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -26,6 +26,7 @@ from PyQt5.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -39,6 +40,7 @@ from src.gui_map_renderer import (
     TOPDOWN_PITCH_DEG,
     InteractiveMapCanvas,
     describe_tile,
+    format_enemy_detail_html,
 )
 from src.stage import StageListEntry, StageProfile, StageRepository, StageTileCell
 
@@ -113,6 +115,10 @@ class StageMapViewerTab(QWidget):
         self._load_seq = 0
         self._current_stage: StageProfile | None = None
         self._pending_stage_query: str | None = None
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(150)
+        self._search_timer.timeout.connect(self._apply_filter)
 
         self._build_ui()
 
@@ -146,7 +152,7 @@ class StageMapViewerTab(QWidget):
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("코드·이름·ID 검색 (예: 7-18, 1-7, JT8-3)")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.textChanged.connect(self._apply_filter)
+        self.search_input.textChanged.connect(lambda _t: self._search_timer.start())
         self.search_input.returnPressed.connect(self._on_search_enter)
         layout.addWidget(self.search_input)
 
@@ -296,9 +302,11 @@ class StageMapViewerTab(QWidget):
         )
         layout.addWidget(self.summary_box)
 
-        enemy_title = QLabel("등장 적 목록 (스테이지 보정 반영)")
+        enemy_title = QLabel("등장 적 목록 (클릭 시 특수 기믹 · 도감 표시)")
         enemy_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #38bdf8;")
         layout.addWidget(enemy_title)
+
+        enemy_split = QSplitter(Qt.Vertical)
 
         self.enemy_table = QTableWidget(0, 8)
         self.enemy_table.setHorizontalHeaderLabels(
@@ -306,14 +314,29 @@ class StageMapViewerTab(QWidget):
         )
         self.enemy_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.enemy_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.enemy_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.enemy_table.setAlternatingRowColors(True)
         self.enemy_table.verticalHeader().setVisible(False)
+        self.enemy_table.currentCellChanged.connect(self._on_enemy_row_changed)
         hdr = self.enemy_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
         for col in range(2, 8):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeToContents)
-        layout.addWidget(self.enemy_table, stretch=1)
+        enemy_split.addWidget(self.enemy_table)
+
+        self.enemy_detail_browser = QTextBrowser()
+        self.enemy_detail_browser.setOpenExternalLinks(False)
+        self.enemy_detail_browser.setStyleSheet(
+            "QTextBrowser { background-color: #151c27; border: 1px solid #263244; "
+            "border-radius: 6px; padding: 8px; color: #cbd5e1; font-size: 12px; }"
+        )
+        self.enemy_detail_browser.setHtml(
+            "<span style='color:#64748b;'>적을 클릭하면 공식 도감 설명과 특수 기믹을 표시합니다.</span>"
+        )
+        enemy_split.addWidget(self.enemy_detail_browser)
+        enemy_split.setSizes([210, 190])
+        layout.addWidget(enemy_split, stretch=1)
 
         return panel
 
@@ -469,7 +492,21 @@ class StageMapViewerTab(QWidget):
                     item.setForeground(QColor("#fbbf24"))
                 elif ent.motion == "FLY" and c_idx == 3:
                     item.setForeground(QColor("#38bdf8"))
+                if ent.gimmick_tags:
+                    item.setToolTip("기믹: " + ", ".join(ent.gimmick_tags))
                 self.enemy_table.setItem(r_idx, c_idx, item)
+        if entries:
+            self.enemy_table.selectRow(0)
+            self.enemy_detail_browser.setHtml(format_enemy_detail_html(entries[0]))
+        else:
+            self.enemy_detail_browser.setHtml("<span style='color:#64748b;'>등장 적 없음</span>")
+
+    def _on_enemy_row_changed(self, row: int, _col: int, _prev_row: int, _prev_col: int) -> None:
+        if self._current_stage is None:
+            return
+        entries = self._current_stage.enemies.entries
+        if 0 <= row < len(entries):
+            self.enemy_detail_browser.setHtml(format_enemy_detail_html(entries[row]))
 
     def _on_tile_hovered(self, text: str) -> None:
         self.hover_info_label.setText(text)

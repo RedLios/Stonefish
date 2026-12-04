@@ -12,7 +12,8 @@
     "kr/gamedata/excel/battle_equip_table.json",
     "kr/gamedata/excel/stage_table.json",
     "kr/gamedata/excel/zone_table.json",
-    "kr/gamedata/levels/enemydata/enemy_database.json"
+    "kr/gamedata/levels/enemydata/enemy_database.json",
+    "kr/gamedata/excel/enemy_handbook_table.json"
   ],
   "file_hashes": {
     "kr/gamedata/excel/character_table.json": "4e174baaa6eaa5bf4076708cd9c8d3aed9e331cc4f4a69ca9e0cf208c8c943bf",
@@ -22,6 +23,7 @@
     "kr/gamedata/excel/skill_table.json": "4c3aede4e3b69d8d0769281c12f5eb77d51b6d83dabf9d9aa6d5c7119250b2e7",
     "kr/gamedata/excel/stage_table.json": "459c420a4205bb1d03d824c38e3021896adba28429360194111e4b2a5c3ec608",
     "kr/gamedata/excel/zone_table.json": "90f85da2ed953ca89520000bddc1fa5043a38541ce548fec43c1960167071c06",
-    "kr/gamedata/levels/enemydata/enemy_database.json": "99db4e9d8ca114616fc0cfec8e29af3d572bae7662346f7527420fd90d555ff1"
+    "kr/gamedata/levels/enemydata/enemy_database.json": "99db4e9d8ca114616fc0cfec8e29af3d572bae7662346f7527420fd90d555ff1",
+    "kr/gamedata/excel/enemy_handbook_table.json": "e332d060b78fff2912920e5d7e083eb1df8090cb1fcfaed801db534d29447a4a"
   }
 }

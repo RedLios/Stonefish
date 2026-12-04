@@ -289,6 +289,13 @@ class StageRecommender:
             if stealth_need > 0 and f["cap_stealth_reveal"] >= 0.5:
                 utility_score += 0.24
                 reasons.append(f"은신 적({e.stealth_count}기) 감지")
+            if e.silenceable_enemy_count > 0:
+                kit_txt = (lo.skill.description if lo.skill else "") + " " + " ".join(
+                    t_obj.description for t_obj in op.talents
+                )
+                if "특수 능력 무효화" in kit_txt or "침묵" in kit_txt:
+                    utility_score += 0.18
+                    reasons.append(f"침묵 가능 적({e.silenceable_enemy_count}기) 무력화")
             if hole_need > 0 and f["cap_shift"] >= 0.5:
                 utility_score += 0.24 * hole_need
                 reasons.append(f"낙사 구멍({t.hole_tiles}칸) 강제이동")
@@ -303,9 +310,7 @@ class StageRecommender:
                 utility_score += 0.06
                 reasons.append("배치 상한 압박 완화(소환수)")
 
-            # Small rarity tie-breaker so E2 6★/5★ carries edge out statistically flat low-rarity copies
-            rarity_prior = 0.04 * (op.rarity / 6.0)
-            total = off_score + terrain_score + aerial_score + sustain_score + utility_score + rarity_prior
+            total = off_score + terrain_score + aerial_score + sustain_score + utility_score
             raw_scores[idx] = total
 
             if not reasons:

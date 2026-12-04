@@ -42,6 +42,7 @@ class TokenSummary(BaseModel):
     base_attack_time: float = Field(default=1.0, gt=0.0)
     respawn_time: int = Field(default=0, ge=0)
     taunt_level: int = Field(default=0)
+    range_id: str | None = None
     range_tiles: int = Field(default=0, ge=0)
     is_aoe: bool = Field(default=False)
     is_invulnerable: bool = Field(default=False)

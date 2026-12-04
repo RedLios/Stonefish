@@ -6,8 +6,11 @@ Downloads and caches `stage_table.json`, `enemy_database.json`, and individual
 
 from __future__ import annotations
 
+import heapq
 import json
 import math
+import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -21,18 +24,68 @@ from src.sync import load_lock
 
 REQUEST_TIMEOUT = 45
 
+_THREAD_LOCAL = threading.local()
+_LOCK_CACHE_GUARD = threading.Lock()
+_LOCK_CACHE: dict[tuple[Path, int], dict[str, Any]] = {}
+
+
+def _get_http_session() -> requests.Session:
+    """Return a thread-local keep-alive `requests.Session` to avoid repeated TLS handshakes."""
+    sess = getattr(_THREAD_LOCAL, "http_session", None)
+    if sess is None:
+        sess = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        _THREAD_LOCAL.http_session = sess
+    return sess
+
+
+def _load_lock_cached(lock_file: Path) -> dict[str, Any]:
+    mtime = lock_file.stat().st_mtime_ns if lock_file.exists() else 0
+    key = (lock_file, mtime)
+    with _LOCK_CACHE_GUARD:
+        cached = _LOCK_CACHE.get(key)
+        if cached is not None:
+            return cached
+    data = load_lock(lock_file)
+    with _LOCK_CACHE_GUARD:
+        _LOCK_CACHE.clear()
+        _LOCK_CACHE[key] = data
+    return data
+
 HAZARD_TILE_KEYS: frozenset[str] = frozenset(
     {
         "tile_volcano",
         "tile_volcano_emp",
+        "tile_volcano_strife",
+        "tile_volspread",
+        "tile_steam",
         "tile_corrosion",
         "tile_corrosion_2",
+        "tile_defbreak",
         "tile_infection",
         "tile_pollution_road",
-        "tile_smog",
+        "tile_pollution_roadf",
+        "tile_toxic",
+        "tile_toxichill",
+        "tile_toxicroad",
+        "tile_toxicwall",
+        "tile_poison",
         "tile_mire",
+        "tile_quicksand",
         "tile_icef",
+        "tile_icestr",
+        "tile_icetur_lb",
+        "tile_icetur_lt",
+        "tile_icetur_rb",
+        "tile_icetur_rt",
         "tile_deepsea",
+        "tile_creep",
+        "tile_creepf",
+        "tile_ftplant_road",
+        "tile_ftplant_roadf",
+        "tile_ftplant_wall",
     }
 )
 
@@ -43,11 +96,24 @@ BUFF_TILE_KEYS: frozenset[str] = frozenset(
         "tile_gazebo",
         "tile_bigforce",
         "tile_grass",
+        "tile_smog",
+        "tile_reed",
+        "tile_reedf",
+        "tile_reedw",
         "tile_telin",
         "tile_telout",
         "tile_rcm_crate",
         "tile_rcm_operator",
         "tile_sp_recovery",
+        "tile_magic_circle",
+        "tile_magic_circle_h",
+        "tile_yinyang_road",
+        "tile_yinyang_wall",
+        "tile_yinyang_switch",
+        "tile_passable_wall",
+        "tile_grvtybtn",
+        "tile_balloon",
+        "tile_balloon_fbd",
     }
 )
 
@@ -85,16 +151,29 @@ class StageTileSummary(BaseModel):
         return round((self.ranged_tiles + self.all_buildable_tiles) / denom, 4)
 
 
+class EnemyAbilityItem(BaseModel):
+    """One structured ability/gimmick bullet from `enemy_handbook_table.json`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    text_format: str = "NORMAL"  # TITLE | NORMAL | SILENCE
+
+
 class StageEnemyEntry(BaseModel):
-    """Resolved enemy statistics and spawn count for one enemy type in a stage."""
+    """Resolved enemy statistics, official handbook gimmicks, and spawn count in a stage."""
 
     model_config = ConfigDict(extra="forbid")
 
     enemy_id: str
     name: str
+    description: str = ""
     level_type: str = "NORMAL"  # NORMAL | ELITE | BOSS
     motion: str = "WALK"  # WALK | FLY
     apply_way: str = "MELEE"  # MELEE | RANGED | ALL | NONE
+    races: list[str] = Field(default_factory=list)
+    damage_types: list[str] = Field(default_factory=list)  # PHYSIC | MAGIC | HEAL | NO_DAMAGE
+    life_point_reduce: int = Field(default=1, ge=0)
     count: int = Field(default=1, ge=0)
     max_hp: float = Field(default=0.0, ge=0.0)
     atk: float = Field(default=0.0, ge=0.0)
@@ -108,9 +187,22 @@ class StageEnemyEntry(BaseModel):
     silence_immune: bool = False
     sleep_immune: bool = False
     frozen_immune: bool = False
+    levitate_immune: bool = False
     is_stealth: bool = False
     deals_arts: bool = False
+    deals_true_damage: bool = False
     deals_elemental: bool = False
+    has_silenceable_ability: bool = False
+    has_phase_revive: bool = False
+    splash_radius: float = Field(default=0.0, ge=0.0)
+    splash_def_down_pct: float = Field(default=0.0, ge=0.0, le=1.0)
+    enrage_hp_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    enrage_atk_bonus: float = Field(default=0.0, ge=0.0)
+    aoe_skill_radius: float = Field(default=0.0, ge=0.0)
+    aoe_skill_atk_scale: float = Field(default=0.0, ge=0.0)
+    aoe_skill_cooldown: float = Field(default=0.0, ge=0.0)
+    abilities: list[EnemyAbilityItem] = Field(default_factory=list)
+    gimmick_tags: list[str] = Field(default_factory=list)
 
 
 class StageEnemySummary(BaseModel):
@@ -126,6 +218,8 @@ class StageEnemySummary(BaseModel):
     stealth_count: int = Field(default=0, ge=0)
     arts_enemy_count: int = Field(default=0, ge=0)
     elemental_enemy_count: int = Field(default=0, ge=0)
+    silenceable_enemy_count: int = Field(default=0, ge=0)
+    revive_boss_count: int = Field(default=0, ge=0)
     dual_tank_count: int = Field(default=0, ge=0)  # DEF >= 800 AND RES >= 50
     light_enemy_count: int = Field(default=0, ge=0)  # massLevel <= 3
     cc_vulnerable_elite_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
@@ -288,7 +382,7 @@ def _fetch_and_cache_gamedata_file(
     force: bool = False,
 ) -> Path:
     """Download a single gamedata file at the pinned lock SHA if not cached locally."""
-    lock = load_lock(lock_file)
+    lock = _load_lock_cached(lock_file)
     repo = lock["repo"]
     sha = lock["commit_sha"]
     server = lock.get("server", "kr")
@@ -298,10 +392,17 @@ def _fetch_and_cache_gamedata_file(
         return dest
 
     url = f"https://raw.githubusercontent.com/{repo}/{sha}/{full_rel}"
-    resp = requests.get(url, timeout=REQUEST_TIMEOUT)
+    resp = _get_http_session().get(url, timeout=REQUEST_TIMEOUT)
     resp.raise_for_status()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(resp.content)
+    tmp = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_bytes(resp.content)
+    try:
+        tmp.replace(dest)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        if not dest.exists():
+            dest.write_bytes(resp.content)
     return dest
 
 
@@ -312,7 +413,12 @@ def _extract_mval(node: Any, default: Any = None) -> Any:
 
 
 def _merge_enemy_data(base_ed: dict[str, Any], override_ed: dict[str, Any] | None) -> dict[str, Any]:
-    """Overlay stage-specific `overwrittenData` onto base `enemy_database.json` entry."""
+    """Overlay delta level or stage `overwrittenData` onto base `enemy_database.json` entry.
+
+    Arknights `enemy_database.json` stores `level >= 1` as sparse deltas over `level 0`,
+    and `level_*.json` `overwrittenData` as a further sparse delta on top. Preserves
+    inherited `m_defined` attributes, `talentBlackboard` entries, and `skills`.
+    """
     merged = dict(base_ed)
     base_attrs = dict(base_ed.get("attributes") or {})
     if override_ed:
@@ -321,10 +427,205 @@ def _merge_enemy_data(base_ed: dict[str, Any], override_ed: dict[str, Any] | Non
                 for ak, av in v.items():
                     if isinstance(av, dict) and av.get("m_defined"):
                         base_attrs[ak] = av
+            elif k == "talentBlackboard" and isinstance(v, list) and v:
+                # Merge talentBlackboard entries by key so higher levels update specific keys
+                tb_by_key: dict[str, dict[str, Any]] = {}
+                for item in (merged.get("talentBlackboard") or []):
+                    if isinstance(item, dict) and item.get("key"):
+                        tb_by_key[str(item["key"])] = dict(item)
+                for item in v:
+                    if isinstance(item, dict) and item.get("key"):
+                        tb_by_key[str(item["key"])] = dict(item)
+                merged["talentBlackboard"] = list(tb_by_key.values())
+            elif k == "skills" and isinstance(v, list) and v:
+                # Merge skills by prefabKey (preserving base blackboard keys if omitted)
+                sk_by_key: dict[str, dict[str, Any]] = {}
+                for sk in (merged.get("skills") or []):
+                    if isinstance(sk, dict) and sk.get("prefabKey"):
+                        sk_by_key[str(sk["prefabKey"])] = dict(sk)
+                for sk in v:
+                    if isinstance(sk, dict) and sk.get("prefabKey"):
+                        pk = str(sk["prefabKey"])
+                        if pk in sk_by_key and not sk.get("blackboard"):
+                            updated = dict(sk)
+                            updated["blackboard"] = sk_by_key[pk].get("blackboard")
+                            sk_by_key[pk] = updated
+                        else:
+                            sk_by_key[pk] = dict(sk)
+                merged["skills"] = list(sk_by_key.values())
             elif isinstance(v, dict) and v.get("m_defined"):
                 merged[k] = v
     merged["attributes"] = base_attrs
     return merged
+
+
+def _is_ground_walkable(cell: StageTileCell) -> bool:
+    """Return True if a ground (`WALK`) enemy can legally traverse `cell`."""
+    if cell.passable_mask != "ALL":
+        return False
+    if cell.tile_key in ("tile_wall", "tile_forbidden", "tile_empty"):
+        return False
+    return True
+
+
+def _tile_step_penalty(cell: StageTileCell) -> float:
+    """Arknights SPFA-style extra traversal cost (holes have +1000 so enemies route around them)."""
+    tk = cell.tile_key
+    if tk == "tile_hole":
+        return 1000.0
+    if tk in ("tile_deepwater", "tile_deepsea"):
+        return 0.45
+    return 0.0
+
+
+def _find_ground_path(
+    tile_grid: list[list[StageTileCell]],
+    start_xy: tuple[int, int],
+    goal_xy: tuple[int, int],
+    *,
+    allow_diagonal: bool = True,
+) -> list[tuple[int, int]]:
+    """Compute Arknights-faithful shortest walkable path `(col, row)` avoiding highlands & holes.
+
+    - Strictly forbids crossing `HIGHLAND` / `tile_wall` / `tile_forbidden` (`passable_mask != "ALL"`).
+    - Assigns +1000 penalty to `tile_hole` so ground enemies route around pits unless forced.
+    - Diagonal moves (`sqrt(2)`) are allowed ONLY when BOTH adjacent orthogonal tiles are walkable
+      and neither is a `tile_hole` (prevents corner-clipping through highland walls!).
+    """
+    rows = len(tile_grid)
+    cols = len(tile_grid[0]) if rows else 0
+    if rows == 0 or cols == 0 or start_xy == goal_xy:
+        return [start_xy]
+
+    sc, sr = start_xy
+    gc, gr = goal_xy
+    if not (0 <= sr < rows and 0 <= sc < cols and 0 <= gr < rows and 0 <= gc < cols):
+        return [start_xy, goal_xy]
+
+    walkable = [
+        [_is_ground_walkable(tile_grid[r][c]) for c in range(cols)] for r in range(rows)
+    ]
+    is_hole = [
+        [tile_grid[r][c].tile_key == "tile_hole" for c in range(cols)] for r in range(rows)
+    ]
+    penalties = [
+        [_tile_step_penalty(tile_grid[r][c]) for c in range(cols)] for r in range(rows)
+    ]
+    walkable[sr][sc] = True
+    walkable[gr][gc] = True
+
+    ortho_dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
+    diag_dirs = ((1, 1), (1, -1), (-1, 1), (-1, -1))
+    diag_cost = math.sqrt(2.0)
+
+    dist: dict[tuple[int, int], float] = {(sr, sc): 0.0}
+    parent: dict[tuple[int, int], tuple[int, int]] = {}
+    pq: list[tuple[float, int, int, int]] = [(0.0, sr, sc, -1)]
+
+    while pq:
+        d_cur, r, c, prev_d = heapq.heappop(pq)
+        if d_cur > dist.get((r, c), 1e18) + 1e-9:
+            continue
+        if r == gr and c == gc:
+            break
+
+        for d_idx, (dr, dc) in enumerate(ortho_dirs):
+            nr, nc = r + dr, c + dc
+            if not (0 <= nr < rows and 0 <= nc < cols) or not walkable[nr][nc]:
+                continue
+            turn_pen = 0.002 if (prev_d != -1 and prev_d != d_idx) else 0.0
+            nd = d_cur + 1.0 + penalties[nr][nc] + turn_pen
+            if nd < dist.get((nr, nc), 1e18) - 1e-9:
+                dist[(nr, nc)] = nd
+                parent[(nr, nc)] = (r, c)
+                heapq.heappush(pq, (nd, nr, nc, d_idx))
+
+        if allow_diagonal:
+            for j, (dr, dc) in enumerate(diag_dirs):
+                nr, nc = r + dr, c + dc
+                if not (0 <= nr < rows and 0 <= nc < cols) or not walkable[nr][nc]:
+                    continue
+                if not (walkable[r + dr][c] and walkable[r][c + dc]):
+                    continue
+                if is_hole[r + dr][c] or is_hole[r][c + dc] or is_hole[nr][nc]:
+                    continue
+                d_idx = 4 + j
+                turn_pen = 0.002 if (prev_d != -1 and prev_d != d_idx) else 0.0
+                nd = d_cur + diag_cost + penalties[nr][nc] + turn_pen
+                if nd < dist.get((nr, nc), 1e18) - 1e-9:
+                    dist[(nr, nc)] = nd
+                    parent[(nr, nc)] = (r, c)
+                    heapq.heappush(pq, (nd, nr, nc, d_idx))
+
+    if (gr, gc) not in parent:
+        return [start_xy, goal_xy]
+
+    rev: list[tuple[int, int]] = [(gc, gr)]
+    cur = (gr, gc)
+    while cur != (sr, sc):
+        cur = parent[cur]
+        rev.append((cur[1], cur[0]))
+    rev.reverse()
+    return rev
+
+
+def _compress_collinear_points(pts: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Collapse strictly collinear consecutive grid steps into crisp corner-to-corner segments."""
+    if len(pts) <= 2:
+        return pts
+    out: list[tuple[int, int]] = [pts[0]]
+    for pt in pts[1:]:
+        if pt == out[-1]:
+            continue
+        if len(out) >= 2:
+            x0, y0 = out[-2]
+            x1, y1 = out[-1]
+            x2, y2 = pt
+            dx1, dy1 = x1 - x0, y1 - y0
+            dx2, dy2 = x2 - x1, y2 - y1
+            if dx1 * dy2 == dy1 * dx2 and (dx1 * dx2 + dy1 * dy2) > 0:
+                out[-1] = pt
+                continue
+        out.append(pt)
+    return out
+
+
+def infer_ground_routes_from_grid(
+    tile_grid: list[list[StageTileCell]],
+) -> list[StageRoutePreview]:
+    """Synthesize expected obstacle-avoiding ground routes from `tile_start` to `tile_end`
+    when a brand-new / unseen map provides tile geometry without explicit `routes` JSON."""
+    rows = len(tile_grid)
+    cols = len(tile_grid[0]) if rows else 0
+    if rows == 0 or cols == 0:
+        return []
+    starts: list[tuple[int, int]] = []
+    goals: list[tuple[int, int]] = []
+    for r in range(rows):
+        for c in range(cols):
+            tk = tile_grid[r][c].tile_key
+            if tk in ("tile_start", "tile_ftstart", "tile_start_cooperate", "tile_act6fun_start"):
+                starts.append((c, r))
+            elif tk in ("tile_end", "tile_end_cooperate", "tile_act6fun_end"):
+                goals.append((c, r))
+    if not starts or not goals:
+        return []
+
+    routes: list[StageRoutePreview] = []
+    seen: set[tuple[tuple[int, int], ...]] = set()
+    for sp in starts:
+        best_path: list[tuple[int, int]] | None = None
+        for gp in goals:
+            path = _find_ground_path(tile_grid, sp, gp, allow_diagonal=True)
+            if len(path) >= 2 and (best_path is None or len(path) < len(best_path)):
+                best_path = path
+        if best_path:
+            comp = _compress_collinear_points(best_path)
+            key = tuple(comp)
+            if len(comp) >= 2 and key not in seen:
+                seen.add(key)
+                routes.append(StageRoutePreview(motion_mode="WALK", points=comp))
+    return routes
 
 
 def _extract_tiles_and_routes(
@@ -332,7 +633,16 @@ def _extract_tiles_and_routes(
 ) -> tuple[StageTileSummary, list[list[StageTileCell]], list[StageRoutePreview], int, int]:
     """Parse tile summary, 2D top-down tile grid, and deduplicated route polylines."""
     map_data = level_json.get("mapData") or {}
-    grid = map_data.get("map") or [[0]]
+    raw_grid = map_data.get("map")
+    if isinstance(raw_grid, dict) and "matrix_data" in raw_grid:
+        r_sz = max(1, int(raw_grid.get("row_size") or 1))
+        c_sz = max(1, int(raw_grid.get("column_size") or 1))
+        flat = list(raw_grid.get("matrix_data") or [])
+        grid: list[list[Any]] = [flat[i * c_sz : (i + 1) * c_sz] for i in range(r_sz)]
+    elif isinstance(raw_grid, list) and raw_grid:
+        grid = raw_grid
+    else:
+        grid = [[0]]
     rows = max(1, len(grid))
     cols = max(1, len(grid[0]) if grid and isinstance(grid[0], list) else 1)
     tiles_raw = map_data.get("tiles") or []
@@ -403,6 +713,26 @@ def _extract_tiles_and_routes(
     fly_routes = 0
     routes_preview: list[StageRoutePreview] = []
     seen_route_keys: set[tuple[str, tuple[tuple[int, int], ...]]] = set()
+    path_memo: dict[tuple[tuple[int, int], tuple[int, int], bool], list[tuple[int, int]]] = {}
+
+    def _expand_segment(
+        seg_pts: list[tuple[int, int]], *, is_fly: bool, allow_diag: bool
+    ) -> list[tuple[int, int]]:
+        if is_fly or not tile_grid or len(seg_pts) < 2:
+            return seg_pts
+        expanded: list[tuple[int, int]] = [seg_pts[0]]
+        for i in range(len(seg_pts) - 1):
+            a, b = seg_pts[i], seg_pts[i + 1]
+            if a == b:
+                continue
+            mkey = (a, b, allow_diag)
+            sub = path_memo.get(mkey)
+            if sub is None:
+                sub = _find_ground_path(tile_grid, a, b, allow_diagonal=allow_diag)
+                path_memo[mkey] = sub
+            expanded.extend(sub[1:])
+        return _compress_collinear_points(expanded)
+
     for rt in routes:
         if not isinstance(rt, dict):
             continue
@@ -412,34 +742,63 @@ def _extract_tiles_and_routes(
         is_fly = mm in ("FLY", "E_FLY")
         if is_fly:
             fly_routes += 1
+        allow_diag = bool(rt.get("allowDiagonalMove", True))
 
-        pts: list[tuple[int, int]] = []
+        # Split into separate continuous segments across DISAPPEAR -> APPEAR_AT_POS teleports
+        # so we never draw fake straight lines cutting through walls between portals!
+        segments: list[list[tuple[int, int]]] = []
+        cur_seg: list[tuple[int, int]] = []
         sp = rt.get("startPosition")
         if isinstance(sp, dict) and "col" in sp and "row" in sp:
-            pts.append((int(sp["col"]), (rows - 1) - int(sp["row"])))
+            cur_seg.append((int(sp["col"]), (rows - 1) - int(sp["row"])))
+
+        disappeared = False
         for cp in rt.get("checkpoints") or []:
             if not isinstance(cp, dict):
                 continue
             ctype = str(cp.get("type") or "")
-            if ctype not in ("MOVE", "PATROL_MOVE", "APPEAR_AT_POS", ""):
+            if ctype == "DISAPPEAR":
+                if len(cur_seg) >= 2:
+                    segments.append(cur_seg)
+                cur_seg = []
+                disappeared = True
+                continue
+            if ctype == "APPEAR_AT_POS":
+                pos = cp.get("position")
+                if isinstance(pos, dict) and "col" in pos and "row" in pos:
+                    pt = (int(pos["col"]), (rows - 1) - int(pos["row"]))
+                    if len(cur_seg) >= 2:
+                        segments.append(cur_seg)
+                    cur_seg = [pt]
+                    disappeared = False
+                continue
+            if ctype not in ("MOVE", "PATROL_MOVE", ""):
                 continue
             pos = cp.get("position")
             if isinstance(pos, dict) and "col" in pos and "row" in pos:
                 pt = (int(pos["col"]), (rows - 1) - int(pos["row"]))
-                if not pts or pts[-1] != pt:
-                    pts.append(pt)
+                if disappeared:
+                    cur_seg = [pt]
+                    disappeared = False
+                elif not cur_seg or cur_seg[-1] != pt:
+                    cur_seg.append(pt)
+
         ep = rt.get("endPosition")
         if isinstance(ep, dict) and "col" in ep and "row" in ep:
             ept = (int(ep["col"]), (rows - 1) - int(ep["row"]))
-            if not pts or pts[-1] != ept:
-                pts.append(ept)
+            if not cur_seg or cur_seg[-1] != ept:
+                cur_seg.append(ept)
+        if len(cur_seg) >= 2:
+            segments.append(cur_seg)
 
-        if len(pts) >= 2:
-            mode_norm = "FLY" if is_fly else "WALK"
-            rkey = (mode_norm, tuple(pts))
-            if rkey not in seen_route_keys:
-                seen_route_keys.add(rkey)
-                routes_preview.append(StageRoutePreview(motion_mode=mode_norm, points=pts))
+        mode_norm = "FLY" if is_fly else "WALK"
+        for seg in segments:
+            resolved = _expand_segment(seg, is_fly=is_fly, allow_diag=allow_diag)
+            if len(resolved) >= 2:
+                rkey = (mode_norm, tuple(resolved))
+                if rkey not in seen_route_keys:
+                    seen_route_keys.add(rkey)
+                    routes_preview.append(StageRoutePreview(motion_mode=mode_norm, points=resolved))
 
     return tile_summary, tile_grid, routes_preview, len(routes), fly_routes
 
@@ -471,8 +830,9 @@ def parse_stage_from_level_json(
     stage_meta: dict[str, Any],
     level_json: dict[str, Any],
     enemy_database: dict[str, Any],
+    enemy_handbook: dict[str, Any] | None = None,
 ) -> StageProfile:
-    """Parse a raw Arknights level JSON + enemy_database into a validated StageProfile."""
+    """Parse a raw Arknights level JSON + enemy_database (+ enemy_handbook) into StageProfile."""
     opts = level_json.get("options") or {}
     tile_summary, tile_grid, routes_preview, total_routes, fly_routes = _extract_tiles_and_routes(
         level_json
@@ -514,7 +874,10 @@ def parse_stage_from_level_json(
                     in_early = min(cnt, 1 + int(max(0.0, 25.0 - spawn_start) / interval))
                     early_rush += in_early
 
-    # Build resolved StageEnemyEntry list
+    # Build resolved StageEnemyEntry list (merging enemy_database + enemy_handbook_table)
+    hb_enemies: dict[str, Any] = (enemy_handbook or {}).get("enemyData") or {}
+    hb_races: dict[str, Any] = (enemy_handbook or {}).get("raceData") or {}
+
     all_eids = list(dict.fromkeys([*spawn_counts.keys(), *db_refs.keys()]))
     entries: list[StageEnemyEntry] = []
     def_samples: list[float] = []
@@ -523,6 +886,7 @@ def parse_stage_from_level_json(
 
     total_enemies = elite_cnt = boss_cnt = aerial_cnt = ranged_cnt = 0
     stealth_cnt = arts_cnt = elem_cnt = dual_tank_cnt = light_cnt = 0
+    silenceable_cnt = revive_boss_cnt = 0
     elite_total_for_cc = elite_cc_vuln = 0
     max_hp = total_hp = max_def = max_res = max_atk = 0.0
 
@@ -534,41 +898,225 @@ def parse_stage_from_level_json(
         db_levels = enemy_database.get(eid) or []
         base_ed: dict[str, Any] = {}
         if db_levels:
-            # Find matching level entry (fallback to level 0)
-            chosen = next((item for item in db_levels if item.get("level") == lvl_idx), db_levels[0])
-            base_ed = chosen.get("enemyData") or {}
+            # Arknights enemy_database levels are sparse deltas over level 0 -> fold sequentially!
+            sorted_levels = sorted(db_levels, key=lambda item: int(item.get("level") or 0))
+            for item in sorted_levels:
+                lv = int(item.get("level") or 0)
+                ed = item.get("enemyData") or {}
+                if lv == 0 or not base_ed:
+                    base_ed = _merge_enemy_data({}, ed)
+                elif lv <= lvl_idx:
+                    base_ed = _merge_enemy_data(base_ed, ed)
         merged = _merge_enemy_data(base_ed, ov_data)
         attrs = merged.get("attributes") or {}
+        hb_entry = hb_enemies.get(eid) or {}
 
-        e_name = str(_extract_mval(merged.get("name"), eid) or eid)
-        e_desc = clean_rich_text(str(_extract_mval(merged.get("description"), "") or ""))
-        e_type = str(_extract_mval(merged.get("levelType"), "NORMAL") or "NORMAL")
+        e_name = str(_extract_mval(merged.get("name"), hb_entry.get("name") or eid) or eid)
+        db_desc = clean_rich_text(str(_extract_mval(merged.get("description"), "") or ""))
+        hb_desc = clean_rich_text(str(hb_entry.get("description") or ""))
+        e_desc = hb_desc or db_desc
+        e_type = str(_extract_mval(merged.get("levelType"), hb_entry.get("enemyLevel") or "NORMAL") or "NORMAL")
         e_motion = str(_extract_mval(merged.get("motion"), "WALK") or "WALK")
         e_apply = str(_extract_mval(merged.get("applyWay"), "MELEE") or "MELEE")
-        e_hp = float(_extract_mval(attrs.get("maxHp"), 1000.0) or 0.0)
-        e_atk = float(_extract_mval(attrs.get("atk"), 200.0) or 0.0)
-        e_def = float(_extract_mval(attrs.get("def"), 0.0) or 0.0)
-        e_res = float(_extract_mval(attrs.get("magicResistance"), 0.0) or 0.0)
-        e_spd = float(_extract_mval(attrs.get("moveSpeed"), 1.0) or 1.0)
+        e_hp = max(0.0, float(_extract_mval(attrs.get("maxHp"), 1000.0) or 0.0))
+        e_atk = max(0.0, float(_extract_mval(attrs.get("atk"), 200.0) or 0.0))
+        e_def = max(0.0, float(_extract_mval(attrs.get("def"), 0.0) or 0.0))
+        e_res = min(100.0, max(0.0, float(_extract_mval(attrs.get("magicResistance"), 0.0) or 0.0)))
+        e_spd = max(0.0, float(_extract_mval(attrs.get("moveSpeed"), 1.0) or 1.0))
         e_bat = max(0.1, float(_extract_mval(attrs.get("baseAttackTime"), 2.0) or 2.0))
         e_mass = int(_extract_mval(attrs.get("massLevel"), 0) or 0)
-        e_rng = float(_extract_mval(merged.get("rangeRadius"), 0.0) or 0.0)
+        raw_rng = float(_extract_mval(merged.get("rangeRadius"), 0.0) or 0.0)
+        if raw_rng < 0.0:
+            # Special ranged enemies with rangeRadius=-1 default to standard ranged reach; melee clamps to 0.0
+            e_rng = 2.5 if e_apply in ("RANGED", "ALL") else 0.0
+        else:
+            e_rng = raw_rng
+        lp_reduce = max(0, int(_extract_mval(merged.get("lifePointReduce"), 1) or 0))
         stun_imm = bool(_extract_mval(attrs.get("stunImmune"), False))
         sil_imm = bool(_extract_mval(attrs.get("silenceImmune"), False))
         slp_imm = bool(_extract_mval(attrs.get("sleepImmune"), False))
         frz_imm = bool(_extract_mval(attrs.get("frozenImmune"), False))
+        lev_imm = bool(_extract_mval(attrs.get("levitateImmune"), False))
 
-        is_stealth = "은신" in e_desc or "은신" in e_name
-        deals_arts = any(k in e_desc for k in ("마법 대미지", "마법 피해", "아츠"))
-        deals_elem = any(k in e_desc for k in ("원소 손상", "신경 손상", "침식 손상", "소각 손상", "쇠약 손상"))
+        # Parse official handbook abilities (TITLE / NORMAL / SILENCE)
+        abilities: list[EnemyAbilityItem] = []
+        raw_al = hb_entry.get("abilityList")
+        if isinstance(raw_al, list):
+            for item in raw_al:
+                if not isinstance(item, dict):
+                    continue
+                txt = clean_rich_text(str(item.get("text") or "")).strip()
+                if txt:
+                    abilities.append(
+                        EnemyAbilityItem(
+                            text=txt,
+                            text_format=str(item.get("textFormat") or "NORMAL"),
+                        )
+                    )
+        elif hb_entry.get("ability"):
+            txt = clean_rich_text(str(hb_entry["ability"])).strip()
+            if txt:
+                abilities.append(EnemyAbilityItem(text=txt, text_format="NORMAL"))
+
+        # Resolve official Korean race names from enemyTags + raceData
+        raw_tags = _extract_mval(merged.get("enemyTags"), None)
+        races: list[str] = []
+        if isinstance(raw_tags, list):
+            for tag in raw_tags:
+                t_str = str(tag)
+                r_obj = hb_races.get(t_str)
+                races.append(str(r_obj.get("raceName") or t_str) if isinstance(r_obj, dict) else t_str)
+        elif hb_entry.get("enemyRace"):
+            r_str = str(hb_entry["enemyRace"])
+            r_obj = hb_races.get(r_str)
+            races.append(str(r_obj.get("raceName") or r_str) if isinstance(r_obj, dict) else r_str)
+
+        dmg_types = [str(d) for d in (hb_entry.get("damageType") or []) if d]
+
+        # Inspect combined official ability + description + talentBlackboard + skills for tactical gimmicks
+        ability_text = " ".join(a.text for a in abilities)
+        combined_text = f"{e_name} {db_desc} {hb_desc} {ability_text}"
+        bb_map: dict[str, float] = {}
+        for b in (merged.get("talentBlackboard") or []):
+            if isinstance(b, dict) and b.get("key") is not None:
+                try:
+                    bb_map[str(b["key"]).lower()] = float(b.get("value") or 0.0)
+                except (TypeError, ValueError):
+                    pass
+        bb_keys = set(bb_map.keys())
+
+        has_sil_ability = any(a.text_format == "SILENCE" for a in abilities)
+        is_stealth = "은신" in combined_text or any("stealth" in k or "invisible" in k for k in bb_keys)
+        deals_arts = (
+            "MAGIC" in dmg_types
+            or any(k in combined_text for k in ("마법 대미지", "마법 피해", "마법 공격"))
+        )
+        deals_true = any(k in ability_text for k in ("트루 대미지", "트루 피해"))
+        deals_elem = any(
+            k in combined_text
+            for k in ("원소 손상", "신경 손상", "침식 손상", "소각 손상", "쇠약 손상", "원소 피해")
+        )
+        has_revive = (
+            any(k in ability_text for k in ("부활", "HP가 0이 되면", "두 번째 형태", "2단계", "섬멸 모드"))
+            or any("reborn" in k or "revive" in k for k in bb_keys)
+        )
+
+        # Extract splash / AoE basic-attack radius, DEF-down debuff, HP-threshold enrage, and periodic AoE skills
+        splash_radius = 0.0
+        if e_apply in ("RANGED", "ALL"):
+            eid_low = eid.lower()
+            is_3x3_splash = (
+                any(k in eid_low for k in ("skulsr", "mortar", "soticn", "bombd", "bcast", "artil", "grenad"))
+                or any(
+                    k in combined_text
+                    for k in (
+                        "주변 8칸",
+                        "주위 유닛",
+                        "유탄",
+                        "박격포",
+                        "포병",
+                        "폭탄새",
+                        "광역 물리",
+                        "광역 마법",
+                        "광역 대미지",
+                        "범위 물리",
+                        "범위 마법",
+                        "원거리 포격",
+                    )
+                )
+            )
+            if is_3x3_splash:
+                splash_radius = 1.45  # Standard Arknights 3x3 (target + 8 adjacent tiles)
+            elif any(k in ability_text for k in ("주변의 아군", "주변 아군", "주위의 아군", "범위 공격")):
+                splash_radius = 1.15  # Narrow cross-4 splash
+
+        splash_def_down_pct = 0.0
+        for bk, bv in bb_map.items():
+            if ("defdown" in bk or "def_down" in bk or "def_debuff" in bk) and "def" in bk and bv < 0.0:
+                val = abs(bv)
+                if val <= 1.0:
+                    splash_def_down_pct = max(splash_def_down_pct, min(0.85, val))
+
+        enrage_hp_ratio = 0.0
+        enrage_atk_bonus = 0.0
+        if "atkup.hp_ratio" in bb_map and "atkup.atk" in bb_map:
+            enrage_hp_ratio = max(0.0, min(0.95, bb_map["atkup.hp_ratio"]))
+            enrage_atk_bonus = max(0.0, bb_map["atkup.atk"])
+        elif any("atkup" in k and k.endswith(".atk") for k in bb_map):
+            for bk, bv in bb_map.items():
+                if "atkup" in bk and bk.endswith(".atk") and bv > 0.0:
+                    enrage_atk_bonus = max(enrage_atk_bonus, bv)
+                    enrage_hp_ratio = max(enrage_hp_ratio, 0.5)
+
+        aoe_skill_radius = 0.0
+        aoe_skill_atk_scale = 0.0
+        aoe_skill_cooldown = 0.0
+        for sk in (merged.get("skills") or []):
+            if not isinstance(sk, dict):
+                continue
+            cd = float(sk.get("cooldown") or 0.0)
+            if cd <= 0.5 or cd >= 600.0:
+                continue
+            s_bb: dict[str, float] = {}
+            for item in (sk.get("blackboard") or []):
+                if isinstance(item, dict) and item.get("key") is not None:
+                    try:
+                        s_bb[str(item["key"]).lower()] = float(item.get("value") or 0.0)
+                    except (TypeError, ValueError):
+                        pass
+            s_rad = max(
+                float(s_bb.get("range_radius") or 0.0),
+                float(s_bb.get("projectile_range") or 0.0),
+            )
+            s_scale = float(s_bb.get("atk_scale") or 0.0)
+            if s_rad >= 0.8 and s_scale >= 0.5:
+                if s_scale > aoe_skill_atk_scale:
+                    aoe_skill_radius = s_rad
+                    aoe_skill_atk_scale = s_scale
+                    aoe_skill_cooldown = cd
+
+        # Build concise Korean tactical gimmick tags for quick scanning in UI & CLI
+        g_tags: list[str] = []
+        if splash_radius > 0.0 or aoe_skill_radius > 0.0:
+            g_tags.append("광역/스플래시")
+        if splash_def_down_pct >= 0.15:
+            g_tags.append(f"방깎-{int(round(splash_def_down_pct*100))}%")
+        if enrage_atk_bonus >= 0.2:
+            g_tags.append("광폭화")
+        if has_sil_ability:
+            g_tags.append("침묵가능")
+        if is_stealth:
+            g_tags.append("은신")
+        if has_revive:
+            g_tags.append("부활/2페이즈")
+        if deals_true:
+            g_tags.append("트루딜")
+        if deals_arts:
+            g_tags.append("마법딜")
+        if deals_elem:
+            g_tags.append("원소손상")
+        if any(k in ability_text for k in ("저지 불가", "저지할 수 없", "저지당하면", "뒤로 고속 이동", "통과")):
+            g_tags.append("저지회피/돌파")
+        if any(k in ability_text for k in ("자폭", "쓰러질 때", "처치 시", "사망 시")):
+            g_tags.append("사망효과")
+        if any(k in ability_text for k in ("보호막", "실드", "대미지 반사", "회피")):
+            g_tags.append("방어/보호막")
+        if any(k in ability_text for k in ("가속", "돌진", "이동 속도")):
+            g_tags.append("돌진/가속")
+        if lp_reduce >= 2:
+            g_tags.append(f"목표HP-{lp_reduce}")
 
         entries.append(
             StageEnemyEntry(
                 enemy_id=eid,
                 name=e_name,
+                description=e_desc,
                 level_type=e_type,
                 motion=e_motion,
                 apply_way=e_apply,
+                races=races,
+                damage_types=dmg_types,
+                life_point_reduce=lp_reduce,
                 count=cnt,
                 max_hp=e_hp,
                 atk=e_atk,
@@ -582,9 +1130,22 @@ def parse_stage_from_level_json(
                 silence_immune=sil_imm,
                 sleep_immune=slp_imm,
                 frozen_immune=frz_imm,
+                levitate_immune=lev_imm,
                 is_stealth=is_stealth,
                 deals_arts=deals_arts,
+                deals_true_damage=deals_true,
                 deals_elemental=deals_elem,
+                has_silenceable_ability=has_sil_ability,
+                has_phase_revive=has_revive,
+                splash_radius=round(splash_radius, 2),
+                splash_def_down_pct=round(splash_def_down_pct, 3),
+                enrage_hp_ratio=round(enrage_hp_ratio, 3),
+                enrage_atk_bonus=round(enrage_atk_bonus, 3),
+                aoe_skill_radius=round(aoe_skill_radius, 2),
+                aoe_skill_atk_scale=round(aoe_skill_atk_scale, 3),
+                aoe_skill_cooldown=round(aoe_skill_cooldown, 2),
+                abilities=abilities,
+                gimmick_tags=g_tags,
             )
         )
 
@@ -605,6 +1166,10 @@ def parse_stage_from_level_json(
             arts_cnt += cnt
         if deals_elem:
             elem_cnt += cnt
+        if has_sil_ability:
+            silenceable_cnt += cnt
+        if has_revive and e_type in ("BOSS", "ELITE"):
+            revive_boss_cnt += cnt
         if e_def >= 800.0 and e_res >= 50.0:
             dual_tank_cnt += cnt
         if e_mass <= 3 and e_motion != "FLY":
@@ -634,6 +1199,8 @@ def parse_stage_from_level_json(
         stealth_count=stealth_cnt,
         arts_enemy_count=arts_cnt,
         elemental_enemy_count=elem_cnt,
+        silenceable_enemy_count=silenceable_cnt,
+        revive_boss_count=revive_boss_cnt,
         dual_tank_count=dual_tank_cnt,
         light_enemy_count=light_cnt,
         cc_vulnerable_elite_ratio=round(
@@ -739,6 +1306,7 @@ class StageRepository:
         self._tile_info: dict[str, dict[str, Any]] | None = None
         self._zone_names: dict[str, str] | None = None
         self._enemy_db: dict[str, Any] | None = None
+        self._enemy_handbook: dict[str, Any] | None = None
         self._profile_cache: dict[str, StageProfile] = {}
         self._layout_cache: dict[str, StageMapLayout] = {}
         self._missing_map_keys: set[str] = set()
@@ -798,6 +1366,16 @@ class StageRepository:
                 lock_file=self.lock_file,
             )
             self._enemy_db = json.loads(edb_path.read_text(encoding="utf-8"))
+        if self._enemy_handbook is None:
+            try:
+                hb_path = _fetch_and_cache_gamedata_file(
+                    "excel/enemy_handbook_table.json",
+                    data_dir=self.data_dir,
+                    lock_file=self.lock_file,
+                )
+                self._enemy_handbook = json.loads(hb_path.read_text(encoding="utf-8"))
+            except Exception:
+                self._enemy_handbook = {}
 
     def list_playable_stages(self) -> list[StageListEntry]:
         """Return playable stages (excluding `#f#` challenge & `EASY` story duplicates)."""
@@ -941,6 +1519,17 @@ class StageRepository:
 
         raise LookupError(f"스테이지를 찾을 수 없습니다: '{query}'")
 
+    def load_level_json_for_stage(self, query: str) -> dict[str, Any] | None:
+        """Return the raw cached `level_*.json` dict for a stage (for wave/route simulation)."""
+        try:
+            meta = self.resolve_stage_meta(query)
+            level_id = str(meta.get("levelId") or "")
+            if not level_id:
+                return None
+            return self._load_level_json(level_id)
+        except Exception:
+            return None
+
     def load_stage(self, query: str) -> StageProfile:
         """Load (fetching and caching level JSON on demand) and parse a StageProfile."""
         meta = self.resolve_stage_meta(query)
@@ -953,7 +1542,9 @@ class StageRepository:
             raise ValueError(f"Stage '{sid}' has no levelId.")
         level_json = self._load_level_json(level_id)
         assert self._enemy_db is not None
-        profile = parse_stage_from_level_json(meta, level_json, self._enemy_db)
+        profile = parse_stage_from_level_json(
+            meta, level_json, self._enemy_db, enemy_handbook=self._enemy_handbook
+        )
         self._profile_cache[sid] = profile
         self._layout_cache[sid] = profile.to_map_layout()
         return profile

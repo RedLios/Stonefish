@@ -571,8 +571,8 @@ def _cmd_stage_info(args: argparse.Namespace) -> int:
     print(f"\n[적 웨이브 & 스탯 분포 (총 {e.total_enemies}체)]")
     print(
         f"  등급/특성: 보스 {e.boss_count} | 정예 {e.elite_count} | 비행 {e.aerial_count} | "
-        f"원거리 {e.ranged_enemy_count} | 은신 {e.stealth_count} | 마법딜 {e.arts_enemy_count} | "
-        f"원소손상 {e.elemental_enemy_count} | 쌍방탱커 {e.dual_tank_count}\n"
+        f"원거리 {e.ranged_enemy_count} | 은신 {e.stealth_count} | 침묵대상 {e.silenceable_enemy_count} | "
+        f"마법딜 {e.arts_enemy_count} | 원소손상 {e.elemental_enemy_count} | 쌍방탱커 {e.dual_tank_count}\n"
         f"  방어력(DEF): 평균 {e.avg_def:.0f} / P90 {e.p90_def:.0f} / 최대 {e.max_def:.0f}\n"
         f"  마법저항(RES): 평균 {e.avg_res:.0f} / P90 {e.p90_res:.0f} / 최대 {e.max_res:.0f}\n"
         f"  위협도: 최대 HP {e.max_hp:,.0f} | 최대 ATK {e.max_atk:,.0f} | "
@@ -582,15 +582,31 @@ def _cmd_stage_info(args: argparse.Namespace) -> int:
     if e.entries:
         print(f"\n[주요 등장 적 (상위 {min(args.max_enemies, len(e.entries))}종)]")
         print(
-            f"{'등급':<6}  {'수량':>4}  {'이동':<4}  {'HP':>8}  {'ATK':>6}  {'DEF':>5}  {'RES':>4}  {'무게':>3}  {'이름'}"
+            f"{'등급':<6}  {'수량':>4}  {'이동':<4}  {'HP':>8}  {'ATK':>6}  {'DEF':>5}  {'RES':>4}  {'무게':>3}  {'이름 / 주요 기믹'}"
         )
-        print("-" * 74)
+        print("-" * 92)
         for ent in e.entries[: args.max_enemies]:
+            tag_s = f" [{', '.join(ent.gimmick_tags[:3])}]" if ent.gimmick_tags else ""
             print(
                 f"{ent.level_type:<6}  {ent.count:>4}  {ent.motion:<4}  "
                 f"{ent.max_hp:>8.0f}  {ent.atk:>6.0f}  {ent.defense:>5.0f}  "
-                f"{ent.magic_resistance:>4.0f}  {ent.mass_level:>3}  {ent.name}"
+                f"{ent.magic_resistance:>4.0f}  {ent.mass_level:>3}  {ent.name}{tag_s}"
             )
+
+        # Print official handbook abilityList for bosses & enemies with special gimmicks
+        notable = [ent for ent in e.entries if ent.abilities][:6]
+        if notable:
+            print("\n[적 특수 기믹 상세 (enemy_handbook_table)]")
+            for ent in notable:
+                races_s = f" ({'/'.join(ent.races)})" if ent.races else ""
+                print(f"  ● {ent.name} [{ent.level_type}]{races_s} | 목표HP -{ent.life_point_reduce}")
+                for ab in ent.abilities:
+                    if ab.text_format == "TITLE":
+                        print(f"      ▸ {ab.text}")
+                    elif ab.text_format == "SILENCE":
+                        print(f"      - [침묵 가능] {ab.text}")
+                    else:
+                        print(f"      - {ab.text}")
     return 0
 
 

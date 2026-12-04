@@ -9,15 +9,20 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LOCK_FILE = PROJECT_ROOT / "gamedata.lock.json"
 DATA_DIR = PROJECT_ROOT / "data"
 MAP_CACHE_DIR = DATA_DIR / "maps"
+MAP_THUMB_CACHE_DIR = DATA_DIR / "thumbs_3d_v4"
 MAP_IMAGE_BASE_URL = "https://raw.githubusercontent.com/yuanyan3060/ArknightsGameResource/main/map"
 ARTIFACTS_DIR = PROJECT_ROOT / "artifacts"
 RECORDS_DIR = PROJECT_ROOT / "records"
 CLEAR_RECORDS_FILE = RECORDS_DIR / "clear_records.jsonl"
+USER_ROSTER_FILE = RECORDS_DIR / "user_roster.json"
+SIMPLEX_MODEL_FILE = RECORDS_DIR / "simplex_transformer.pt"
 
 OPERATORS_ARTIFACT = ARTIFACTS_DIR / "operators.json"
 VECTORS_ARTIFACT = ARTIFACTS_DIR / "vectors.npz"
 LOADOUTS_ARTIFACT = ARTIFACTS_DIR / "loadouts.npz"
 METADATA_ARTIFACT = ARTIFACTS_DIR / "metadata.json"
+PATTERN_CODEBOOK_NPZ = ARTIFACTS_DIR / "map_pattern_codebook.npz"
+PATTERN_CODEBOOK_JSON = ARTIFACTS_DIR / "map_pattern_codebook.json"
 
 SUPPORTED_SERVERS = ("kr", "cn", "en", "jp", "tw")
 
@@ -29,6 +34,7 @@ DEFAULT_EXCEL_TABLES = (
     "battle_equip_table.json",
     "stage_table.json",
     "zone_table.json",
+    "enemy_handbook_table.json",
 )
 
 DEFAULT_EXTRA_GAMEDATA_FILES = (
@@ -82,7 +88,6 @@ STAT_GROUPS: dict[str, dict[str, float]] = {
         "dps_per_cost": 0.8,
         "hp_per_cost": 0.8,
         "is_ranged": 1.3,
-        "rarity": 0.5,
     },
     "kit": {
         # Skill cycle & burst structure
@@ -254,7 +259,6 @@ LOADOUT_GROUPS: dict[str, dict[str, float]] = {
         "dps_per_cost": 0.8,
         "hp_per_cost": 0.8,
         "is_ranged": 1.3,
-        "rarity": 0.5,
         "ongoing_dp_drain": 1.3,
         "dp_refund_ratio": 0.8,
         "high_ground_melee": 1.0,
@@ -320,4 +324,4 @@ LOADOUT_GROUP_WEIGHTS: dict[str, float] = {
     "role": 0.7,
 }
 
-SCHEMA_VERSION = "4.5.0"
+SCHEMA_VERSION = "4.6.0"

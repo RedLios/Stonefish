@@ -16,10 +16,13 @@ Usage:
 from __future__ import annotations
 
 import math
+import re
 import sys
+from pathlib import Path
+from typing import Callable
 
 from PyQt5.QtCore import QObject, QRunnable, Qt, QThread, QThreadPool, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QKeySequence
+from PyQt5.QtGui import QColor, QImage, QKeySequence, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -35,14 +38,18 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QScrollArea,
     QShortcut,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
+from src.config import MAP_THUMB_CACHE_DIR
 from src.gui_map_renderer import (
     BUILDABLE_KR,
     DEFAULT_PITCH_DEG,
@@ -52,8 +59,10 @@ from src.gui_map_renderer import (
     TOPDOWN_PITCH_DEG,
     InteractiveMapCanvas,
     describe_tile,
-    render_stage_thumbnail,
+    format_enemy_detail_html,
+    render_stage_thumbnail_image,
 )
+from src.map_viewer_ai_panel import MapAiCoachPanel
 from src.stage import StageListEntry, StageMapLayout, StageProfile, StageRepository, StageTileCell
 
 STAGE_TYPE_LABELS: dict[str, str] = {
@@ -236,26 +245,57 @@ class _ProfileWorker(QThread):
 
 
 class _LayoutSignals(QObject):
-    ready = pyqtSignal(int, str, object)  # page_seq, stage_id, StageMapLayout | None
+    # page_seq, stage_id, QImage | None, StageMapLayout | None, tile_meta_str
+    ready = pyqtSignal(int, str, object, object, str)
+
+
+_SAFE_FILE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+
+
+def _thumb_cache_path(stage_id: str, thumb_dir: Path = MAP_THUMB_CACHE_DIR) -> Path:
+    safe = _SAFE_FILE_RE.sub("_", stage_id.strip())
+    return thumb_dir / f"{safe}.png"
 
 
 class _LayoutTask(QRunnable):
-    """Fetch/parse lightweight `StageMapLayout` (`level_*.json` only) in background pool."""
+    """Fetch/parse level layout & render 3D QImage thumbnail OFF the UI main thread."""
 
     def __init__(
         self,
         repo: StageRepository,
         entry: StageListEntry,
         page_seq: int,
+        is_stale: Callable[[], bool],
         signals: _LayoutSignals,
+        thumb_dir: Path = MAP_THUMB_CACHE_DIR,
     ):
         super().__init__()
         self.repo = repo
         self.entry = entry
         self.page_seq = page_seq
+        self.is_stale = is_stale
         self.signals = signals
+        self.thumb_dir = thumb_dir
 
     def run(self) -> None:
+        if self.is_stale():
+            return
+
+        # Fast path 1: load pre-rendered 3D thumbnail PNG directly from local disk cache (~0.4 ms!)
+        tpath = _thumb_cache_path(self.entry.stage_id, self.thumb_dir)
+        if tpath.exists():
+            qimg = QImage(str(tpath))
+            if not qimg.isNull():
+                if not self.is_stale():
+                    cached_lay = self.repo._layout_cache.get(self.entry.stage_id)
+                    meta = _format_layout_meta(cached_lay) if cached_lay else ""
+                    try:
+                        self.signals.ready.emit(self.page_seq, self.entry.stage_id, qimg, cached_lay, meta)
+                    except RuntimeError:
+                        pass
+                return
+
+        # Slow path: load level JSON (with HTTP keep-alive), render QImage off-thread & persist PNG cache
         try:
             layout = self.repo.load_stage_layout(
                 self.entry.stage_id,
@@ -265,23 +305,52 @@ class _LayoutTask(QRunnable):
             )
         except Exception:
             layout = None
+
+        if self.is_stale():
+            return
+
+        qimg: QImage | None = None
+        meta = ""
+        if layout is not None and layout.tile_grid:
+            qimg = render_stage_thumbnail_image(
+                layout,
+                width=MapGalleryCard.THUMB_W,
+                height=MapGalleryCard.THUMB_H,
+                show_routes=True,
+            )
+            meta = _format_layout_meta(layout)
+            try:
+                self.thumb_dir.mkdir(parents=True, exist_ok=True)
+                qimg.save(str(tpath), "PNG")
+            except Exception:
+                pass
+
+        if self.is_stale():
+            return
         try:
-            self.signals.ready.emit(self.page_seq, self.entry.stage_id, layout)
+            self.signals.ready.emit(self.page_seq, self.entry.stage_id, qimg, layout, meta)
         except RuntimeError:
             pass
 
 
+def _format_layout_meta(stage_layout: StageMapLayout) -> str:
+    txt = f"{stage_layout.cols}×{stage_layout.rows} · 근 {stage_layout.melee_tiles} / 원 {stage_layout.ranged_tiles}"
+    if stage_layout.hole_tiles > 0:
+        txt += f" · 구멍 {stage_layout.hole_tiles}"
+    return txt
+
+
 class MapGalleryCard(QFrame):
-    """Clickable procedural-graphic thumbnail card for one stage in the Gallery."""
+    """Reusable clickable procedural-graphic thumbnail card for the Map Gallery."""
 
     clicked = pyqtSignal(object, object)  # StageListEntry, StageMapLayout | None
 
     THUMB_W = 240
     THUMB_H = 135
 
-    def __init__(self, entry: StageListEntry, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.entry = entry
+        self.entry: StageListEntry | None = None
         self.cached_layout: StageMapLayout | None = None
         self.setObjectName("MapCard")
         self.setFixedWidth(self.THUMB_W + 16)
@@ -291,7 +360,7 @@ class MapGalleryCard(QFrame):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
 
-        self.thumb_label = QLabel("맵 그래픽 렌더링 중...")
+        self.thumb_label = QLabel("맵 그래픽 준비 중...")
         self.thumb_label.setFixedSize(self.THUMB_W, self.THUMB_H)
         self.thumb_label.setAlignment(Qt.AlignCenter)
         self.thumb_label.setWordWrap(True)
@@ -303,51 +372,70 @@ class MapGalleryCard(QFrame):
 
         title_row = QHBoxLayout()
         title_row.setSpacing(6)
-        code_lbl = QLabel(entry.code)
-        code_lbl.setStyleSheet(
+        self.code_lbl = QLabel("")
+        self.code_lbl.setStyleSheet(
             "background-color: #0c4a6e; color: #e0f2fe; border-radius: 4px; "
             "padding: 1px 6px; font-weight: 700; font-size: 12px;"
         )
-        code_lbl.setFixedHeight(20)
-        title_row.addWidget(code_lbl, stretch=0)
+        self.code_lbl.setFixedHeight(20)
+        title_row.addWidget(self.code_lbl, stretch=0)
 
-        name_lbl = QLabel(entry.name or entry.stage_id)
-        name_lbl.setStyleSheet("color: #f8fafc; font-weight: 600; font-size: 12px; background: transparent;")
-        name_lbl.setToolTip(f"{entry.code} {entry.name} [{entry.stage_id}]")
-        title_row.addWidget(name_lbl, stretch=1)
+        self.name_lbl = QLabel("")
+        self.name_lbl.setStyleSheet("color: #f8fafc; font-weight: 600; font-size: 12px; background: transparent;")
+        title_row.addWidget(self.name_lbl, stretch=1)
         layout.addLayout(title_row)
 
-        self.sub_lbl = QLabel(
-            f"{entry.stage_id}" + (f" · {entry.danger_level}" if entry.danger_level else "")
-        )
+        self.sub_lbl = QLabel("")
         self.sub_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; background: transparent;")
         layout.addWidget(self.sub_lbl)
 
-    def set_layout_graphic(self, stage_layout: StageMapLayout | None) -> None:
-        self.cached_layout = stage_layout
-        if stage_layout is None or not stage_layout.tile_grid:
+    def bind_entry(
+        self,
+        entry: StageListEntry,
+        *,
+        pixmap: QPixmap | None = None,
+        layout: StageMapLayout | None = None,
+        meta_text: str = "",
+    ) -> None:
+        self.entry = entry
+        self.cached_layout = layout
+        self.code_lbl.setText(entry.code)
+        self.name_lbl.setText(entry.name or entry.stage_id)
+        self.name_lbl.setToolTip(f"{entry.code} {entry.name} [{entry.stage_id}]")
+        default_sub = f"{entry.stage_id}" + (f" · {entry.danger_level}" if entry.danger_level else "")
+        self.sub_lbl.setText(meta_text or default_sub)
+        if pixmap is not None and not pixmap.isNull():
+            self.thumb_label.setText("")
+            self.thumb_label.setPixmap(pixmap)
+        else:
+            self.thumb_label.setPixmap(QPixmap())
+            self.thumb_label.setText("맵 그래픽 로딩 중...")
+
+    def apply_rendered_thumbnail(
+        self,
+        pixmap: QPixmap | None,
+        stage_layout: StageMapLayout | None = None,
+        meta_text: str = "",
+    ) -> None:
+        if stage_layout is not None:
+            self.cached_layout = stage_layout
+        if pixmap is None or pixmap.isNull():
+            self.thumb_label.setPixmap(QPixmap())
             self.thumb_label.setText("레벨 타일 데이터를\n불러올 수 없습니다")
             return
-        pix = render_stage_thumbnail(
-            stage_layout, width=self.THUMB_W, height=self.THUMB_H, show_routes=True
-        )
         self.thumb_label.setText("")
-        self.thumb_label.setPixmap(pix)
-        tile_meta = (
-            f"{stage_layout.cols}×{stage_layout.rows} · 근 {stage_layout.melee_tiles} / 원 {stage_layout.ranged_tiles}"
-        )
-        if stage_layout.hole_tiles > 0:
-            tile_meta += f" · 구멍 {stage_layout.hole_tiles}"
-        self.sub_lbl.setText(tile_meta)
+        self.thumb_label.setPixmap(pixmap)
+        if meta_text:
+            self.sub_lbl.setText(meta_text)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.LeftButton:
+        if event.button() == Qt.LeftButton and self.entry is not None:
             self.clicked.emit(self.entry, self.cached_layout)
         super().mousePressEvent(event)
 
 
 class MapGalleryPage(QWidget):
-    """Gallery page displaying procedurally rendered 2.5D stage map cards."""
+    """Gallery page displaying cached 3D procedural stage map cards with zero-lag search."""
 
     stage_selected = pyqtSignal(object, object)  # StageListEntry, StageMapLayout | None
 
@@ -355,17 +443,26 @@ class MapGalleryPage(QWidget):
         super().__init__(parent)
         self.repo = repo
         self._all_entries: list[StageListEntry] = []
+        self._search_index: list[tuple[StageListEntry, str]] = []
         self._filtered_entries: list[StageListEntry] = []
         self._page = 0
         self._page_seq = 0
-        self._cards: list[MapGalleryCard] = []
+        self._card_pool: list[MapGalleryCard] = []
+        self._cards: list[MapGalleryCard] = []  # currently visible cards
         self._card_by_id: dict[str, MapGalleryCard] = {}
+        self._pixmap_cache: dict[str, QPixmap] = {}
+        self._meta_cache: dict[str, str] = {}
         self._current_cols = 4
 
         self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(6)
+        self._pool.setMaxThreadCount(10)
         self._layout_signals = _LayoutSignals(self)
         self._layout_signals.ready.connect(self._on_layout_ready)
+
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(180)
+        self._search_timer.timeout.connect(self._on_filter_changed)
 
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
@@ -391,7 +488,8 @@ class MapGalleryPage(QWidget):
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("스테이지 코드·이름·ID 검색 (예: 7-18, 1-7, JT8-3, 패트리어트)")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.textChanged.connect(self._on_filter_changed)
+        self.search_input.textChanged.connect(self._on_search_text_changed)
+        self.search_input.returnPressed.connect(self._on_search_enter)
         fb.addWidget(self.search_input, stretch=2)
 
         self.type_combo = QComboBox()
@@ -426,6 +524,10 @@ class MapGalleryPage(QWidget):
         self.grid_layout.setHorizontalSpacing(12)
         self.grid_layout.setVerticalSpacing(12)
         self.grid_layout.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.empty_lbl = QLabel("검색 조건과 일치하는 스테이지가 없습니다.")
+        self.empty_lbl.setStyleSheet("color: #64748b; font-size: 14px; padding: 40px;")
+        self.empty_lbl.hide()
+        self.grid_layout.addWidget(self.empty_lbl, 0, 0)
         self.scroll.setWidget(self.grid_host)
         root.addWidget(self.scroll, stretch=1)
 
@@ -462,6 +564,9 @@ class MapGalleryPage(QWidget):
 
     def set_entries(self, entries: list[StageListEntry]) -> None:
         self._all_entries = entries
+        self._search_index = [
+            (e, f"{e.code} {e.name} {e.stage_id}".lower()) for e in entries
+        ]
         self._rebuild_zone_combo()
         self._apply_filter(reset_page=True)
 
@@ -493,7 +598,15 @@ class MapGalleryPage(QWidget):
             self.zone_combo.addItem(zone_names.get(z) or _format_zone_label(z), z)
         self.zone_combo.blockSignals(False)
 
+    def _on_search_text_changed(self) -> None:
+        self._search_timer.start()
+
+    def _on_search_enter(self) -> None:
+        self._search_timer.stop()
+        self._apply_filter(reset_page=True)
+
     def _on_type_changed(self) -> None:
+        self._search_timer.stop()
         self._rebuild_zone_combo()
         self._apply_filter(reset_page=True)
 
@@ -509,16 +622,12 @@ class MapGalleryPage(QWidget):
         selected_zone = self.zone_combo.currentData() or "ALL"
 
         out: list[StageListEntry] = []
-        for ent in self._all_entries:
+        for ent, blob in self._search_index:
             if selected_type != "ALL" and ent.stage_type != selected_type:
                 continue
             if selected_zone != "ALL" and ent.zone_id != selected_zone:
                 continue
-            if q and (
-                q not in ent.code.lower()
-                and q not in ent.name.lower()
-                and q not in ent.stage_id.lower()
-            ):
+            if q and q not in blob:
                 continue
             out.append(ent)
 
@@ -541,19 +650,19 @@ class MapGalleryPage(QWidget):
         card_step = MapGalleryCard.THUMB_W + 28
         return max(2, min(7, vp_w // card_step))
 
-    def _clear_grid(self) -> None:
-        while self.grid_layout.count():
-            item = self.grid_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-        self._cards.clear()
-        self._card_by_id.clear()
+    def _ensure_card_pool(self, needed: int) -> None:
+        while len(self._card_pool) < needed:
+            card = MapGalleryCard()
+            card.clicked.connect(self.stage_selected.emit)
+            card.hide()
+            self._card_pool.append(card)
 
     def _render_current_page(self) -> None:
         self._page_seq += 1
         seq = self._page_seq
-        self._clear_grid()
+        # Immediately drop any queued-but-not-started tasks from older search/page
+        self._pool.clear()
+        self._card_by_id.clear()
 
         total = len(self._filtered_entries)
         psz = self._page_size()
@@ -567,39 +676,74 @@ class MapGalleryPage(QWidget):
         self.btn_next.setEnabled(self._page < total_pages - 1)
         self.btn_last.setEnabled(self._page < total_pages - 1)
 
-        if total == 0:
-            self.count_label.setText("조건에 맞는 스테이지가 없습니다.")
-            empty_lbl = QLabel("검색 조건과 일치하는 스테이지가 없습니다.")
-            empty_lbl.setStyleSheet("color: #64748b; font-size: 14px; padding: 40px;")
-            self.grid_layout.addWidget(empty_lbl, 0, 0)
-            return
+        self.grid_host.setUpdatesEnabled(False)
+        try:
+            for card in self._cards:
+                self.grid_layout.removeWidget(card)
+                card.hide()
+            self._cards.clear()
 
-        self.count_label.setText(
-            f"표시 중: {start + 1}~{start + len(page_items)} / 총 {total:,}개 (클릭하여 인터랙티브 맵 열기)"
-        )
+            if total == 0:
+                self.count_label.setText("조건에 맞는 스테이지가 없습니다.")
+                self.empty_lbl.show()
+                return
 
-        cols = self._compute_columns()
-        self._current_cols = cols
-        for idx, ent in enumerate(page_items):
-            card = MapGalleryCard(ent)
-            card.clicked.connect(self.stage_selected.emit)
-            self._cards.append(card)
-            self._card_by_id[ent.stage_id] = card
-            self.grid_layout.addWidget(card, idx // cols, idx % cols)
+            self.empty_lbl.hide()
+            self.count_label.setText(
+                f"표시 중: {start + 1}~{start + len(page_items)} / 총 {total:,}개 (클릭하여 인터랙티브 맵 열기)"
+            )
 
-            task = _LayoutTask(self.repo, ent, seq, self._layout_signals)
-            self._pool.start(task)
+            self._ensure_card_pool(len(page_items))
+            cols = self._compute_columns()
+            self._current_cols = cols
+            is_stale = lambda s=seq: self._page_seq != s  # noqa: E731
+
+            for idx, ent in enumerate(page_items):
+                card = self._card_pool[idx]
+                cached_pix = self._pixmap_cache.get(ent.stage_id)
+                cached_lay = self.repo._layout_cache.get(ent.stage_id)
+                cached_meta = self._meta_cache.get(ent.stage_id, "")
+                card.bind_entry(
+                    ent,
+                    pixmap=cached_pix,
+                    layout=cached_lay,
+                    meta_text=cached_meta,
+                )
+                self._cards.append(card)
+                self._card_by_id[ent.stage_id] = card
+                self.grid_layout.addWidget(card, idx // cols, idx % cols)
+                card.show()
+
+                if cached_pix is None:
+                    task = _LayoutTask(
+                        self.repo, ent, seq, is_stale, self._layout_signals
+                    )
+                    self._pool.start(task)
+        finally:
+            self.grid_host.setUpdatesEnabled(True)
 
         self.scroll.verticalScrollBar().setValue(0)
 
     def _on_layout_ready(
-        self, page_seq: int, stage_id: str, layout: StageMapLayout | None
+        self,
+        page_seq: int,
+        stage_id: str,
+        qimg: QImage | None,
+        layout: StageMapLayout | None,
+        meta_text: str,
     ) -> None:
+        pix: QPixmap | None = None
+        if qimg is not None and not qimg.isNull():
+            pix = QPixmap.fromImage(qimg)
+            self._pixmap_cache[stage_id] = pix
+        if meta_text:
+            self._meta_cache[stage_id] = meta_text
+
         if page_seq != self._page_seq:
             return
         card = self._card_by_id.get(stage_id)
         if card is not None:
-            card.set_layout_graphic(layout)
+            card.apply_rendered_thumbnail(pix, layout, meta_text)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -666,56 +810,67 @@ class MapDetailPage(QWidget):
         row1.addWidget(self.btn_next_stage)
 
         self.stage_title_label = QLabel("스테이지 로딩 중...")
+        self.stage_title_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.stage_title_label.setStyleSheet(
             "font-size: 16px; font-weight: 700; color: #f8fafc; padding-left: 6px; border: none;"
         )
         row1.addWidget(self.stage_title_label, stretch=1)
+
+        self.btn_toolbar_sim = QPushButton("▶ 전투 시뮬레이션")
+        self.btn_toolbar_sim.setToolTip("현재 추천 편성·배치로 실제 웨이브·경로 기반 3D 전투 시뮬레이션 실행")
+        self.btn_toolbar_sim.setStyleSheet(
+            "QPushButton { background-color: #0369a1; color: #f0f9ff; border: 1px solid #38bdf8; "
+            "border-radius: 5px; padding: 5px 14px; font-weight: 700; } "
+            "QPushButton:hover { background-color: #0284c7; }"
+        )
+        self.btn_toolbar_sim.clicked.connect(self._on_toolbar_sim_clicked)
+        row1.addWidget(self.btn_toolbar_sim)
+        nav_outer.addLayout(row1)
+
+        # Row 2: View controls & compact legend
+        row2 = QHBoxLayout()
+        row2.setSpacing(8)
 
         self.pitch_combo = QComboBox()
         self.pitch_combo.addItem("3D 게임 시점 (60°)", DEFAULT_PITCH_DEG)
         self.pitch_combo.addItem("낮은 3D 시점 (48°)", 48.0)
         self.pitch_combo.addItem("탑다운 평면 (90°)", TOPDOWN_PITCH_DEG)
         self.pitch_combo.currentIndexChanged.connect(self._on_pitch_changed)
-        row1.addWidget(self.pitch_combo)
+        row2.addWidget(self.pitch_combo)
 
         self.chk_routes = QCheckBox("적 경로 표시")
         self.chk_routes.setChecked(True)
         self.chk_routes.toggled.connect(self._on_toggle_routes)
-        row1.addWidget(self.chk_routes)
+        row2.addWidget(self.chk_routes)
 
         self.chk_coords = QCheckBox("좌표 표시")
         self.chk_coords.setChecked(False)
         self.chk_coords.toggled.connect(self._on_toggle_coords)
-        row1.addWidget(self.chk_coords)
+        row2.addWidget(self.chk_coords)
 
         self.btn_fit = QPushButton("화면 맞춤")
         self.btn_fit.clicked.connect(self._on_reset_view)
-        row1.addWidget(self.btn_fit)
+        row2.addWidget(self.btn_fit)
 
         self.btn_clear_markers = QPushButton("배치 마커 초기화 (0)")
         self.btn_clear_markers.clicked.connect(self._on_clear_markers)
-        row1.addWidget(self.btn_clear_markers)
-        nav_outer.addLayout(row1)
+        row2.addWidget(self.btn_clear_markers)
 
-        # Legend & interaction hint
-        legend_row = QHBoxLayout()
         legend = QLabel(
-            "<span style='color:#94a3b8;'>■ 근거리 배치</span>  "
-            "<span style='color:#60a5fa;'>■ 원거리(고지대)</span>  "
-            "<span style='color:#2dd4bf;'>■ 겸용</span>  "
-            "<span style='color:#f87171;'>» 출현</span>  "
-            "<span style='color:#93c5fd;'>▣ 방어선</span>  "
-            "<span style='color:#fb923c;'>▲ 위험</span>  "
-            "<span style='color:#34d399;'>＋ 버프</span>  "
+            "<span style='color:#94a3b8;'>■ 근거리</span> "
+            "<span style='color:#60a5fa;'>■ 원거리</span> "
+            "<span style='color:#2dd4bf;'>■ 겸용</span> "
+            "<span style='color:#f87171;'>» 출현</span> "
+            "<span style='color:#93c5fd;'>▣ 방어</span> "
+            "<span style='color:#fb923c;'>▲ 위험</span> "
+            "<span style='color:#34d399;'>＋ 버프</span> "
             "<span style='color:#fbbf24;'>× 구멍</span>"
         )
+        legend.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        legend.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         legend.setStyleSheet("font-size: 11px; border: none;")
-        legend_row.addWidget(legend)
-        legend_row.addStretch(1)
-        hint = QLabel("좌클릭: 타일 선택·경로 강조 | 우클릭: 배치 마커 놓기·90° 회전 | 휠: 확대 | Shift+드래그: 이동")
-        hint.setStyleSheet("color: #7dd3fc; font-size: 11px; border: none;")
-        legend_row.addWidget(hint)
-        nav_outer.addLayout(legend_row)
+        row2.addWidget(legend, stretch=1)
+        nav_outer.addLayout(row2)
         root.addWidget(nav_frame)
 
         # Main body: Left/Center = Interactive 2.5D Vector Map Canvas, Right = Tile Inspector + Stage Summary + Enemies
@@ -735,6 +890,7 @@ class MapDetailPage(QWidget):
         self.hover_bar = QLabel(
             "타일을 좌클릭해 상세 정보·통과 경로를 확인하거나, 배치 가능 타일을 우클릭해 방향 마커를 놓으세요."
         )
+        self.hover_bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.hover_bar.setStyleSheet(
             "background-color: #151c27; border: 1px solid #263244; border-radius: 5px; "
             "color: #cbd5e1; font-size: 12px; padding: 5px 10px;"
@@ -742,11 +898,20 @@ class MapDetailPage(QWidget):
         cl.addWidget(self.hover_bar)
         body_split.addWidget(canvas_wrap)
 
-        # Right panel
+        # Right panel: Tabbed Inspector ("타일 · 적 정보" | "AI 편성 · 능동학습")
+        self.right_tabs = QTabWidget()
+        self.right_tabs.setMinimumWidth(380)
+        self.right_tabs.setStyleSheet(
+            "QTabWidget::pane { border: none; background: transparent; }"
+            "QTabBar::tab { background: #151c27; color: #94a3b8; padding: 7px 14px; "
+            "border: 1px solid #263244; border-bottom: none; border-top-left-radius: 6px; "
+            "border-top-right-radius: 6px; font-weight: 700; font-size: 12px; }"
+            "QTabBar::tab:selected { background: #1e293b; color: #38bdf8; }"
+        )
+
         right_panel = QFrame()
-        right_panel.setMinimumWidth(340)
         rl = QVBoxLayout(right_panel)
-        rl.setContentsMargins(6, 0, 0, 0)
+        rl.setContentsMargins(4, 6, 0, 0)
         rl.setSpacing(8)
 
         # 1) Selected Tile Inspector Card
@@ -798,10 +963,12 @@ class MapDetailPage(QWidget):
         )
         rl.addWidget(self.summary_box)
 
-        # 3) Enemy Table
-        e_title = QLabel("등장 적 목록 (스테이지 보정 반영)")
+        # 3) Enemy Table + Clickable Enemy Gimmick Detail Card
+        e_title = QLabel("등장 적 목록 (클릭 시 특수 기믹 · 도감 표시)")
         e_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #38bdf8;")
         rl.addWidget(e_title)
+
+        enemy_split = QSplitter(Qt.Vertical)
 
         self.enemy_table = QTableWidget(0, 8)
         self.enemy_table.setHorizontalHeaderLabels(
@@ -809,17 +976,46 @@ class MapDetailPage(QWidget):
         )
         self.enemy_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.enemy_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.enemy_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.enemy_table.setAlternatingRowColors(True)
         self.enemy_table.verticalHeader().setVisible(False)
+        self.enemy_table.currentCellChanged.connect(self._on_enemy_row_changed)
         hdr = self.enemy_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
         for col in range(2, 8):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeToContents)
-        rl.addWidget(self.enemy_table, stretch=1)
+        enemy_split.addWidget(self.enemy_table)
 
-        body_split.addWidget(right_panel)
-        body_split.setSizes([990, 400])
+        self.enemy_detail_browser = QTextBrowser()
+        self.enemy_detail_browser.setOpenExternalLinks(False)
+        self.enemy_detail_browser.setStyleSheet(
+            "QTextBrowser { background-color: #151c27; border: 1px solid #263244; "
+            "border-radius: 6px; padding: 8px; color: #cbd5e1; font-size: 12px; }"
+        )
+        self.enemy_detail_browser.setHtml(
+            "<span style='color:#64748b;'>적 목록에서 항목을 클릭하면 공식 도감 설명과 특수 기믹(침묵 가능 여부 포함)을 표시합니다.</span>"
+        )
+        enemy_split.addWidget(self.enemy_detail_browser)
+        enemy_split.setSizes([240, 210])
+        rl.addWidget(enemy_split, stretch=1)
+
+        self.ai_panel = MapAiCoachPanel(self.repo)
+        self.ai_panel.placements_ready.connect(self.map_canvas.set_ai_placements)
+        self.ai_panel.range_mode_changed.connect(self.map_canvas.set_range_display_mode)
+        self.ai_panel.pattern_highlights_ready.connect(self.map_canvas.set_pattern_highlights)
+        self.ai_panel.sim_frame_ready.connect(self.map_canvas.set_sim_frame)
+        self.ai_panel.tile_focus_requested.connect(self.map_canvas.select_tile)
+        self.ai_panel.stage_jump_requested.connect(self._on_ai_stage_jump)
+        self.ai_panel.status_message.connect(self.status_changed)
+
+        self.right_tabs.addTab(right_panel, "타일 · 적 정보")
+        self.right_tabs.addTab(self.ai_panel, "AI 편성 · 능동학습")
+
+        self._pending_ai_placements: list[tuple[int, int, int, str, str]] | None = None
+
+        body_split.addWidget(self.right_tabs)
+        body_split.setSizes([930, 460])
         body_split.setStretchFactor(0, 3)
         body_split.setStretchFactor(1, 1)
         root.addWidget(body_split, stretch=1)
@@ -845,6 +1041,9 @@ class MapDetailPage(QWidget):
             self.map_canvas.set_stage(None)
         self.summary_box.setText("적군 웨이브와 스탯 정보를 불러오는 중...")
         self.enemy_table.setRowCount(0)
+        self.enemy_detail_browser.setHtml(
+            "<span style='color:#64748b;'>적 도감 및 기믹 정보를 불러오는 중...</span>"
+        )
         self.status_changed.emit(f"스테이지 '{stage_query}' 로딩 중...")
 
         worker = _ProfileWorker(self.repo, stage_query, seq)
@@ -869,12 +1068,40 @@ class MapDetailPage(QWidget):
         ):
             self.map_canvas.set_stage(profile)
         self._populate_summary_and_enemies(profile)
+
+        pending = self._pending_ai_placements
+        self._pending_ai_placements = None
+        if pending is not None:
+            self.map_canvas.set_ai_placements(pending)
+            self.ai_panel.set_stage(profile, auto_recommend=False)
+        else:
+            self.ai_panel.set_stage(profile, auto_recommend=True)
+
         self.status_changed.emit(
             f"{profile.code} {profile.name} 로드 완료 ({profile.tiles.cols}×{profile.tiles.rows}, 적 {profile.enemies.total_enemies}체)"
         )
 
+    def _on_ai_stage_jump(
+        self, stage_id: str, placements: list[tuple[int, int, int, str, str]]
+    ) -> None:
+        self._pending_ai_placements = placements
+        self.load_stage(stage_id)
+
     def _on_profile_failed(self, seq: int, err: str) -> None:
         if seq != self._load_seq:
+            return
+        if "404" in err:
+            friendly = (
+                "<b>레벨 데이터 미포함 스테이지</b><br/>"
+                "종료된 구 이벤트 등 최신 게임 클라이언트에 개별 <code>level_*.json</code> 파일이 "
+                "남아 있지 않은 스테이지입니다. (<code>stage_table.json</code> 목록에만 잔존)"
+            )
+            self.stage_title_label.setText("레벨 JSON 미포함 스테이지 (404)")
+            self.summary_box.setText(friendly)
+            self.enemy_detail_browser.setHtml(
+                "<span style='color:#94a3b8;'>이 스테이지는 최신 클라이언트에 레벨 JSON이 없어 적 웨이브 정보를 불러올 수 없습니다.</span>"
+            )
+            self.status_changed.emit("최신 클라이언트에 레벨 JSON이 포함되지 않은 스테이지입니다.")
             return
         self.stage_title_label.setText("스테이지 로드 오류")
         self.summary_box.setText(f"오류: {err}")
@@ -893,7 +1120,9 @@ class MapDetailPage(QWidget):
             f"<b>지형 특수:</b> 구멍 {t.hole_tiles} · 위험 {t.hazard_tiles} · 버프 {t.buff_tiles} · "
             f"출현 {t.spawn_tiles} → 방어 {t.goal_tiles} · 경로 {len(st.routes_preview)}개 (비행 {st.fly_route_count})<br/>"
             f"<b>적 웨이브:</b> 총 <b>{e.total_enemies}체</b> "
-            f"(보스 {e.boss_count}, 정예 {e.elite_count}, 비행 {e.aerial_count}, 원거리 {e.ranged_enemy_count}, 은신 {e.stealth_count})<br/>"
+            f"(보스 {e.boss_count}, 정예 {e.elite_count}, 비행 {e.aerial_count}, 은신 {e.stealth_count}"
+            + (f", 침묵대상 {e.silenceable_enemy_count}" if e.silenceable_enemy_count > 0 else "")
+            + ")<br/>"
             f"<b>방어/마저:</b> DEF 평균 {e.avg_def:.0f} / P90 <b>{e.p90_def:.0f}</b> / 최대 {e.max_def:.0f} · "
             f"RES 평균 {e.avg_res:.0f} / P90 <b>{e.p90_res:.0f}</b> / 최대 {e.max_res:.0f}<br/>"
             f"<b>압박도:</b> 최대 HP {e.max_hp:,.0f} · 최대 ATK {e.max_atk:,.0f} · 초반 25초 러시 {e.early_rush_count}체"
@@ -926,7 +1155,21 @@ class MapDetailPage(QWidget):
                     item.setForeground(QColor("#fbbf24"))
                 elif ent.motion == "FLY" and c_idx == 3:
                     item.setForeground(QColor("#38bdf8"))
+                if ent.gimmick_tags:
+                    item.setToolTip("기믹: " + ", ".join(ent.gimmick_tags))
                 self.enemy_table.setItem(r_idx, c_idx, item)
+        if entries:
+            self.enemy_table.selectRow(0)
+            self.enemy_detail_browser.setHtml(format_enemy_detail_html(entries[0]))
+        else:
+            self.enemy_detail_browser.setHtml("<span style='color:#64748b;'>등장 적 없음</span>")
+
+    def _on_enemy_row_changed(self, row: int, _col: int, _prev_row: int, _prev_col: int) -> None:
+        if self._current_stage is None:
+            return
+        entries = self._current_stage.enemies.entries
+        if 0 <= row < len(entries):
+            self.enemy_detail_browser.setHtml(format_enemy_detail_html(entries[row]))
 
     # ------------------------------------------------------------------ Interactive Handlers
     def _on_tile_hovered(self, text: str) -> None:
@@ -953,13 +1196,20 @@ class MapDetailPage(QWidget):
             if marker_dir >= 0
             else ""
         )
+        ai_ov = self.map_canvas.get_ai_overlay_at(cell.row, cell.col)
+        ai_txt = (
+            f"<br/><b>AI 추천 배치:</b> <span style='color:#f472b6;'>{ai_ov.label} ({DIR_LABELS[ai_ov.direction % 4]})</span>"
+            f" · <span style='color:#7dd3fc;'>{ai_ov.range_summary}</span>"
+            if ai_ov is not None
+            else ""
+        )
         self.tile_info_label.setText(
             f"<b style='color:#f8fafc;'>{title}</b> "
             f"<span style='color:#7dd3fc;'>({cell.col}, {unity_row})</span> "
             f"<span style='color:#64748b;'>[{cell.tile_key}]</span><br/>"
             f"<b>배치/높이:</b> {b_kr} · {h_kr}<br/>"
             f"<b>통과 속성:</b> {p_kr} · <b>통과 경로:</b> {route_hits}개<br/>"
-            f"<span style='color:#94a3b8;'>{desc}</span>{marker_txt}"
+            f"<span style='color:#94a3b8;'>{desc}</span>{marker_txt}{ai_txt}"
         )
         can_deploy = cell.buildable_type != "NONE"
         self.btn_place_marker.setEnabled(can_deploy)
@@ -967,6 +1217,10 @@ class MapDetailPage(QWidget):
 
     def _on_markers_changed(self, count: int) -> None:
         self.btn_clear_markers.setText(f"배치 마커 초기화 ({count})")
+
+    def _on_toolbar_sim_clicked(self) -> None:
+        self.right_tabs.setCurrentIndex(1)
+        self.ai_panel.trigger_or_queue_battle_sim()
 
     def _on_pitch_changed(self) -> None:
         val = float(self.pitch_combo.currentData() or DEFAULT_PITCH_DEG)
@@ -1029,6 +1283,19 @@ class MapGalleryWindow(QMainWindow):
         hb.addWidget(self.meta_badge)
         hb.addStretch(1)
 
+        self.btn_roster_hdr = QPushButton("로스터 설정")
+        self.btn_roster_hdr.clicked.connect(self._open_roster_from_header)
+        hb.addWidget(self.btn_roster_hdr)
+
+        self.btn_free_log_hdr = QPushButton("+ 자유 클리어/실패 기록")
+        self.btn_free_log_hdr.clicked.connect(self._open_free_log_from_header)
+        hb.addWidget(self.btn_free_log_hdr)
+
+        self.btn_al_hdr = QPushButton("AI 능동학습 큐")
+        self.btn_al_hdr.setObjectName("PrimaryBtn")
+        self.btn_al_hdr.clicked.connect(self._open_active_learning_view)
+        hb.addWidget(self.btn_al_hdr)
+
         self.btn_mode_gallery = QPushButton("갤러리 보기")
         self.btn_mode_gallery.clicked.connect(self.show_gallery)
         self.btn_mode_gallery.setVisible(False)
@@ -1086,6 +1353,20 @@ class MapGalleryWindow(QMainWindow):
         self.stack.setCurrentWidget(self.gallery_page)
         self.btn_mode_gallery.setVisible(False)
         self.statusBar().showMessage("갤러리 모드 — 맵 카드를 클릭하면 인터랙티브 맵 뷰어가 열립니다.")
+
+    def _open_roster_from_header(self) -> None:
+        self.detail_page.ai_panel.open_roster_dialog()
+
+    def _open_free_log_from_header(self) -> None:
+        self.detail_page.ai_panel.open_free_record_dialog()
+
+    def _open_active_learning_view(self) -> None:
+        if self.stack.currentWidget() is not self.detail_page:
+            target = self._current_stage_id or "1-7"
+            self.open_stage_by_query(target)
+        self.detail_page.right_tabs.setCurrentIndex(1)
+        self.detail_page.ai_panel.sub_tabs.setCurrentIndex(1)
+        self.detail_page.ai_panel.refresh_active_queries()
 
     def _open_stage_from_gallery(
         self, entry: StageListEntry, cached_layout: StageMapLayout | None
