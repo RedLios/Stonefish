@@ -86,3 +86,5 @@ pytest tests/test_data_integrity.py -v
 
 Discord: `redlios`
 Email: redlios09@gmail.com
+
+혹은 소통용 서버에 참여하셔도 됩니다 `https://discord.gg/WjNDgHw3ub`
