@@ -4,6 +4,10 @@ Stonefish는 비디오게임 '명일방주'의 전술을 분석, 제안하는 �
 
 이 엔진에서는 다양한 gui와 기능을 제공합니다.
 
+또한 이 엔진의 가동에 필요한 모든 게임 데이터는 미리 파싱되어 정리된 외부 레포지토리를 통해 다운로드 받습니다.
+해당 레포지토리를 운영중이며, 그 기반이 되는 데이터 파서의 개발에 참여해주신 모든 분들께 감사의 뜻을 전합니다.
+[`ArknightsAssets/ArknightsGamedata`](https://github.com/ArknightsAssets/ArknightsGamedata)
+
 
 # Stonefish_roguelike
 Stonefish_roguelike의 목표는 명일방주의 '통합전략' 컨텐츠 영상을 토대로
@@ -12,7 +16,7 @@ Stonefish_roguelike의 목표는 명일방주의 '통합전략' 컨텐츠 영상
 화면의 분석을 위해 영상의 프레임을 추출하고, 이를 토대로 게임의 진행 상황을 분석합니다.
 이 과정에서 FFmpeg 라이브러리를 사용하여 영상의 프레임을 추출합니다.
 
-또한 분석과 타임스탬프 추출 등의 작업을 마치면 추출한 프레임을 자동으로 삭제합니다.
+(과한 저장공간 리소스 사용 방지를 위해 분석과 타임스탬프 추출 등의 작업을 마치면 추출한 프레임을 자동으로 삭제합니다.)
 
 # 사용법
 
@@ -20,7 +24,7 @@ Stonefish_roguelike의 목표는 명일방주의 '통합전략' 컨텐츠 영상
 
 ## 오퍼레이터 데이터 동기화 및 스탯 유사도 분석
 
-외부 레포지토리([`ArknightsAssets/ArknightsGamedata`](https://github.com/ArknightsAssets/ArknightsGamedata))를 통째로 클론하지 않고, `gamedata.lock.json`에 업스트림 커밋 SHA를 고정하여 필요한 JSON 테이블(`character_table.json`, `range_table.json`, `skill_table.json`, `uniequip_table.json`, `battle_equip_table.json`)만 선택적으로 다운로드합니다. 기본 데이터 서버는 한국 서버(`kr`)입니다.
+외부 레포지토리를 통째로 클론하지 않고, `gamedata.lock.json`에 업스트림 커밋 SHA를 고정하여 필요한 JSON 테이블(`character_table.json`, `range_table.json`, `skill_table.json`, `uniequip_table.json`, `battle_equip_table.json`)만 선택적으로 다운로드합니다. 기본 데이터 서버는 한국 서버(`kr`)입니다.
 
 ### 아키텍처
 ```text
