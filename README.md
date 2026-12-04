@@ -84,5 +84,5 @@ pytest tests/test_data_integrity.py -v
 이 프로젝트에 기여하고 싶은 분은 문제점을 발견하시면 알려주세요.
 프로젝트 관리자의 연락처는 아래와 같습니다.
 
-Discord: redlios
+Discord: `redlios`
 Email: redlios09@gmail.com
