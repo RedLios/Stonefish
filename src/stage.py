@@ -194,6 +194,8 @@ class StageEnemyEntry(BaseModel):
     deals_elemental: bool = False
     has_silenceable_ability: bool = False
     has_phase_revive: bool = False
+    phase_revive_duration: float = Field(default=0.0, ge=0.0)
+    phase_revive_atk_bonus: float = Field(default=0.25, ge=0.0)
     splash_radius: float = Field(default=0.0, ge=0.0)
     splash_def_down_pct: float = Field(default=0.0, ge=0.0, le=1.0)
     enrage_hp_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -201,6 +203,27 @@ class StageEnemyEntry(BaseModel):
     aoe_skill_radius: float = Field(default=0.0, ge=0.0)
     aoe_skill_atk_scale: float = Field(default=0.0, ge=0.0)
     aoe_skill_cooldown: float = Field(default=0.0, ge=0.0)
+    # Extended authentic Arknights enemy traits & skills
+    taunt_level: int = Field(default=0)
+    hp_recovery_per_sec: float = Field(default=0.0, ge=0.0)
+    phys_hitrate: float = Field(default=1.0, ge=0.1, le=1.0)
+    arts_hitrate: float = Field(default=1.0, ge=0.1, le=1.0)
+    block_cost: int = Field(default=1, ge=0, le=5)  # 0 = unblockable (Wraith), 2/3 = heavy multi-block
+    barrier_hp: float = Field(default=0.0, ge=0.0)
+    blink_dist: float = Field(default=0.0, ge=0.0)
+    blink_cooldown: float = Field(default=0.0, ge=0.0)
+    stun_on_hit_sec: float = Field(default=0.0, ge=0.0)
+    stun_skill_cooldown: float = Field(default=0.0, ge=0.0)
+    multi_target_count: int = Field(default=1, ge=1, le=5)
+    death_boom_atk_scale: float = Field(default=0.0, ge=0.0)
+    death_boom_radius: float = Field(default=1.45, ge=0.0)
+    charge_speed_bonus: float = Field(default=0.0, ge=0.0)
+    charge_atk_scale: float = Field(default=1.0, ge=1.0)
+    aura_dps: float = Field(default=0.0, ge=0.0)
+    aura_radius: float = Field(default=0.0, ge=0.0)
+    refraction_res: float = Field(default=0.0, ge=0.0)
+    damage_reduction: float = Field(default=0.0, ge=0.0, le=0.85)
+    death_spawn_count: int = Field(default=0, ge=0, le=4)
     abilities: list[EnemyAbilityItem] = Field(default_factory=list)
     gimmick_tags: list[str] = Field(default_factory=list)
 
@@ -1000,6 +1023,26 @@ def parse_stage_from_level_json(
             any(k in ability_text for k in ("부활", "HP가 0이 되면", "두 번째 형태", "2단계", "섬멸 모드"))
             or any("reborn" in k or "revive" in k for k in bb_keys)
         )
+        phase_revive_duration = 0.0
+        phase_revive_atk_bonus = 0.25
+        if has_revive:
+            invuln_dur = 0.0
+            reborn_dur = 0.0
+            for bk, bv in bb_map.items():
+                if bv <= 0.0:
+                    continue
+                if ("reborn_invincible" in bk or "revive_invincible" in bk) and "duration" in bk:
+                    invuln_dur = max(invuln_dur, bv)
+                elif ("reborn" in bk or "revive" in bk) and bk.endswith("duration"):
+                    reborn_dur = max(reborn_dur, bv)
+                elif ("reborn" in bk or "revive" in bk) and bk.endswith(".atk"):
+                    phase_revive_atk_bonus = max(phase_revive_atk_bonus, min(1.5, bv))
+            if invuln_dur > 0.0:
+                phase_revive_duration = min(30.0, invuln_dur)
+            elif reborn_dur > 0.0:
+                phase_revive_duration = min(30.0, reborn_dur)
+            else:
+                phase_revive_duration = 5.0
 
         # Extract splash / AoE basic-attack radius, DEF-down debuff, HP-threshold enrage, and periodic AoE skills
         splash_radius = 0.0
@@ -1051,12 +1094,21 @@ def parse_stage_from_level_json(
         aoe_skill_radius = 0.0
         aoe_skill_atk_scale = 0.0
         aoe_skill_cooldown = 0.0
+        blink_dist = 0.0
+        blink_cooldown = 0.0
+        stun_on_hit_sec = 0.0
+        stun_skill_cooldown = 0.0
+        multi_target_count = 1
+        death_boom_atk_scale = float(bb_map.get("boom.atk_scale") or 0.0)
+        death_boom_radius = float(bb_map.get("boom.range_radius") or 1.45)
+        charge_speed_bonus = float(bb_map.get("speedup.move_speed") or 0.0)
+        charge_atk_scale = 1.0
+
         for sk in (merged.get("skills") or []):
             if not isinstance(sk, dict):
                 continue
+            pkey = str(sk.get("prefabKey") or "").lower()
             cd = float(sk.get("cooldown") or 0.0)
-            if cd <= 0.5 or cd >= 600.0:
-                continue
             s_bb: dict[str, float] = {}
             for item in (sk.get("blackboard") or []):
                 if isinstance(item, dict) and item.get("key") is not None:
@@ -1064,6 +1116,29 @@ def parse_stage_from_level_json(
                         s_bb[str(item["key"]).lower()] = float(item.get("value") or 0.0)
                     except (TypeError, ValueError):
                         pass
+
+            if "blink" in pkey:
+                blink_dist = max(blink_dist, float(s_bb.get("dist") or 1.5))
+                blink_cooldown = max(blink_cooldown, cd if cd > 0.5 else 15.0)
+            if "stun" in pkey:
+                s_dur = float(s_bb.get("duration") or s_bb.get("stun") or 2.5)
+                if s_dur > 0.0:
+                    stun_on_hit_sec = max(stun_on_hit_sec, min(8.0, s_dur))
+                    stun_skill_cooldown = max(stun_skill_cooldown, cd if cd > 0.5 else 8.0)
+            if "multiattack" in pkey:
+                multi_target_count = max(multi_target_count, int(round(float(s_bb.get("max_target") or 2.0))))
+            if pkey in ("boom", "boomb") or "boom" in pkey:
+                b_sc = float(s_bb.get("atk_scale") or 0.0)
+                if b_sc > 0.0:
+                    death_boom_atk_scale = max(death_boom_atk_scale, b_sc)
+                if float(s_bb.get("range_radius") or 0.0) > 0.0:
+                    death_boom_radius = max(death_boom_radius, float(s_bb["range_radius"]))
+            if "charge" in pkey:
+                charge_speed_bonus = max(charge_speed_bonus, float(s_bb.get("move_speed") or 0.6))
+                charge_atk_scale = max(charge_atk_scale, float(s_bb.get("atk_scale") or 1.6))
+
+            if cd <= 0.5 or cd >= 600.0:
+                continue
             s_rad = max(
                 float(s_bb.get("range_radius") or 0.0),
                 float(s_bb.get("projectile_range") or 0.0),
@@ -1074,6 +1149,44 @@ def parse_stage_from_level_json(
                     aoe_skill_radius = s_rad
                     aoe_skill_atk_scale = s_scale
                     aoe_skill_cooldown = cd
+
+        # Extended authentic enemy attributes & talentBlackboard traits
+        e_taunt = int(round(float(_extract_mval(attrs.get("tauntLevel"), 0) or 0)))
+        for bk, bv in bb_map.items():
+            if "taunt_level" in bk and bv != 0.0:
+                e_taunt = max(e_taunt, int(round(bv)))
+        e_hp_rec = max(0.0, float(_extract_mval(attrs.get("hpRecoveryPerSec"), 0.0) or 0.0))
+        raw_p_hit = float(_extract_mval(attrs.get("damageHitratePhysical"), 1.0) or 1.0)
+        raw_m_hit = float(_extract_mval(attrs.get("damageHitrateMagical"), 1.0) or 1.0)
+        evade_p = min(0.75, max(0.0, float(bb_map.get("evade.prob") or 0.0)))
+        phys_hitrate = max(0.15, min(1.0, (raw_p_hit if 0.0 < raw_p_hit <= 1.0 else 1.0) * (1.0 - evade_p)))
+        arts_hitrate = max(0.15, min(1.0, (raw_m_hit if 0.0 < raw_m_hit <= 1.0 else 1.0) * (1.0 - evade_p)))
+
+        # Block cost: 0 = unblockable (Wraiths), 2 or 3 = heavy multi-block enemies
+        block_cost = 1
+        if any(k in ability_text for k in ("저지 불가", "저지할 수 없", "저지되지 않")):
+            block_cost = 0
+        elif "저지 가능 수가 3" in ability_text or "3 이상의" in ability_text and "저지" in ability_text:
+            block_cost = 3
+        elif "저지 가능 수가 2" in ability_text or ("2 이상의" in ability_text and "저지" in ability_text):
+            block_cost = 2
+
+        if multi_target_count == 1:
+            if "동시에 3명" in ability_text or "최대 3명" in ability_text:
+                multi_target_count = 3
+            elif "동시에 2명" in ability_text or "최대 2명" in ability_text:
+                multi_target_count = 2
+
+        e_barrier_hp = max(0.0, float(bb_map.get("shield.dynamic") or 0.0))
+        aura_dps = max(0.0, float(bb_map.get("periodic_damage.damage") or 0.0))
+        aura_radius = max(0.0, float(bb_map.get("aura.range_radius") or (1.5 if aura_dps > 0.0 else 0.0)))
+        refraction_res = max(0.0, float(bb_map.get("refracting.magic_resistance") or 0.0))
+        dmg_red = min(0.80, max(0.0, float(bb_map.get("weakness.damage_resistance") or 0.0)))
+        death_spawn_cnt = min(3, max(0, int(round(float(bb_map.get("deadspawn.cnt") or 0.0)))))
+        if death_spawn_cnt == 0 and any("deathrattle.enemy_key" in k for k in bb_keys):
+            death_spawn_cnt = 2
+        if charge_speed_bonus > 0.0 and charge_atk_scale <= 1.0:
+            charge_atk_scale = 1.65
 
         # Build concise Korean tactical gimmick tags for quick scanning in UI & CLI
         g_tags: list[str] = []
@@ -1137,6 +1250,8 @@ def parse_stage_from_level_json(
                 deals_elemental=deals_elem,
                 has_silenceable_ability=has_sil_ability,
                 has_phase_revive=has_revive,
+                phase_revive_duration=round(phase_revive_duration, 1),
+                phase_revive_atk_bonus=round(phase_revive_atk_bonus, 3),
                 splash_radius=round(splash_radius, 2),
                 splash_def_down_pct=round(splash_def_down_pct, 3),
                 enrage_hp_ratio=round(enrage_hp_ratio, 3),
@@ -1144,6 +1259,26 @@ def parse_stage_from_level_json(
                 aoe_skill_radius=round(aoe_skill_radius, 2),
                 aoe_skill_atk_scale=round(aoe_skill_atk_scale, 3),
                 aoe_skill_cooldown=round(aoe_skill_cooldown, 2),
+                taunt_level=e_taunt,
+                hp_recovery_per_sec=round(e_hp_rec, 1),
+                phys_hitrate=round(phys_hitrate, 3),
+                arts_hitrate=round(arts_hitrate, 3),
+                block_cost=block_cost,
+                barrier_hp=round(e_barrier_hp, 1),
+                blink_dist=round(blink_dist, 2),
+                blink_cooldown=round(blink_cooldown, 1),
+                stun_on_hit_sec=round(stun_on_hit_sec, 1),
+                stun_skill_cooldown=round(stun_skill_cooldown, 1),
+                multi_target_count=multi_target_count,
+                death_boom_atk_scale=round(death_boom_atk_scale, 3),
+                death_boom_radius=round(death_boom_radius, 2),
+                charge_speed_bonus=round(charge_speed_bonus, 2),
+                charge_atk_scale=round(charge_atk_scale, 2),
+                aura_dps=round(aura_dps, 1),
+                aura_radius=round(aura_radius, 2),
+                refraction_res=round(refraction_res, 1),
+                damage_reduction=round(dmg_red, 3),
+                death_spawn_count=death_spawn_cnt,
                 abilities=abilities,
                 gimmick_tags=g_tags,
             )

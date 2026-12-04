@@ -62,7 +62,7 @@ from src.gui_map_renderer import (
     format_enemy_detail_html,
     render_stage_thumbnail_image,
 )
-from src.map_viewer_ai_panel import MapAiCoachPanel
+from src.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
 from src.stage import StageListEntry, StageMapLayout, StageProfile, StageRepository, StageTileCell
 
 STAGE_TYPE_LABELS: dict[str, str] = {
@@ -887,8 +887,11 @@ class MapDetailPage(QWidget):
         self.map_canvas.markers_changed.connect(self._on_markers_changed)
         cl.addWidget(self.map_canvas, stretch=1)
 
+        self.squad_dock = SquadDeploymentDock()
+        cl.addWidget(self.squad_dock)
+
         self.hover_bar = QLabel(
-            "타일을 좌클릭해 상세 정보·통과 경로를 확인하거나, 배치 가능 타일을 우클릭해 방향 마커를 놓으세요."
+            "하단 편성 카드를 3D 맵으로 드래그해 배치하고 방향을 지정하세요. (좌클릭: 선택 · 배치된 대원 드래그: 방향 변경)"
         )
         self.hover_bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.hover_bar.setStyleSheet(
@@ -1002,17 +1005,29 @@ class MapDetailPage(QWidget):
 
         self.ai_panel = MapAiCoachPanel(self.repo)
         self.ai_panel.placements_ready.connect(self.map_canvas.set_ai_placements)
+        self.ai_panel.squad_dock_changed.connect(self.squad_dock.set_entries)
         self.ai_panel.range_mode_changed.connect(self.map_canvas.set_range_display_mode)
         self.ai_panel.pattern_highlights_ready.connect(self.map_canvas.set_pattern_highlights)
         self.ai_panel.sim_frame_ready.connect(self.map_canvas.set_sim_frame)
         self.ai_panel.tile_focus_requested.connect(self.map_canvas.select_tile)
         self.ai_panel.stage_jump_requested.connect(self._on_ai_stage_jump)
+        self.ai_panel.active_query_jump_requested.connect(self._on_ai_active_query_jump)
         self.ai_panel.status_message.connect(self.status_changed)
 
+        self.squad_dock.card_clicked.connect(self.ai_panel.focus_loadout_by_id)
+        self.map_canvas.operator_placement_committed.connect(self.ai_panel.place_loadout_by_id)
+        self.map_canvas.set_loadout_drag_callbacks(
+            self.ai_panel.validate_loadout_drag_tile,
+            self.ai_panel.preview_loadout_range,
+            self.ai_panel.get_placed_loadout_id_at,
+        )
+
         self.right_tabs.addTab(right_panel, "타일 · 적 정보")
-        self.right_tabs.addTab(self.ai_panel, "AI 편성 · 능동학습")
+        self.right_tabs.addTab(self.ai_panel, "편성 · 배치 · AI")
 
         self._pending_ai_placements: list[tuple[int, int, int, str, str]] | None = None
+        self._pending_active_query: object | None = None
+        self._pending_auto_recommend: bool = False
 
         body_split.addWidget(self.right_tabs)
         body_split.setSizes([930, 460])
@@ -1030,9 +1045,11 @@ class MapDetailPage(QWidget):
         *,
         instant_layout: StageMapLayout | None = None,
         display_hint: str = "",
+        auto_recommend: bool = False,
     ) -> None:
         self._load_seq += 1
         seq = self._load_seq
+        self._pending_auto_recommend = bool(auto_recommend)
         self.stage_title_label.setText(display_hint or f"불러오는 중: {stage_query} ...")
         if instant_layout is not None:
             self._current_rows = instant_layout.rows
@@ -1069,13 +1086,21 @@ class MapDetailPage(QWidget):
             self.map_canvas.set_stage(profile)
         self._populate_summary_and_enemies(profile)
 
+        pending_query = self._pending_active_query
+        self._pending_active_query = None
         pending = self._pending_ai_placements
         self._pending_ai_placements = None
-        if pending is not None:
-            self.map_canvas.set_ai_placements(pending)
+        should_auto = bool(self._pending_auto_recommend or self.ai_panel.is_active_learning_mode())
+        self._pending_auto_recommend = False
+
+        if pending_query is not None:
             self.ai_panel.set_stage(profile, auto_recommend=False)
+            self.ai_panel.apply_active_query(pending_query)
+        elif pending:
+            self.ai_panel.set_stage(profile, auto_recommend=False)
+            self.map_canvas.set_ai_placements(pending)
         else:
-            self.ai_panel.set_stage(profile, auto_recommend=True)
+            self.ai_panel.set_stage(profile, auto_recommend=should_auto)
 
         self.status_changed.emit(
             f"{profile.code} {profile.name} 로드 완료 ({profile.tiles.cols}×{profile.tiles.rows}, 적 {profile.enemies.total_enemies}체)"
@@ -1084,8 +1109,21 @@ class MapDetailPage(QWidget):
     def _on_ai_stage_jump(
         self, stage_id: str, placements: list[tuple[int, int, int, str, str]]
     ) -> None:
-        self._pending_ai_placements = placements
-        self.load_stage(stage_id)
+        self._pending_active_query = None
+        self._pending_ai_placements = placements if placements else None
+        self.load_stage(stage_id, auto_recommend=self.ai_panel.is_active_learning_mode())
+
+    def _on_ai_active_query_jump(self, query: object) -> None:
+        self.ai_panel.set_active_learning_mode(True)
+        stage_id = getattr(query, "stage_id", "")
+        if not stage_id:
+            return
+        if self._current_stage is not None and self._current_stage.stage_id == stage_id:
+            self.ai_panel.apply_active_query(query)
+            return
+        self._pending_ai_placements = None
+        self._pending_active_query = query
+        self.load_stage(stage_id, auto_recommend=False)
 
     def _on_profile_failed(self, seq: int, err: str) -> None:
         if seq != self._load_seq:
@@ -1178,6 +1216,7 @@ class MapDetailPage(QWidget):
     def _on_tile_selected(
         self, cell: StageTileCell | None, route_hits: int, marker_dir: int
     ) -> None:
+        self.ai_panel.set_selected_tile(cell)
         if cell is None:
             self.tile_info_label.setText(
                 "맵에서 타일을 클릭하면 좌표·지형 효과·통과 경로 수를 보여줍니다."
@@ -1198,7 +1237,7 @@ class MapDetailPage(QWidget):
         )
         ai_ov = self.map_canvas.get_ai_overlay_at(cell.row, cell.col)
         ai_txt = (
-            f"<br/><b>AI 추천 배치:</b> <span style='color:#f472b6;'>{ai_ov.label} ({DIR_LABELS[ai_ov.direction % 4]})</span>"
+            f"<br/><b>배치 오퍼레이터:</b> <span style='color:#f472b6;'>{ai_ov.label} ({DIR_LABELS[ai_ov.direction % 4]})</span>"
             f" · <span style='color:#7dd3fc;'>{ai_ov.range_summary}</span>"
             if ai_ov is not None
             else ""
@@ -1325,6 +1364,9 @@ class MapGalleryWindow(QMainWindow):
 
     def _on_escape(self) -> None:
         if self.stack.currentWidget() is self.detail_page:
+            if self.detail_page.map_canvas.is_aiming():
+                self.detail_page.map_canvas.cancel_aiming()
+                return
             self.show_gallery()
 
     def _load_stage_index(self) -> None:
@@ -1350,6 +1392,7 @@ class MapGalleryWindow(QMainWindow):
         self.statusBar().showMessage(f"스테이지 목록 로드 실패: {err}")
 
     def show_gallery(self) -> None:
+        self.detail_page.ai_panel.set_active_learning_mode(False)
         self.stack.setCurrentWidget(self.gallery_page)
         self.btn_mode_gallery.setVisible(False)
         self.statusBar().showMessage("갤러리 모드 — 맵 카드를 클릭하면 인터랙티브 맵 뷰어가 열립니다.")
@@ -1361,11 +1404,16 @@ class MapGalleryWindow(QMainWindow):
         self.detail_page.ai_panel.open_free_record_dialog()
 
     def _open_active_learning_view(self) -> None:
-        if self.stack.currentWidget() is not self.detail_page:
+        self.detail_page.ai_panel.set_active_learning_mode(True)
+        was_gallery = self.stack.currentWidget() is not self.detail_page
+        if was_gallery:
             target = self._current_stage_id or "1-7"
-            self.open_stage_by_query(target)
+            self.open_stage_by_query(target, active_learning=True)
         self.detail_page.right_tabs.setCurrentIndex(1)
         self.detail_page.ai_panel.sub_tabs.setCurrentIndex(1)
+        if not was_gallery and self.detail_page.ai_panel._current_stage is not None:
+            if not self.detail_page.ai_panel._active_placements:
+                self.detail_page.ai_panel.run_min_spec_for_current()
         self.detail_page.ai_panel.refresh_active_queries()
 
     def _open_stage_from_gallery(
@@ -1373,20 +1421,31 @@ class MapGalleryWindow(QMainWindow):
     ) -> None:
         self._current_stage_id = entry.stage_id
         self._update_step_buttons()
+        self.detail_page.ai_panel.set_active_learning_mode(False)
+        if hasattr(self.detail_page.ai_panel, "sub_tabs") and self.detail_page.ai_panel.sub_tabs.currentIndex() == 1:
+            self.detail_page.ai_panel.sub_tabs.setCurrentIndex(0)
         self.stack.setCurrentWidget(self.detail_page)
         self.btn_mode_gallery.setVisible(True)
         self.detail_page.load_stage(
             entry.stage_id,
             instant_layout=cached_layout,
             display_hint=f"{entry.code} {entry.name}  [{entry.stage_id}]",
+            auto_recommend=False,
         )
 
-    def open_stage_by_query(self, query: str) -> None:
+    def open_stage_by_query(self, query: str, *, active_learning: bool = False) -> None:
         self._current_stage_id = query
         self._update_step_buttons()
+        self.detail_page.ai_panel.set_active_learning_mode(active_learning)
+        if (
+            not active_learning
+            and hasattr(self.detail_page.ai_panel, "sub_tabs")
+            and self.detail_page.ai_panel.sub_tabs.currentIndex() == 1
+        ):
+            self.detail_page.ai_panel.sub_tabs.setCurrentIndex(0)
         self.stack.setCurrentWidget(self.detail_page)
         self.btn_mode_gallery.setVisible(True)
-        self.detail_page.load_stage(query)
+        self.detail_page.load_stage(query, auto_recommend=active_learning)
 
     def _current_filtered_index(self) -> int:
         if not self._current_stage_id:
@@ -1412,7 +1471,11 @@ class MapGalleryWindow(QMainWindow):
             return
         nxt = idx + delta
         if 0 <= nxt < len(items):
-            self._open_stage_from_gallery(items[nxt], None)
+            in_al = self.detail_page.ai_panel.is_active_learning_mode()
+            if in_al:
+                self.open_stage_by_query(items[nxt].stage_id, active_learning=True)
+            else:
+                self._open_stage_from_gallery(items[nxt], None)
 
 
 def launch_map_viewer(

@@ -132,12 +132,13 @@ class SkillSummary(BaseModel):
 
 
 class TalentSummary(BaseModel):
-    """Max-promotion talent description for an operator."""
+    """Max-promotion talent description & numeric blackboard for an operator."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1)
     description: str = Field(default="")
+    blackboard: dict[str, float] = Field(default_factory=dict)
 
 
 class PotentialSummary(BaseModel):

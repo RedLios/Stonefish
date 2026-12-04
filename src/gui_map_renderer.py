@@ -12,7 +12,7 @@ from __future__ import annotations
 import html
 import math
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Callable, Mapping
 
 from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import (
@@ -79,6 +79,7 @@ PASSABLE_KR: dict[str, str] = {
 
 DIR_LABELS: tuple[str, ...] = ("우 (→)", "하 (↓)", "좌 (←)", "상 (↑)")
 DIR_VECTORS: tuple[tuple[float, float], ...] = ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0))
+LOADOUT_MIME_TYPE = "application/x-stonefish-loadout"
 
 DEFAULT_PITCH_DEG = 60.0  # Calibrated from official Arknights battle map perspective (e.g. 7-18)
 TOPDOWN_PITCH_DEG = 89.5
@@ -2438,6 +2439,99 @@ def _draw_sim_frame_overlay(
                 1.0,
             )
 
+        # Absorb barrier overlay bar (e.g., Penance) & Hit-blocking shield orbs (e.g., Mudrock, Nian)
+        bar_r = max(0.0, float(getattr(a, "barrier_ratio", 0.0)))
+        if bar_r > 0.0:
+            bar_frac = min(1.0, bar_r)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(224, 242, 254, 215))
+            painter.drawRoundedRect(
+                QRectF(bx + 0.8, by - 2.6, max(2.0, (bar_w - 1.6) * bar_frac), 2.2),
+                1.0,
+                1.0,
+            )
+
+        # Arknights-style Skill SP / Active Duration / Ammo Gauge directly below HP bar
+        has_sk = bool(getattr(a, "has_skill", False))
+        ammo_left = int(getattr(a, "ammo_left", 0))
+        ammo_max = int(getattr(a, "ammo_max", 0))
+        sp_ratio = max(0.0, min(1.0, float(getattr(a, "sp_ratio", 0.0))))
+        sk_ratio = max(0.0, min(1.0, float(getattr(a, "skill_ratio", 0.0))))
+        sp_ready = bool(getattr(a, "sp_ready", False))
+        is_inf_act = bool(getattr(a, "is_infinite_active", False))
+
+        if has_sk and not a.is_token:
+            sy = by + bar_h + 1.2
+            sp_h = 3.8
+            painter.setPen(QPen(QColor("#0f172a"), 0.9))
+            painter.setBrush(QColor(15, 23, 42, 235))
+            painter.drawRoundedRect(QRectF(bx, sy, bar_w, sp_h), 1.2, 1.2)
+
+            inner_w = max(1.0, bar_w - 1.6)
+            inner_h = max(1.4, sp_h - 1.4)
+            if ammo_max > 0 and ammo_left > 0:
+                # Active Ammo Skill: segmented orange pips for <=10 rounds (e.g. Wis'adel S3 6 rounds), else smooth bar
+                if ammo_max <= 10:
+                    gap = 1.0
+                    seg_w = max(1.5, (inner_w - gap * (ammo_max - 1)) / ammo_max)
+                    painter.setPen(Qt.NoPen)
+                    for idx_a in range(ammo_max):
+                        sx = bx + 0.8 + idx_a * (seg_w + gap)
+                        painter.setBrush(QColor("#fb923c") if idx_a < ammo_left else QColor(51, 65, 85, 160))
+                        painter.drawRoundedRect(QRectF(sx, sy + 0.7, seg_w, inner_h), 0.7, 0.7)
+                else:
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QColor("#fb923c"))
+                    painter.drawRoundedRect(
+                        QRectF(bx + 0.8, sy + 0.7, max(1.5, inner_w * (ammo_left / float(ammo_max))), inner_h),
+                        0.8,
+                        0.8,
+                    )
+                # Compact ammo counter badge (e.g., "6/6")
+                ammo_txt = f"{ammo_left}/{ammo_max}"
+                painter.setFont(QFont("Malgun Gothic", 7, QFont.Bold))
+                painter.setPen(QColor("#fdba74"))
+                painter.drawText(QRectF(bx + bar_w + 2.0, sy - 3.0, 26.0, 10.0), Qt.AlignLeft | Qt.AlignVCenter, ammo_txt)
+            elif is_inf_act:
+                # Infinite duration skill active: solid glowing gold bar + ∞
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor("#facc15"))
+                painter.drawRoundedRect(QRectF(bx + 0.8, sy + 0.7, inner_w, inner_h), 0.8, 0.8)
+                painter.setFont(QFont("Malgun Gothic", 7, QFont.Bold))
+                painter.setPen(QColor("#fde047"))
+                painter.drawText(QRectF(bx + bar_w + 2.0, sy - 3.0, 14.0, 10.0), Qt.AlignLeft | Qt.AlignVCenter, "∞")
+            elif a.skill_active and sk_ratio > 0.0:
+                # Active timed skill: orange draining gauge
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor("#f97316"))
+                painter.drawRoundedRect(
+                    QRectF(bx + 0.8, sy + 0.7, max(1.5, inner_w * sk_ratio), inner_h),
+                    0.8,
+                    0.8,
+                )
+            elif sp_ratio > 0.0:
+                # Charging SP: Arknights lime-green bar (bright glow when ready)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor("#bef264") if sp_ready else QColor("#84cc16"))
+                painter.drawRoundedRect(
+                    QRectF(bx + 0.8, sy + 0.7, max(1.5, inner_w * sp_ratio), inner_h),
+                    0.8,
+                    0.8,
+                )
+
+        sh_cnt = int(getattr(a, "shield_stacks", 0))
+        if sh_cnt > 0:
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(56, 189, 248, 225), 2.0))
+            painter.drawEllipse(pt, ally_r + 3.2, ally_r + 3.2)
+            for s_i in range(min(4, sh_cnt)):
+                ang = -math.pi * 0.5 + (s_i - (min(4, sh_cnt) - 1) * 0.5) * 0.55
+                ox = pt.x() + math.cos(ang) * (ally_r + 3.8)
+                oy = pt.y() + math.sin(ang) * (ally_r + 3.8)
+                painter.setBrush(QColor("#38bdf8"))
+                painter.setPen(QPen(QColor("#e0f2fe"), 0.9))
+                painter.drawEllipse(QPointF(ox, oy), 2.8, 2.8)
+
         # Compact nameplate pill above badge with deploy order number (#1, #2...)
         d_ord = int(getattr(a, "deploy_order", 0))
         short_lbl = str(getattr(a, "label", "") or "")[:9]
@@ -2530,15 +2624,25 @@ def _draw_sim_frame_overlay(
                 painter.setPen(QPen(QColor("#fecaca"), 1.5))
             painter.drawEllipse(ept, rad, rad * 0.85)
 
-        # Enemy HP bar right above marker
+        # Enemy HP bar right above marker (white/gold pulsing invulnerable ring during Phase 2 revive)
+        is_rev = bool(getattr(en, "is_reviving", False))
+        if is_rev:
+            painter.setBrush(QColor(254, 240, 138, 65))
+            painter.setPen(QPen(QColor("#f8fafc"), 2.2, Qt.DashLine))
+            painter.drawEllipse(ept, rad * 1.58, rad * 1.38)
+
         eb_w = max(32.0, cpx * 0.72) if en.is_boss else max(16.0, cpx * 0.36)
         eb_h = 5.0 if en.is_boss else 3.4
         eb_x = ept.x() - eb_w * 0.5
         eb_y = ept.y() - rad * (1.42 if en.is_boss else 1.25) - eb_h
         e_hp = max(0.0, min(1.0, float(en.hp_ratio)))
-        painter.setPen(QPen(QColor("#0f172a"), 0.9))
+        painter.setPen(QPen(QColor("#f8fafc" if is_rev else "#0f172a"), 1.0 if is_rev else 0.9))
         painter.setBrush(QColor(15, 23, 42, 225))
         painter.drawRect(QRectF(eb_x, eb_y, eb_w, eb_h))
+        if is_rev:
+            painter.setFont(QFont("Malgun Gothic", 7, QFont.Bold))
+            painter.setPen(QColor("#fef08a"))
+            painter.drawText(QRectF(eb_x - 8.0, eb_y - 12.0, eb_w + 16.0, 11.0), Qt.AlignCenter, "2P 무적")
         if e_hp > 0.0:
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor("#f59e0b") if en.is_boss else QColor("#f87171"))
@@ -2622,12 +2726,15 @@ def _draw_sim_frame_overlay(
 
 class InteractiveMapCanvas(QWidget):
     """Full interactive 3D perspective tactical map canvas supporting exact 3D polygon
-    hover/click selection, route highlighting, right-click deployment markers, zoom & pan.
+    hover/click selection, route highlighting, right-click deployment markers, zoom & pan,
+    and Arknights-style drag-and-drop operator placement + directional aiming.
     """
 
     tile_hovered = pyqtSignal(str)
     tile_selected = pyqtSignal(object, int, int)  # StageTileCell | None, route_hits, marker_dir
     markers_changed = pyqtSignal(int)
+    operator_placement_committed = pyqtSignal(str, int, int, int)  # loadout_id, row, col, dir
+    placement_cancelled = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -2650,9 +2757,136 @@ class InteractiveMapCanvas(QWidget):
         self._panning = False
         self._pan_last = QPointF(0.0, 0.0)
 
+        # Arknights-style drag-and-drop & direction aiming state
+        self._drag_validator: Callable[[str, int, int], tuple[bool, str]] | None = None
+        self._range_previewer: Callable[
+            [str, int, int, int], tuple[list[tuple[int, int]], list[tuple[int, int]], str]
+        ] | None = None
+        self._placed_lookup: Callable[[int, int], str | None] | None = None
+
+        self._drag_loadout_id: str | None = None
+        self._drag_valid_tiles: set[tuple[int, int]] = set()
+        self._drag_hover_rc: tuple[int, int] | None = None
+        self._drag_label: str = ""
+
+        self._aim_loadout_id: str | None = None
+        self._aim_rc: tuple[int, int] | None = None
+        self._aim_dir: int = 0
+        self._aim_dragging: bool = False
+        self._aim_mouse_pos: QPointF | None = None
+        self._aim_base_cells: tuple[tuple[int, int], ...] = ()
+        self._aim_skill_cells: tuple[tuple[int, int], ...] = ()
+        self._aim_label: str = ""
+        self._press_placed_info: tuple[str, int, int, QPointF] | None = None
+
         self.setMouseTracking(True)
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumSize(360, 260)
         self.setCursor(Qt.PointingHandCursor)
+
+    def set_loadout_drag_callbacks(
+        self,
+        validator: Callable[[str, int, int], tuple[bool, str]] | None,
+        range_previewer: Callable[
+            [str, int, int, int], tuple[list[tuple[int, int]], list[tuple[int, int]], str]
+        ]
+        | None,
+        placed_lookup: Callable[[int, int], str | None] | None = None,
+    ) -> None:
+        self._drag_validator = validator
+        self._range_previewer = range_previewer
+        self._placed_lookup = placed_lookup
+
+    def is_aiming(self) -> bool:
+        return self._aim_loadout_id is not None and self._aim_rc is not None
+
+    def cancel_aiming(self) -> None:
+        was_aiming = self.is_aiming()
+        self._aim_loadout_id = None
+        self._aim_rc = None
+        self._aim_dir = 0
+        self._aim_dragging = False
+        self._aim_mouse_pos = None
+        self._aim_base_cells = ()
+        self._aim_skill_cells = ()
+        self._aim_label = ""
+        self._press_placed_info = None
+        self._clear_drag_state()
+        if was_aiming:
+            self.placement_cancelled.emit()
+        self.update()
+
+    def _clear_drag_state(self) -> None:
+        self._drag_loadout_id = None
+        self._drag_valid_tiles.clear()
+        self._drag_hover_rc = None
+        self._drag_label = ""
+
+    def _begin_aiming(
+        self,
+        loadout_id: str,
+        row: int,
+        col: int,
+        *,
+        initial_dir: int = 0,
+        dragging: bool = False,
+    ) -> None:
+        self._clear_drag_state()
+        self._aim_loadout_id = loadout_id
+        self._aim_rc = (row, col)
+        self._aim_dir = int(initial_dir) % 4
+        self._aim_dragging = dragging
+        self._aim_mouse_pos = None
+        self._selected_rc = (row, col)
+        self._refresh_aim_preview()
+        self.setFocus()
+        self.tile_hovered.emit(
+            f"[배치 방향 지정] {self._aim_label} — 원하는 방향으로 드래그 후 놓거나 클릭하세요 (우클릭/Esc 취소)"
+        )
+        self.update()
+
+    def _refresh_aim_preview(self) -> None:
+        if self._aim_loadout_id is None or self._aim_rc is None or self._range_previewer is None:
+            self._aim_base_cells = ()
+            self._aim_skill_cells = ()
+            return
+        r, c = self._aim_rc
+        b_cells, s_cells, label = self._range_previewer(self._aim_loadout_id, r, c, self._aim_dir)
+        self._aim_base_cells = tuple(b_cells)
+        self._aim_skill_cells = tuple(s_cells)
+        self._aim_label = label
+
+    def _aim_center_screen(self) -> QPointF | None:
+        if self._aim_rc is None or self._static_cache is None:
+            return None
+        r, c = self._aim_rc
+        tz = self._static_cache.elev_cache.get((r, c), 0.0)
+        return self._static_cache.cam.project(c + 0.5, r + 0.5, tz + 0.06)
+
+    def _direction_from_delta(self, dx: float, dy: float) -> int:
+        # Screen coords: +x=Right(0), +y=Down(1), -x=Left(2), -y=Up(3)
+        if abs(dx) >= abs(dy):
+            return 0 if dx >= 0.0 else 2
+        return 1 if dy >= 0.0 else 3
+
+    def _commit_aiming(self) -> None:
+        if not self.is_aiming():
+            return
+        lid = self._aim_loadout_id
+        r, c = self._aim_rc  # type: ignore[misc]
+        d_idx = int(self._aim_dir) % 4
+        self._aim_loadout_id = None
+        self._aim_rc = None
+        self._aim_dragging = False
+        self._aim_mouse_pos = None
+        self._aim_base_cells = ()
+        self._aim_skill_cells = ()
+        self._aim_label = ""
+        self._press_placed_info = None
+        if lid is not None:
+            self.operator_placement_committed.emit(lid, r, c, d_idx)
+        self.update()
 
     def set_tile_info(self, tile_info: Mapping[str, Mapping[str, object]] | None) -> None:
         self._tile_info = tile_info
@@ -2674,6 +2908,13 @@ class InteractiveMapCanvas(QWidget):
         self._ai_placements = ()
         self._pattern_highlights = ()
         self._sim_frame = None
+        self._aim_loadout_id = None
+        self._aim_rc = None
+        self._aim_dragging = False
+        self._aim_base_cells = ()
+        self._aim_skill_cells = ()
+        self._press_placed_info = None
+        self._clear_drag_state()
         self._hit_polys.clear()
         self._static_cache = None
         self._zoom = 1.0
@@ -2913,10 +3154,220 @@ class InteractiveMapCanvas(QWidget):
         if self._sim_frame is not None:
             _draw_sim_frame_overlay(painter, cache, self._sim_frame, self._ai_placements)
 
+        # 6) Arknights-style Drag-and-Drop valid tile glow & Direction Aiming Reticle
+        if self._drag_loadout_id is not None:
+            self._paint_drag_overlay(painter, cache)
+        elif self.is_aiming():
+            self._paint_aim_overlay(painter, cache)
+
         painter.end()
+
+    def _paint_drag_overlay(self, painter: QPainter, cache: _StaticMapCache) -> None:
+        cam = cache.cam
+        # Highlight all legal deployable tiles in Arknights-style emerald glow
+        painter.save()
+        for r, c in self._drag_valid_tiles:
+            tz = cache.elev_cache.get((r, c), 0.0)
+            poly = cam.tile_quad(c, r, tz + 0.025, inset=0.04)
+            painter.setBrush(QColor(34, 197, 94, 52))
+            painter.setPen(QPen(QColor(74, 222, 128, 175), 1.6))
+            painter.drawPolygon(poly)
+
+        if self._drag_hover_rc is not None:
+            hr, hc = self._drag_hover_rc
+            tz = cache.elev_cache.get((hr, hc), 0.0)
+            is_ok = (hr, hc) in self._drag_valid_tiles
+            poly = cam.tile_quad(hc, hr, tz + 0.04, inset=0.015)
+            if is_ok:
+                painter.setBrush(QColor(34, 197, 94, 120))
+                painter.setPen(QPen(QColor("#4ade80"), 3.0))
+            else:
+                painter.setBrush(QColor(239, 68, 68, 105))
+                painter.setPen(QPen(QColor("#f87171"), 2.6))
+            painter.drawPolygon(poly)
+
+            ctr = cam.project(hc + 0.5, hr + 0.5, tz + 0.14)
+            badge_txt = f"{self._drag_label} · 드롭하여 방향 지정" if is_ok else f"{self._drag_label} · 배치 불가"
+            font = QFont("Malgun Gothic", 9, QFont.Bold)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            tw = fm.horizontalAdvance(badge_txt) + 16
+            th = fm.height() + 8
+            rect = QRectF(ctr.x() - tw / 2.0, ctr.y() - th - 12.0, tw, th)
+            painter.setBrush(QColor(15, 23, 42, 230))
+            painter.setPen(QPen(QColor("#4ade80" if is_ok else "#f87171"), 1.5))
+            painter.drawRoundedRect(rect, 5.0, 5.0)
+            painter.setPen(QColor("#f8fafc"))
+            painter.drawText(rect, Qt.AlignCenter, badge_txt)
+        painter.restore()
+
+    def _paint_aim_overlay(self, painter: QPainter, cache: _StaticMapCache) -> None:
+        if self._aim_rc is None:
+            return
+        cam = cache.cam
+        ar, ac = self._aim_rc
+        base_set = set(self._aim_base_cells)
+
+        painter.save()
+        # 1) Live 3D skill-only extra range tiles (amber dashed)
+        for rr, cc in self._aim_skill_cells:
+            if (rr, cc) in base_set or not (0 <= rr < cache.rows and 0 <= cc < cache.cols):
+                continue
+            tz = cache.elev_cache.get((rr, cc), 0.0)
+            poly = cam.tile_quad(cc, rr, tz + 0.032, inset=0.05)
+            painter.setBrush(QColor(251, 191, 36, 70))
+            pen = QPen(QColor(251, 191, 36, 215), 1.8, Qt.DashLine)
+            painter.setPen(pen)
+            painter.drawPolygon(poly)
+
+        # 2) Live 3D base attack range tiles (bright cyan)
+        for rr, cc in self._aim_base_cells:
+            if not (0 <= rr < cache.rows and 0 <= cc < cache.cols):
+                continue
+            tz = cache.elev_cache.get((rr, cc), 0.0)
+            poly = cam.tile_quad(cc, rr, tz + 0.036, inset=0.04)
+            painter.setBrush(QColor(56, 189, 248, 95))
+            painter.setPen(QPen(QColor(125, 211, 252, 230), 2.0))
+            painter.drawPolygon(poly)
+
+        # 3) Anchor tile highlight + Arknights-style 4-way aiming reticle
+        tz_a = cache.elev_cache.get((ar, ac), 0.0)
+        a_poly = cam.tile_quad(ac, ar, tz_a + 0.045, inset=0.015)
+        painter.setBrush(QColor(244, 114, 182, 110))
+        painter.setPen(QPen(QColor("#f472b6"), 3.0))
+        painter.drawPolygon(a_poly)
+
+        ctr = cam.project(ac + 0.5, ar + 0.5, tz_a + 0.06)
+        ring_r = 46.0
+        painter.setBrush(QColor(15, 23, 42, 155))
+        painter.setPen(QPen(QColor(56, 189, 248, 220), 2.0))
+        painter.drawEllipse(ctr, ring_r, ring_r)
+
+        # Draw 4 directional arrows around the ring
+        arrows = ((0, 1.0, 0.0, "→"), (1, 0.0, 1.0, "↓"), (2, -1.0, 0.0, "←"), (3, 0.0, -1.0, "↑"))
+        f_arr = QFont("Malgun Gothic", 12, QFont.Bold)
+        painter.setFont(f_arr)
+        for d_idx, vx, vy, sym in arrows:
+            pt = QPointF(ctr.x() + vx * (ring_r - 14.0), ctr.y() + vy * (ring_r - 14.0))
+            is_cur = d_idx == self._aim_dir
+            if is_cur:
+                painter.setBrush(QColor("#38bdf8"))
+                painter.setPen(QPen(QColor("#f8fafc"), 1.6))
+                painter.drawEllipse(pt, 12.0, 12.0)
+                painter.setPen(QColor("#0f172a"))
+            else:
+                painter.setPen(QColor(148, 163, 184, 200))
+            painter.drawText(QRectF(pt.x() - 12, pt.y() - 12, 24, 24), Qt.AlignCenter, sym)
+
+        # Guide ray toward cursor if dragging
+        if self._aim_mouse_pos is not None:
+            painter.setPen(QPen(QColor(56, 189, 248, 180), 2.0, Qt.DashLine))
+            painter.drawLine(ctr, self._aim_mouse_pos)
+
+        # Floating status badge above reticle
+        dir_txt = DIR_LABELS[self._aim_dir % 4]
+        badge = f"{self._aim_label} · {dir_txt}  (드래그/클릭 확정 · 우클릭/Esc 취소)"
+        f_lbl = QFont("Malgun Gothic", 9, QFont.Bold)
+        painter.setFont(f_lbl)
+        fm = painter.fontMetrics()
+        tw = fm.horizontalAdvance(badge) + 18
+        th = fm.height() + 8
+        rect = QRectF(ctr.x() - tw / 2.0, ctr.y() - ring_r - th - 10.0, tw, th)
+        painter.setBrush(QColor(15, 23, 42, 235))
+        painter.setPen(QPen(QColor("#38bdf8"), 1.6))
+        painter.drawRoundedRect(rect, 5.0, 5.0)
+        painter.setPen(QColor("#f8fafc"))
+        painter.drawText(rect, Qt.AlignCenter, badge)
+        painter.restore()
+
+    # ------------------------------------------------------------------ Drag & Drop Events
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if self._layout is None or not event.mimeData().hasFormat(LOADOUT_MIME_TYPE):
+            event.ignore()
+            return
+        lid = bytes(event.mimeData().data(LOADOUT_MIME_TYPE)).decode("utf-8", errors="ignore").strip()
+        if not lid or self._drag_validator is None:
+            event.ignore()
+            return
+        self.cancel_aiming()
+        self._drag_loadout_id = lid
+        self._drag_valid_tiles.clear()
+        self._drag_label = lid
+        rows = len(self._layout.tile_grid)
+        cols = len(self._layout.tile_grid[0]) if rows else 0
+        for r in range(rows):
+            for c in range(cols):
+                ok, lbl = self._drag_validator(lid, r, c)
+                if lbl:
+                    self._drag_label = lbl
+                if ok:
+                    self._drag_valid_tiles.add((r, c))
+        self._drag_hover_rc = self._hit_test(QPointF(event.pos()))
+        event.acceptProposedAction()
+        self.tile_hovered.emit(
+            f"[드래그 배치] {self._drag_label} — 초록색 배치 가능 타일에 놓으면 방향을 지정할 수 있습니다."
+        )
+        self.update()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_loadout_id is None:
+            event.ignore()
+            return
+        rc = self._hit_test(QPointF(event.pos()))
+        if rc != self._drag_hover_rc:
+            self._drag_hover_rc = rc
+            self.update()
+        if rc is not None and rc in self._drag_valid_tiles:
+            event.acceptProposedAction()
+        else:
+            event.accept()
+
+    def dragLeaveEvent(self, _event) -> None:  # noqa: N802
+        self._clear_drag_state()
+        self.update()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        if self._drag_loadout_id is None:
+            event.ignore()
+            return
+        lid = self._drag_loadout_id
+        rc = self._hit_test(QPointF(event.pos()))
+        if rc is not None and rc in self._drag_valid_tiles:
+            event.acceptProposedAction()
+            self._begin_aiming(lid, rc[0], rc[1], initial_dir=0, dragging=False)
+        else:
+            self._clear_drag_state()
+            self.tile_hovered.emit("배치할 수 없는 위치입니다. 초록색으로 표시된 타일에 드롭하세요.")
+            event.ignore()
+            self.update()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Escape and self.is_aiming():
+            self.cancel_aiming()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         pos = QPointF(event.pos())
+        if self.is_aiming():
+            if event.button() == Qt.RightButton:
+                self.cancel_aiming()
+                return
+            if event.button() == Qt.LeftButton:
+                self._aim_dragging = True
+                self._aim_mouse_pos = pos
+                ctr = self._aim_center_screen()
+                if ctr is not None:
+                    dx, dy = pos.x() - ctr.x(), pos.y() - ctr.y()
+                    if math.hypot(dx, dy) >= 14.0:
+                        new_dir = self._direction_from_delta(dx, dy)
+                        if new_dir != self._aim_dir:
+                            self._aim_dir = new_dir
+                            self._refresh_aim_preview()
+                self.update()
+                return
+
         if event.button() == Qt.MiddleButton or (
             event.button() == Qt.LeftButton and bool(event.modifiers() & Qt.ShiftModifier)
         ):
@@ -2929,6 +3380,12 @@ class InteractiveMapCanvas(QWidget):
         if event.button() == Qt.LeftButton:
             self._selected_rc = rc
             self._emit_selected_state()
+            # If pressing on an already-placed operator tile, allow drag-to-reaim direction!
+            self._press_placed_info = None
+            if rc is not None and self._placed_lookup is not None:
+                placed_lid = self._placed_lookup(rc[0], rc[1])
+                if placed_lid is not None:
+                    self._press_placed_info = (placed_lid, rc[0], rc[1], pos)
             self.update()
         elif event.button() == Qt.RightButton and rc is not None:
             self._selected_rc = rc
@@ -2936,6 +3393,31 @@ class InteractiveMapCanvas(QWidget):
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = QPointF(event.pos())
+        if self.is_aiming():
+            self._aim_mouse_pos = pos
+            ctr = self._aim_center_screen()
+            if ctr is not None:
+                dx, dy = pos.x() - ctr.x(), pos.y() - ctr.y()
+                if math.hypot(dx, dy) >= 14.0:
+                    new_dir = self._direction_from_delta(dx, dy)
+                    if new_dir != self._aim_dir:
+                        self._aim_dir = new_dir
+                        self._refresh_aim_preview()
+            self.update()
+            return
+
+        if self._press_placed_info is not None and bool(event.buttons() & Qt.LeftButton):
+            lid, pr, pc, press_pos = self._press_placed_info
+            dx, dy = pos.x() - press_pos.x(), pos.y() - press_pos.y()
+            if math.hypot(dx, dy) >= 12.0:
+                self._press_placed_info = None
+                self._begin_aiming(
+                    lid, pr, pc, initial_dir=self._direction_from_delta(dx, dy), dragging=True
+                )
+                self._aim_mouse_pos = pos
+                self.update()
+                return
+
         if self._panning:
             delta = pos - self._pan_last
             self._pan += delta
@@ -2957,15 +3439,30 @@ class InteractiveMapCanvas(QWidget):
                 route_txt = f" · 통과 경로 {hits}개" if hits > 0 else ""
                 self.tile_hovered.emit(
                     f"좌표 ({c}, {unity_row})  |  {title} [{cell.tile_key}]  |  {b_kr}{route_txt}"
-                    "  |  좌클릭: 선택 · 우클릭: 배치 마커/회전 · 휠: 확대/축소"
+                    "  |  하단 카드 드래그로 배치 · 배치된 대원 드래그로 방향 변경 · 휠: 확대/축소"
                 )
             else:
                 self.tile_hovered.emit(
-                    "타일을 좌클릭해 상세 정보·통과 경로를 확인하거나, 배치 가능 타일을 우클릭해 방향 마커를 놓으세요."
+                    "하단 편성 카드를 3D 맵으로 드래그해 배치하고 방향을 지정하세요. (좌클릭: 선택 · Shift+드래그: 이동)"
                 )
             self.update()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._press_placed_info = None
+        if self.is_aiming() and event.button() == Qt.LeftButton:
+            pos = QPointF(event.pos())
+            ctr = self._aim_center_screen()
+            if ctr is not None:
+                dx, dy = pos.x() - ctr.x(), pos.y() - ctr.y()
+                if math.hypot(dx, dy) >= 16.0:
+                    self._aim_dir = self._direction_from_delta(dx, dy)
+                    self._commit_aiming()
+                else:
+                    # Released right on the center tile -> cancel aiming (like Arknights)
+                    self.cancel_aiming()
+            else:
+                self._commit_aiming()
+            return
         if self._panning:
             self._panning = False
             self.setCursor(Qt.PointingHandCursor)

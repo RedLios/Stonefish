@@ -55,6 +55,7 @@ from src.stage import (
     StageMapLayout,
     StageProfile,
     StageRepository,
+    StageTileCell,
     StageTileSummary,
     infer_ground_routes_from_grid,
 )
@@ -521,6 +522,83 @@ class ActiveLearningController:
         placements = recommend_tile_placements(stage, members)
         return ev, members, placements
 
+    def _resolve_loadout_units(
+        self,
+        stage: StageProfile,
+        loadouts: Sequence[OperatorLoadout],
+        roster: UserRoster | None = None,
+    ) -> tuple[StagePhysicsContext, list[CandidateUnit]]:
+        """Resolve stage capability vectors for arbitrary user-selected loadouts."""
+        ctx = build_stage_physics_context(stage)
+        active_roster = roster or UserRoster()
+        fallback_roster = UserRoster()
+        units: list[CandidateUnit] = []
+        seen_chars: set[str] = set()
+        for lo in loadouts:
+            cid = lo.operator.char_id
+            if cid in seen_chars:
+                continue
+            seen_chars.add(cid)
+            spec = resolve_operator_spec(lo.operator, active_roster)
+            if not spec.available:
+                # User explicitly selected this operator; fall back to default max spec
+                spec = resolve_operator_spec(lo.operator, fallback_roster)
+            cap = compute_loadout_stage_capabilities(lo, stage, spec)
+            units.append(CandidateUnit(loadout=lo, spec=spec, cap_vec=cap))
+        return ctx, units
+
+    def evaluate_loadouts(
+        self,
+        stage: StageProfile,
+        loadouts: Sequence[OperatorLoadout],
+        *,
+        roster: UserRoster | None = None,
+        cost_mode: str = "pure_spec",
+        mc_samples: int = 3,
+    ) -> tuple[SquadSimplexEvaluation, list[RecommendedSquadMember], float, float]:
+        """Evaluate a custom list of `OperatorLoadout`s without modifying placements."""
+        ctx, units = self._resolve_loadout_units(stage, loadouts, roster)
+        if not units:
+            empty_cap = np.zeros((1, CAP_DIM), dtype=np.float32)
+            ev = self.model_manager.evaluate_squad(ctx, empty_cap, mc_samples=1)
+            return ev, [], 0.0, 0.0
+        ev = self.model_manager.evaluate_squad(
+            ctx, np.stack([u.cap_vec for u in units], axis=0), mc_samples=mc_samples
+        )
+        members = self._build_member_summaries(ctx, units, ev, cost_mode=cost_mode)
+        total_cost = round(sum(m.spec_cost for m in members), 2)
+        avg_rar = round(sum(m.loadout.operator.rarity for m in members) / max(1, len(members)), 2)
+        return ev, members, total_cost, avg_rar
+
+    def recommend_placements_for_loadouts(
+        self,
+        stage: StageProfile,
+        loadouts: Sequence[OperatorLoadout],
+        *,
+        roster: UserRoster | None = None,
+        cost_mode: str = "pure_spec",
+        mc_samples: int = 6,
+    ) -> MinSpecRecommendation:
+        """Compute optimal tile placements & simplex evaluation for a user-prepared squad."""
+        ev, members, total_cost, avg_rar = self.evaluate_loadouts(
+            stage,
+            loadouts,
+            roster=roster,
+            cost_mode=cost_mode,
+            mc_samples=mc_samples,
+        )
+        placements = recommend_tile_placements(stage, members)
+        return MinSpecRecommendation(
+            stage_id=stage.stage_id,
+            stage_code=stage.code,
+            stage_name=stage.name,
+            members=members,
+            placements=placements,
+            evaluation=ev,
+            total_spec_cost=total_cost,
+            avg_rarity=avg_rar,
+        )
+
     def generate_experiment_queries(
         self,
         records: Sequence[ClearRecord],
@@ -687,6 +765,72 @@ class ActiveLearningController:
             if len(selected) >= top_k:
                 break
         return selected
+
+
+def can_place_loadout_on_cell(
+    loadout: OperatorLoadout,
+    cell: StageTileCell,
+) -> tuple[bool, str]:
+    """Validate whether `loadout` can legally be deployed on `cell`."""
+    bt = cell.buildable_type
+    if bt == "NONE":
+        return False, "배치할 수 없는 타일입니다."
+    f = loadout.features
+    is_ranged = f.get("is_ranged", 0.0) >= 0.5
+    can_high_melee = f.get("high_ground_melee", 0.0) >= 0.5
+    if is_ranged and bt not in ("RANGED", "ALL"):
+        return False, f"{loadout.operator.name}은(는) 원거리 오퍼레이터라 근거리 타일에 배치할 수 없습니다."
+    if not is_ranged and bt not in ("MELEE", "ALL") and not (can_high_melee and bt == "RANGED"):
+        return False, f"{loadout.operator.name}은(는) 근거리 오퍼레이터라 고지대 타일에 배치할 수 없습니다."
+    return True, ""
+
+
+def create_manual_placement_hint(
+    stage: StageProfile,
+    loadout: OperatorLoadout,
+    row: int,
+    col: int,
+    direction: int,
+    *,
+    roster: UserRoster | None = None,
+    reason: str = "사용자 직접 배치",
+) -> TilePlacementHint:
+    """Build a `TilePlacementHint` with exact rotated attack/skill range cells for manual placement."""
+    grid = stage.tile_grid
+    rows = len(grid)
+    cols = len(grid[0]) if rows else 0
+    if not (0 <= row < rows and 0 <= col < cols):
+        raise ValueError(f"타일 좌표 범위 초과: ({row}, {col})")
+
+    eff_phase = loadout.operator.max_phase
+    if roster is not None:
+        spec = resolve_operator_spec(loadout.operator, roster)
+        if spec.available:
+            eff_phase = spec.phase
+
+    d_idx = int(direction) % 4
+    base_offs, skill_offs, base_rid, skill_lbl = get_loadout_range_offsets(loadout, phase=eff_phase)
+    has_distinct_skill = set(skill_offs) != set(base_offs)
+    b_cells = project_range_to_grid(row, col, d_idx, base_offs, rows, cols)
+    s_cells = (
+        project_range_to_grid(row, col, d_idx, skill_offs, rows, cols)
+        if has_distinct_skill
+        else b_cells
+    )
+    return TilePlacementHint(
+        row=row,
+        col=col,
+        direction=d_idx,
+        loadout=loadout,
+        role_tag=_classify_unit_role(loadout),
+        reason=reason,
+        base_range_cells=tuple(b_cells),
+        skill_range_cells=tuple(s_cells),
+        base_range_id=base_rid,
+        skill_range_label=skill_lbl,
+        is_token=False,
+        uses_deploy_limit=True,
+    )
 
 
 def recommend_tile_placements(

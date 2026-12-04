@@ -772,7 +772,7 @@ def _extract_talents(raw_char: dict[str, Any]) -> list[TalentSummary]:
             if key and isinstance(val, (int, float)):
                 bb[str(key)] = float(val)
         desc = format_skill_description(best.get("description"), bb)
-        talents.append(TalentSummary(name=name, description=desc))
+        talents.append(TalentSummary(name=name, description=desc, blackboard=bb))
     return talents
 
 
