@@ -1865,7 +1865,11 @@ def launch_gui(
 ) -> int:
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    from .app_icon import load_app_icon, set_windows_app_id
+
+    set_windows_app_id()
     app = QApplication(argv if argv is not None else sys.argv)
+    app.setWindowIcon(load_app_icon())
     app.setStyleSheet(DARK_STYLESHEET)
 
     window = StonefishWindow()

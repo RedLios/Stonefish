@@ -1425,7 +1425,11 @@ def launch_map_viewer(
     if stage_arg is None and len(args) >= 2 and not args[1].startswith("-"):
         stage_arg = args[1]
 
+    from .app_icon import load_app_icon, set_windows_app_id
+
+    set_windows_app_id()
     app = QApplication(args)
+    app.setWindowIcon(load_app_icon())
     app.setStyleSheet(GALLERY_STYLESHEET)
     window = MapGalleryWindow(initial_stage=stage_arg)
     window.show()
