@@ -236,6 +236,18 @@ class ImportReport:
 
 
 @dataclass(frozen=True)
+class RecordAuditFinding:
+    """Per-record data integrity, counterexample, and physics/model outlier audit result."""
+
+    record_id: str
+    severity: Literal["ok", "warn", "error"]
+    badge: str
+    reasons: tuple[str, ...] = ()
+    counterexample_ids: tuple[str, ...] = ()
+    predicted_prob: float | None = None
+
+
+@dataclass(frozen=True)
 class ContributorStatsSummary:
     """Aggregated record counts, trust status, and anomaly audit metrics for one contributor."""
 
@@ -625,6 +637,37 @@ class ClearRecordStore:
             self.save_trust_registry(reg)
         return rec
 
+    def get(self, record_id: str) -> ClearRecord | None:
+        for r in self.load_all(include_excluded=True):
+            if r.record_id == record_id:
+                return r
+        return None
+
+    def update(self, record_id: str, updated: ClearRecord) -> ClearRecord | None:
+        """Replace an existing record in-place while preserving its ID and contributor provenance."""
+        records = self.load_all(include_excluded=True)
+        replaced: ClearRecord | None = None
+        out: list[ClearRecord] = []
+        for r in records:
+            if r.record_id == record_id and replaced is None:
+                merged = updated.model_copy(
+                    update={
+                        "record_id": r.record_id,
+                        "contributor_id": updated.contributor_id or r.contributor_id,
+                        "contributor_name": updated.contributor_name or r.contributor_name,
+                        "import_batch_id": r.import_batch_id,
+                        "created_at": r.created_at,
+                    }
+                )
+                out.append(merged)
+                replaced = merged
+            else:
+                out.append(r)
+        if replaced is None:
+            return None
+        self.save_all(out)
+        return replaced
+
     def delete(self, record_id: str) -> bool:
         records = self.load_all(include_excluded=True)
         kept = [r for r in records if r.record_id != record_id]
@@ -937,3 +980,140 @@ class ClearRecordStore:
             key=lambda s: (0 if s.contributor_id == local_cid else 1, status_rank.get(s.status, 3), -s.total_records, s.contributor_id)
         )
         return summaries
+
+    @staticmethod
+    def _squad_dominates(strong: ClearRecord, weak: ClearRecord) -> bool:
+        """True if `strong` contains every `(char_id, skill_slot)` of `weak` at >= `(phase, level)`."""
+        s_map: dict[tuple[str, int], tuple[int, int]] = {}
+        for m in strong.squad:
+            key = (m.char_id, m.skill_slot)
+            cur = (m.phase, m.level)
+            if key not in s_map or cur > s_map[key]:
+                s_map[key] = cur
+        for wm in weak.squad:
+            key = (wm.char_id, wm.skill_slot)
+            if key not in s_map or s_map[key] < (wm.phase, wm.level):
+                return False
+        return True
+
+    def audit_records(
+        self,
+        *,
+        prob_evaluator: Callable[[ClearRecord], float | None] | None = None,
+        valid_char_ids: set[str] | None = None,
+        include_excluded: bool = True,
+    ) -> dict[str, RecordAuditFinding]:
+        """Audit every individual record for contradictions, subset counterexamples, outliers & schema anomalies."""
+        records = self.load_all(include_excluded=include_excluded)
+        reasons_map: dict[str, list[str]] = {r.record_id: [] for r in records}
+        ce_map: dict[str, list[str]] = {r.record_id: [] for r in records}
+        sev_rank: dict[str, int] = {r.record_id: 0 for r in records}  # 0=ok, 1=warn, 2=error
+        badge_map: dict[str, str] = {r.record_id: "정상" for r in records}
+        prob_map: dict[str, float | None] = {r.record_id: None for r in records}
+
+        def _flag(rid: str, rank: int, badge: str, reason: str, ce_id: str | None = None) -> None:
+            reasons_map[rid].append(reason)
+            if ce_id and ce_id not in ce_map[rid]:
+                ce_map[rid].append(ce_id)
+            if rank > sev_rank[rid]:
+                sev_rank[rid] = rank
+                badge_map[rid] = badge
+
+        # 1) Per-stage pairwise contradiction & monotonicity counterexample detection
+        by_stage: dict[tuple[str, bool], list[ClearRecord]] = {}
+        for r in records:
+            by_stage.setdefault((r.stage_id, r.challenge_mode), []).append(r)
+
+        for (_sid, _cm), grp in by_stage.items():
+            clears = [r for r in grp if r.cleared]
+            fails = [r for r in grp if not r.cleared]
+            for c_rec in clears:
+                c_sig = c_rec.squad_signature()
+                for f_rec in fails:
+                    if c_sig == f_rec.squad_signature():
+                        _flag(
+                            c_rec.record_id,
+                            2,
+                            "동일 모순",
+                            f"동일 편성이 실패 기록 [{f_rec.record_id}]과 충돌합니다.",
+                            ce_id=f_rec.record_id,
+                        )
+                        _flag(
+                            f_rec.record_id,
+                            2,
+                            "동일 모순",
+                            f"동일 편성이 성공 기록 [{c_rec.record_id}]과 충돌합니다.",
+                            ce_id=c_rec.record_id,
+                        )
+                    elif self._squad_dominates(f_rec, c_rec):
+                        # Weaker/subset squad cleared, yet strictly stronger/superset squad failed -> proven counterexample!
+                        _flag(
+                            f_rec.record_id,
+                            2,
+                            "반례 존재",
+                            f"하위/소수 편성 [{c_rec.record_id}] ({len(c_rec.squad)}명)이 이미 성공했습니다 (단조성 반례).",
+                            ce_id=c_rec.record_id,
+                        )
+                        _flag(
+                            c_rec.record_id,
+                            2,
+                            "반례 존재",
+                            f"상위 편성 [{f_rec.record_id}] ({len(f_rec.squad)}명)이 실패로 기록되어 있습니다 (단조성 반례).",
+                            ce_id=f_rec.record_id,
+                        )
+
+        # 2) Schema / data integrity checks + optional model/physics probability outlier check
+        for r in records:
+            if r.cleared and r.stars == 0:
+                _flag(r.record_id, 1, "데이터 이상", "성공 기록인데 별점이 0★로 저장되어 있습니다.")
+            elif (not r.cleared) and r.stars > 0:
+                _flag(r.record_id, 1, "데이터 이상", f"실패 기록인데 별점이 {r.stars}★로 저장되어 있습니다.")
+
+            seen_chars: set[str] = set()
+            dup_chars: list[str] = []
+            unknown_chars: list[str] = []
+            for m in r.squad:
+                if m.char_id in seen_chars:
+                    dup_chars.append(m.char_id)
+                seen_chars.add(m.char_id)
+                if valid_char_ids is not None and m.char_id not in valid_char_ids:
+                    unknown_chars.append(m.char_id)
+            if dup_chars:
+                _flag(r.record_id, 1, "데이터 이상", f"편성에 중복 오퍼레이터가 있습니다: {', '.join(dup_chars)}")
+            if unknown_chars:
+                _flag(r.record_id, 1, "데이터 이상", f"알 수 없는 오퍼레이터 ID: {', '.join(unknown_chars)}")
+
+            if prob_evaluator is not None:
+                try:
+                    p = prob_evaluator(r)
+                except Exception:
+                    p = None
+                prob_map[r.record_id] = p
+                if p is not None:
+                    if r.cleared and p < 0.18:
+                        _flag(
+                            r.record_id,
+                            1,
+                            "물리 괴리",
+                            f"부정확 의심: 물리/모델 예측 클리어 확률이 {p*100:.0f}%인데 성공으로 기록됨.",
+                        )
+                    elif (not r.cleared) and p > 0.85:
+                        _flag(
+                            r.record_id,
+                            1,
+                            "물리 괴리",
+                            f"부정확 의심: 물리/모델 예측 클리어 확률이 {p*100:.0f}%인데 실패로 기록됨.",
+                        )
+
+        sev_names: dict[int, Literal["ok", "warn", "error"]] = {0: "ok", 1: "warn", 2: "error"}
+        return {
+            r.record_id: RecordAuditFinding(
+                record_id=r.record_id,
+                severity=sev_names[sev_rank[r.record_id]],
+                badge=badge_map[r.record_id],
+                reasons=tuple(reasons_map[r.record_id]),
+                counterexample_ids=tuple(ce_map[r.record_id]),
+                predicted_prob=prob_map[r.record_id],
+            )
+            for r in records
+        }

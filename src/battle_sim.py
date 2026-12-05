@@ -233,6 +233,8 @@ class SimFrameSnapshot:
     retreat_count: int = 0
     blasts: tuple[SimFrameBlast, ...] = ()
     cooldowns: tuple[tuple[str, float], ...] = ()
+    # Dynamic per-frame Danger Zone cells: (row, col, threat_norm, exposure_norm)
+    danger_cells: tuple[tuple[int, int, float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1489,6 +1491,16 @@ def simulate_stage_battle(
             level_json = stage_repo.load_level_json_for_stage(stage.stage_id)
         schedule = extract_battle_schedule(stage, level_json)
 
+    from src.danger_zone import compute_stage_danger_map, score_enemy_threat_weight
+
+    danger_map = compute_stage_danger_map(stage, level_json)
+    _enemy_threat_cache: dict[str, float] = {
+        en.enemy_id: score_enemy_threat_weight(en) for en in stage.enemies.entries
+    }
+    _stage_ref_threat = max(3.2, max(_enemy_threat_cache.values(), default=2.0) * 1.35)
+    _stage_rows = stage.tiles.rows
+    _stage_cols = stage.tiles.cols
+
     # For official predefined story stages, honor exact fixed E0/E1/E2 level specs automatically!
     if roster is None and stage.is_predefined and stage.predefined_units:
         roster = build_predefined_roster(stage)
@@ -1884,6 +1896,57 @@ def simulate_stage_battle(
                 key=lambda pair: pair[1],
             )
         )
+        # Compute live dynamic Danger Zone cells at `cur_t` from currently active/waiting/clustered enemies
+        dyn_th: dict[tuple[int, int], float] = {}
+        dyn_ex: dict[tuple[int, int], float] = {}
+        for e in enemies:
+            if not e.alive or e.invisible:
+                continue
+            er, ec = int(round(e.row)), int(round(e.col))
+            if not (0 <= er < _stage_rows and 0 <= ec < _stage_cols):
+                continue
+            w_e = _enemy_threat_cache.get(e.spec.enemy_id)
+            if w_e is None:
+                w_e = score_enemy_threat_weight(e.spec)
+                _enemy_threat_cache[e.spec.enemy_id] = w_e
+            # Stopped/hovering enemies (e.g., CA-5 drones waiting mid-map) or blocked clusters create intense danger zones!
+            state_mult = 1.45 if e.wait_left > 0.0 else (1.25 if e.blocked_by_uid >= 0 else 1.0)
+            val_th = w_e * state_mult
+            dyn_th[(er, ec)] = dyn_th.get((er, ec), 0.0) + val_th
+            # Mild adjacent aura for visual cluster continuity
+            for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nr, nc = er + dr, ec + dc
+                if 0 <= nr < _stage_rows and 0 <= nc < _stage_cols:
+                    dyn_th[(nr, nc)] = dyn_th.get((nr, nc), 0.0) + val_th * 0.28
+
+            # Live incoming ally exposure from this enemy's attack / ranged / splash / AoE radius
+            if e.spec.apply_way != "NONE":
+                e_atk_f = (float(e.spec.atk) / 350.0) * (1.35 if (e.spec.deals_arts or e.spec.deals_true_damage) else 1.0)
+                e_atk_f *= 1.0 + (0.6 if e.spec.splash_radius > 0.0 else 0.0) + (0.5 if e.spec.aoe_skill_radius > 0.0 else 0.0)
+                dyn_ex[(er, ec)] = dyn_ex.get((er, ec), 0.0) + e_atk_f * (1.8 if e.spec.level_type == "BOSS" else 0.9)
+                is_r_e = e.spec.apply_way in ("RANGED", "ALL") and e.spec.range_radius > 0.5
+                p_rad = max(
+                    float(e.spec.range_radius) if is_r_e else 0.0,
+                    float(e.spec.aoe_skill_radius),
+                    float(e.spec.aura_radius),
+                )
+                if p_rad >= 0.9:
+                    r_int = int(math.ceil(min(4.0, p_rad)))
+                    for nr in range(max(0, er - r_int), min(_stage_rows, er + r_int + 1)):
+                        for nc in range(max(0, ec - r_int), min(_stage_cols, ec + r_int + 1)):
+                            d_pt = math.hypot(nr - er, nc - ec)
+                            if d_pt <= p_rad + 0.15:
+                                fall = 1.0 - 0.35 * (d_pt / max(1.0, p_rad + 0.15))
+                                dyn_ex[(nr, nc)] = dyn_ex.get((nr, nc), 0.0) + e_atk_f * 0.55 * fall
+
+        dyn_cells_list: list[tuple[int, int, float, float]] = []
+        all_dyn_rcs = set(dyn_th.keys()) | set(dyn_ex.keys())
+        for rr, cc in all_dyn_rcs:
+            tn = min(1.0, dyn_th.get((rr, cc), 0.0) / _stage_ref_threat)
+            en_v = min(1.0, dyn_ex.get((rr, cc), 0.0) / 3.0)
+            if max(tn, en_v) >= 0.24:
+                dyn_cells_list.append((rr, cc, round(tn, 2), round(en_v, 2)))
+
         frames.append(
             SimFrameSnapshot(
                 time_sec=round(cur_t, 1),
@@ -1900,6 +1963,7 @@ def simulate_stage_battle(
                 retreat_count=retreats,
                 blasts=cur_blasts,
                 cooldowns=cur_cds,
+                danger_cells=tuple(dyn_cells_list),
             )
         )
 
@@ -2438,17 +2502,22 @@ def simulate_stage_battle(
                                 high_in = any(_is_high_threat_spec(e.spec, a) for e in in_sk_targets)
                                 urgent_in = any(e.remaining_steps <= 3.0 for e in in_sk_targets)
                                 multi_in = len(in_sk_targets) >= 2
+                                danger_in = any(
+                                    danger_map.threat_at(int(round(e.row)), int(round(e.col))) >= 0.65
+                                    for e in in_sk_targets
+                                )
                                 if timing == "save_high_threat":
-                                    should_cast = high_in or urgent_in or multi_in or (next_spawn_idx >= total_enemies and len(live_enemies) <= len(in_sk_targets))
+                                    should_cast = high_in or urgent_in or multi_in or danger_in or (next_spawn_idx >= total_enemies and len(live_enemies) <= len(in_sk_targets))
                                 elif timing == "save_emergency":
                                     ally_low = any(
                                         (not al.is_trap) and (al.hint.row, al.hint.col) in a.skill_cells and al.hp < al.max_hp * 0.55
                                         for al in deployed_allies
                                     )
                                     should_cast = high_in or urgent_in or ally_low or (next_spawn_idx >= total_enemies and len(live_enemies) <= len(in_sk_targets))
-                                else:  # auto: fire on high threat / urgent / multi, OR when no bigger threat approaches soon!
+                                else:  # auto: fire on high threat / danger zone / urgent / multi, OR when no bigger threat approaches soon!
                                     should_cast = (
                                         high_in
+                                        or danger_in
                                         or urgent_in
                                         or multi_in
                                         or not _high_threat_approaching(a, live_enemies, t, horizon_sec=12.0)

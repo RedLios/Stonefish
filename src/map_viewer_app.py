@@ -50,6 +50,7 @@ from PyQt5.QtWidgets import (
 )
 
 from src.config import MAP_THUMB_CACHE_DIR
+from src.danger_zone import StageDangerMap, compute_stage_danger_map
 from src.gui_map_renderer import (
     BUILDABLE_KR,
     DEFAULT_PITCH_DEG,
@@ -848,6 +849,12 @@ class MapDetailPage(QWidget):
         self.chk_coords.toggled.connect(self._on_toggle_coords)
         row2.addWidget(self.chk_coords)
 
+        self.chk_danger_zones = QCheckBox("위험 영역")
+        self.chk_danger_zones.setChecked(False)
+        self.chk_danger_zones.setToolTip("적 밀집·고위협 구역(화력 집중)과 아군 피격 위험 구역(배치 회피)을 3D 히트맵으로 표시")
+        self.chk_danger_zones.toggled.connect(self._on_toggle_danger_zones)
+        row2.addWidget(self.chk_danger_zones)
+
         self.btn_fit = QPushButton("화면 맞춤")
         self.btn_fit.clicked.connect(self._on_reset_view)
         row2.addWidget(self.btn_fit)
@@ -1028,6 +1035,7 @@ class MapDetailPage(QWidget):
         self._pending_ai_placements: list[tuple[int, int, int, str, str]] | None = None
         self._pending_active_query: object | None = None
         self._pending_auto_recommend: bool = False
+        self._current_danger_map: StageDangerMap | None = None
 
         body_split.addWidget(self.right_tabs)
         body_split.setSizes([930, 460])
@@ -1085,6 +1093,12 @@ class MapDetailPage(QWidget):
         ):
             self.map_canvas.set_stage(profile)
         self._populate_summary_and_enemies(profile)
+        try:
+            lvl_json = self.repo.load_level_json_for_stage(profile.stage_id)
+        except Exception:
+            lvl_json = None
+        self._current_danger_map = compute_stage_danger_map(profile, lvl_json)
+        self.map_canvas.set_danger_map(self._current_danger_map)
 
         pending_query = self._pending_active_query
         self._pending_active_query = None
@@ -1242,13 +1256,23 @@ class MapDetailPage(QWidget):
             if ai_ov is not None
             else ""
         )
+        dz_txt = ""
+        if self._current_danger_map is not None:
+            th_v = self._current_danger_map.threat_at(cell.row, cell.col) * 100.0
+            ex_v = self._current_danger_map.exposure_at(cell.row, cell.col) * 100.0
+            th_c = "#fb7185" if th_v >= 65 else ("#fbbf24" if th_v >= 35 else "#94a3b8")
+            ex_c = "#fb7185" if ex_v >= 65 else ("#fbbf24" if ex_v >= 35 else "#34d399")
+            dz_txt = (
+                f"<br/><b>위험 영역:</b> 적 위협도 <span style='color:{th_c};font-weight:700;'>{th_v:.0f}%</span>"
+                f" · 아군 피격위험 <span style='color:{ex_c};font-weight:700;'>{ex_v:.0f}%</span>"
+            )
         self.tile_info_label.setText(
             f"<b style='color:#f8fafc;'>{title}</b> "
             f"<span style='color:#7dd3fc;'>({cell.col}, {unity_row})</span> "
             f"<span style='color:#64748b;'>[{cell.tile_key}]</span><br/>"
             f"<b>배치/높이:</b> {b_kr} · {h_kr}<br/>"
             f"<b>통과 속성:</b> {p_kr} · <b>통과 경로:</b> {route_hits}개<br/>"
-            f"<span style='color:#94a3b8;'>{desc}</span>{marker_txt}{ai_txt}"
+            f"<span style='color:#94a3b8;'>{desc}</span>{dz_txt}{marker_txt}{ai_txt}"
         )
         can_deploy = cell.buildable_type != "NONE"
         self.btn_place_marker.setEnabled(can_deploy)
@@ -1270,6 +1294,9 @@ class MapDetailPage(QWidget):
 
     def _on_toggle_coords(self, checked: bool) -> None:
         self.map_canvas.set_show_coords(checked)
+
+    def _on_toggle_danger_zones(self, checked: bool) -> None:
+        self.map_canvas.set_show_danger_zones(checked)
 
     def _on_reset_view(self) -> None:
         self.map_canvas.reset_view()

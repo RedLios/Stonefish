@@ -2314,12 +2314,15 @@ def _draw_sim_frame_overlay(
     cache: _StaticMapCache,
     sim_frame: object,
     ai_placements: tuple[AiPlacementOverlay, ...],
+    *,
+    selected_rc: tuple[int, int] | None = None,
+    range_display_mode: str = "smart",
 ) -> None:
-    """Render live 3D battle simulation: ONLY currently deployed allies, moving enemies & HUD.
+    """Render live 3D battle simulation: deployed ally attack/skill ranges, units, enemies & HUD.
 
     Static pre-placed AI badges are hidden while simulation is active, so the board
-    starts empty at t=0.0s and each operator/summon visibly appears only when DP is
-    paid and vanishes immediately on tactical retreat or defeat.
+    starts empty at t=0.0s and each operator/summon (and its exact attack/skill range)
+    visibly appears only when DP is paid and vanishes immediately on retreat or defeat.
     """
     cam = cache.cam
     cpx = cam.approx_cell_px
@@ -2328,6 +2331,58 @@ def _draw_sim_frame_overlay(
 
     deployed_rcs: set[tuple[int, int]] = {(int(a.row), int(a.col)) for a in allies}
     ov_by_rc: dict[tuple[int, int], AiPlacementOverlay] = {(ov.row, ov.col): ov for ov in ai_placements}
+
+    # 0) Live 3D Attack & Skill Range Tiles for CURRENTLY DEPLOYED allies
+    if range_display_mode != "off" and allies and ov_by_rc:
+        painter.save()
+        for a in allies:
+            arc = (int(a.row), int(a.col))
+            ov = ov_by_rc.get(arc)
+            if ov is None:
+                continue
+            is_sel = selected_rc == arc
+            if range_display_mode == "focused" and not is_sel:
+                continue
+            sk_act = bool(getattr(a, "skill_active", False))
+            base_cells = ov.base_cells
+            skill_cells = ov.skill_cells or base_cells
+            active_cells = skill_cells if sk_act else base_cells
+            base_set = set(base_cells)
+
+            if sk_act:
+                # Active skill range: warm amber/orange glow (stronger when selected)
+                fill_a = 82 if is_sel else 46
+                pen_a = 215 if is_sel else 135
+                fill_c = QColor(249, 115, 22, fill_a)
+                pen_c = QColor(251, 191, 36, pen_a)
+                pen_w = 2.0 if is_sel else 1.2
+            else:
+                # Normal base attack range: crisp Arknights cyan/role tint
+                accent = _role_accent_color(ov.role_tag)
+                fill_a = 72 if is_sel else 32
+                pen_a = 210 if is_sel else 105
+                fill_c = QColor(accent.red(), accent.green(), accent.blue(), fill_a)
+                pen_c = QColor(accent.red(), accent.green(), accent.blue(), pen_a)
+                pen_w = 1.9 if is_sel else 1.0
+
+            painter.setBrush(fill_c)
+            painter.setPen(QPen(pen_c, pen_w))
+            for rr, cc in active_cells:
+                if 0 <= rr < cache.rows and 0 <= cc < cache.cols:
+                    tz = cache.elev_cache.get((rr, cc), 0.0)
+                    painter.drawPolygon(cam.tile_quad(cc, rr, tz + 0.024, inset=0.05))
+
+            # When selected and skill is not yet active, preview distinct skill-only tiles as dashed amber
+            if is_sel and not sk_act and skill_cells:
+                extra_sk = [pt for pt in skill_cells if pt not in base_set]
+                if extra_sk:
+                    painter.setBrush(QColor(251, 191, 36, 48))
+                    painter.setPen(QPen(QColor(251, 191, 36, 190), 1.6, Qt.DashLine))
+                    for rr, cc in extra_sk:
+                        if 0 <= rr < cache.rows and 0 <= cc < cache.cols:
+                            tz = cache.elev_cache.get((rr, cc), 0.0)
+                            painter.drawPolygon(cam.tile_quad(cc, rr, tz + 0.026, inset=0.06))
+        painter.restore()
 
     # 1) Subtle dashed blueprint outline on planned tiles that are NOT currently deployed
     if ai_placements:
@@ -2773,6 +2828,8 @@ class InteractiveMapCanvas(QWidget):
         self._ai_placements: tuple[AiPlacementOverlay, ...] = ()
         self._range_display_mode: str = "smart"
         self._pattern_highlights: tuple[tuple[int, int], ...] = ()
+        self._danger_map: object | None = None
+        self._show_danger_zones: bool = False
         self._sim_frame: object | None = None
         self._tile_info: Mapping[str, Mapping[str, object]] | None = None
         self._panning = False
@@ -2928,6 +2985,7 @@ class InteractiveMapCanvas(QWidget):
         self._placed_markers.clear()
         self._ai_placements = ()
         self._pattern_highlights = ()
+        self._danger_map = None
         self._sim_frame = None
         self._aim_loadout_id = None
         self._aim_rc = None
@@ -3001,6 +3059,15 @@ class InteractiveMapCanvas(QWidget):
         if not self._pattern_highlights:
             return
         self._pattern_highlights = ()
+        self.update()
+
+    def set_danger_map(self, danger_map: object | None) -> None:
+        """Attach a computed `StageDangerMap` for 3D Danger Zone heatmap rendering."""
+        self._danger_map = danger_map
+        self.update()
+
+    def set_show_danger_zones(self, show: bool) -> None:
+        self._show_danger_zones = bool(show)
         self.update()
 
     def set_sim_frame(self, sim_frame: object | None) -> None:
@@ -3171,9 +3238,20 @@ class InteractiveMapCanvas(QWidget):
                 )
                 painter.restore()
 
-        # 5) Dynamic battle simulation overlay (live enemies, ally HP/skill halos, HUD)
+        # 4.5) Danger Zone 3D heatmap overlay (dynamic per-frame during sim, static stage map otherwise)
+        if self._show_danger_zones and (self._sim_frame is not None or self._danger_map is not None):
+            self._paint_danger_zones(painter, cache)
+
+        # 5) Dynamic battle simulation overlay (live deployed ranges, enemies, ally HP/SP/skill halos, HUD)
         if self._sim_frame is not None:
-            _draw_sim_frame_overlay(painter, cache, self._sim_frame, self._ai_placements)
+            _draw_sim_frame_overlay(
+                painter,
+                cache,
+                self._sim_frame,
+                self._ai_placements,
+                selected_rc=self._selected_rc,
+                range_display_mode=self._range_display_mode,
+            )
 
         # 6) Arknights-style Drag-and-Drop valid tile glow & Direction Aiming Reticle
         if self._drag_loadout_id is not None:
@@ -3182,6 +3260,106 @@ class InteractiveMapCanvas(QWidget):
             self._paint_aim_overlay(painter, cache)
 
         painter.end()
+
+    def _paint_danger_zones(self, painter: QPainter, cache: _StaticMapCache) -> None:
+        cam = cache.cam
+        # Dynamic live Danger Zone during battle simulation playback!
+        if self._sim_frame is not None:
+            dyn_cells = getattr(self._sim_frame, "danger_cells", ())
+            if not dyn_cells:
+                return
+            painter.save()
+            top_spots: list[tuple[float, int, int]] = []
+            for r, c, th_n, ex_n in dyn_cells:
+                if not (0 <= r < cache.rows and 0 <= c < cache.cols):
+                    continue
+                val = max(float(th_n), float(ex_n) * 0.9)
+                if val < 0.24:
+                    continue
+                tz = cache.elev_cache.get((r, c), 0.0)
+                poly = cam.tile_quad(c, r, tz + 0.020, inset=0.04)
+                if val >= 0.78:
+                    painter.setBrush(QColor(239, 68, 68, 128))
+                    painter.setPen(QPen(QColor(248, 113, 113, 235), 2.1, Qt.DashLine))
+                    top_spots.append((val, r, c))
+                elif val >= 0.50:
+                    painter.setBrush(QColor(249, 115, 22, 92))
+                    painter.setPen(QPen(QColor(251, 146, 60, 195), 1.5))
+                    top_spots.append((val, r, c))
+                else:
+                    painter.setBrush(QColor(245, 158, 11, 56))
+                    painter.setPen(QPen(QColor(251, 191, 36, 135), 1.1))
+                painter.drawPolygon(poly)
+
+            # Badge on top 3 dynamic hotspots right now
+            top_spots.sort(key=lambda x: x[0], reverse=True)
+            font = QFont("Malgun Gothic", 8, QFont.Bold)
+            painter.setFont(font)
+            placed_badges: list[tuple[int, int]] = []
+            for val, r, c in top_spots:
+                if len(placed_badges) >= 3:
+                    break
+                if any(abs(r - pr) + abs(c - pc) <= 1 for pr, pc in placed_badges):
+                    continue
+                placed_badges.append((r, c))
+                tz = cache.elev_cache.get((r, c), 0.0)
+                ctr = cam.project(c + 0.5, r + 0.5, tz + 0.14)
+                txt = "⚠ 극심" if val >= 0.78 else "⚠ 위험"
+                fm = painter.fontMetrics()
+                tw = fm.horizontalAdvance(txt) + 10
+                th = fm.height() + 4
+                rect = QRectF(ctr.x() - tw / 2.0, ctr.y() - th / 2.0, tw, th)
+                b_col = QColor("#ef4444") if val >= 0.78 else QColor("#f97316")
+                painter.setBrush(QColor(15, 23, 42, 225))
+                painter.setPen(QPen(b_col, 1.4))
+                painter.drawRoundedRect(rect, 4.0, 4.0)
+                painter.setPen(QColor("#fef2f2"))
+                painter.drawText(rect, Qt.AlignCenter, txt)
+            painter.restore()
+            return
+
+        dmap = self._danger_map
+        if dmap is None:
+            return
+        painter.save()
+        for r in range(cache.rows):
+            for c in range(cache.cols):
+                val = float(dmap.combined_at(r, c))
+                if val < 0.30:
+                    continue
+                tz = cache.elev_cache.get((r, c), 0.0)
+                poly = cam.tile_quad(c, r, tz + 0.022, inset=0.04)
+                if val >= 0.80:
+                    painter.setBrush(QColor(239, 68, 68, 118))
+                    painter.setPen(QPen(QColor(248, 113, 113, 225), 2.0, Qt.DashLine))
+                elif val >= 0.55:
+                    painter.setBrush(QColor(249, 115, 22, 85))
+                    painter.setPen(QPen(QColor(251, 146, 60, 185), 1.5))
+                else:
+                    painter.setBrush(QColor(245, 158, 11, 52))
+                    painter.setPen(QPen(QColor(251, 191, 36, 130), 1.1))
+                painter.drawPolygon(poly)
+
+        # Draw crisp hotspot badges on top 4 highest-danger zones
+        font = QFont("Malgun Gothic", 8, QFont.Bold)
+        painter.setFont(font)
+        for hs in getattr(dmap, "hotspots", ())[:4]:
+            if hs.combined < 0.58:
+                continue
+            tz = cache.elev_cache.get((hs.row, hs.col), 0.0)
+            ctr = cam.project(hs.col + 0.5, hs.row + 0.5, tz + 0.12)
+            txt = f"⚠ {hs.level_kr}"
+            fm = painter.fontMetrics()
+            tw = fm.horizontalAdvance(txt) + 10
+            th = fm.height() + 4
+            rect = QRectF(ctr.x() - tw / 2.0, ctr.y() - th / 2.0, tw, th)
+            b_col = QColor("#ef4444") if hs.combined >= 0.80 else QColor("#f97316")
+            painter.setBrush(QColor(15, 23, 42, 225))
+            painter.setPen(QPen(b_col, 1.4))
+            painter.drawRoundedRect(rect, 4.0, 4.0)
+            painter.setPen(QColor("#fef2f2"))
+            painter.drawText(rect, Qt.AlignCenter, txt)
+        painter.restore()
 
     def _paint_drag_overlay(self, painter: QPainter, cache: _StaticMapCache) -> None:
         cam = cache.cam

@@ -65,6 +65,7 @@ from src.clear_records import (
     ClearRecord,
     ClearRecordStore,
     ClearSquadMember,
+    RecordAuditFinding,
     sanitize_contributor_id,
 )
 from src.gui_map_renderer import DIR_LABELS, LOADOUT_MIME_TYPE, AiPlacementOverlay
@@ -652,10 +653,21 @@ class RecordLogDialog(QDialog):
         initial_cleared: bool = True,
         query_id: str = "",
         source: str = "manual",
+        existing_record: ClearRecord | None = None,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("실제 플레이 결과 기록 (클리어 성공 / 경계 실패)")
+        self._existing_record = existing_record
+        if existing_record is not None:
+            self.setWindowTitle(f"학습 기록 수정 / 조정 [{existing_record.record_id}]")
+            stage_id = existing_record.stage_id
+            stage_code = existing_record.stage_code
+            initial_members = [m.model_copy() for m in existing_record.squad]
+            initial_cleared = existing_record.cleared
+            query_id = existing_record.query_id
+            source = existing_record.source
+        else:
+            self.setWindowTitle("실제 플레이 결과 기록 (클리어 성공 / 경계 실패)")
         self.resize(680, 560)
         self._loadouts = loadouts
         self._loadout_by_id = {lo.loadout_id: lo for lo in loadouts}
@@ -665,6 +677,13 @@ class RecordLogDialog(QDialog):
         self._squad: list[ClearSquadMember] = list(initial_members or [])
         self._stage_id = stage_id
         self._build_ui(stage_code, initial_cleared)
+        if existing_record is not None:
+            self.stars_spin.setValue(int(existing_record.stars))
+            self.chk_cm.setChecked(bool(existing_record.challenge_mode))
+            idx_f = self.fail_combo.findData(existing_record.fail_reason)
+            if idx_f >= 0:
+                self.fail_combo.setCurrentIndex(idx_f)
+            self.notes_edit.setText(existing_record.notes or "")
         self._refresh_squad_table()
 
     def _build_ui(self, stage_code: str, initial_cleared: bool) -> None:
@@ -852,18 +871,26 @@ class RecordLogDialog(QDialog):
 
     def build_record(self, resolved_stage_id: str, resolved_stage_code: str) -> ClearRecord:
         cleared = bool(self.result_combo.currentData())
-        return ClearRecord(
-            stage_id=resolved_stage_id,
-            stage_code=resolved_stage_code,
-            squad=self._squad,
-            cleared=cleared,
-            stars=int(self.stars_spin.value()) if cleared else 0,
-            challenge_mode=self.chk_cm.isChecked(),
-            fail_reason="" if cleared else str(self.fail_combo.currentData() or ""),
-            query_id=self._query_id,
-            source=self._source,
-            notes=self.notes_edit.text().strip(),
-        )
+        ex = self._existing_record
+        kwargs: dict[str, object] = {
+            "stage_id": resolved_stage_id,
+            "stage_code": resolved_stage_code,
+            "squad": self._squad,
+            "cleared": cleared,
+            "stars": int(self.stars_spin.value()) if cleared else 0,
+            "challenge_mode": self.chk_cm.isChecked(),
+            "fail_reason": "" if cleared else str(self.fail_combo.currentData() or ""),
+            "query_id": self._query_id,
+            "source": self._source,
+            "notes": self.notes_edit.text().strip(),
+        }
+        if ex is not None:
+            kwargs["record_id"] = ex.record_id
+            kwargs["contributor_id"] = ex.contributor_id
+            kwargs["contributor_name"] = ex.contributor_name
+            kwargs["import_batch_id"] = ex.import_batch_id
+            kwargs["created_at"] = ex.created_at
+        return ClearRecord(**kwargs)
 
 
 # ------------------------------------------------------------------ Arknights-Style Drag & Drop Squad Dock
@@ -1086,6 +1113,8 @@ class MapAiCoachPanel(QWidget):
         self._redeploy_targets: dict[tuple[int, int], TilePlacementHint] = {}
         self._selected_cell: StageTileCell | None = None
         self._active_learning_mode: bool = False
+        self._record_audit_map: dict[str, RecordAuditFinding] = {}
+        self._record_by_id: dict[str, ClearRecord] = {}
         self._loadout_search_index: list[tuple[OperatorLoadout, str, str, str]] = []
         if self.loadout_engine is not None:
             for lo in self.loadout_engine.bundle.loadouts:
@@ -1564,31 +1593,79 @@ class MapAiCoachPanel(QWidget):
         chdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         tll.addWidget(self.contrib_table)
 
+        # Individual Record Filter, Counterexample Audit & Edit/Delete toolbar
+        rec_filter_row = QHBoxLayout()
+        rec_filter_row.setSpacing(4)
+        self.rec_filter_combo = QComboBox()
+        self.rec_filter_combo.addItem("전체 기록", "all")
+        self.rec_filter_combo.addItem("⚠ 반례·이상치만", "flagged")
+        self.rec_filter_combo.addItem("✓ 성공만", "clear")
+        self.rec_filter_combo.addItem("✕ 실패만", "fail")
+        self.rec_filter_combo.currentIndexChanged.connect(lambda _i: self._refresh_records_table())
+        rec_filter_row.addWidget(self.rec_filter_combo)
+
+        self.rec_search_edit = QLineEdit()
+        self.rec_search_edit.setPlaceholderText("스테이지·오퍼·ID 검색...")
+        self.rec_search_edit.setClearButtonEnabled(True)
+        self.rec_search_edit.textChanged.connect(lambda _t: self._refresh_records_table())
+        rec_filter_row.addWidget(self.rec_search_edit, stretch=1)
+
+        self.btn_audit_records = QPushButton("반례·이상치 점검")
+        self.btn_audit_records.setToolTip(
+            "개별 학습 데이터의 동일 모순, 단조성 반례(하위 편성 성공 vs 상위 편성 실패), 물리/모델 예측 괴리를 전체 점검합니다"
+        )
+        self.btn_audit_records.clicked.connect(lambda: self._refresh_records_table(run_physics_audit=True))
+        rec_filter_row.addWidget(self.btn_audit_records)
+        tll.addLayout(rec_filter_row)
+
         log_btns = QHBoxLayout()
         log_btns.setSpacing(4)
-        btn_del = QPushButton("선택 기록 삭제")
-        btn_del.clicked.connect(self._delete_selected_record)
-        log_btns.addWidget(btn_del)
+        self.btn_edit_rec = QPushButton("✎ 수정/조정")
+        self.btn_edit_rec.setToolTip("선택한 기록의 결과·편성·레벨·메모를 직접 수정하고 모델을 재학습합니다 (더블클릭 동일)")
+        self.btn_edit_rec.clicked.connect(self._edit_selected_record)
+        log_btns.addWidget(self.btn_edit_rec)
+
+        self.btn_flip_rec = QPushButton("⇄ 성공↔실패")
+        self.btn_flip_rec.setToolTip("선택한 기록의 성공/실패 라벨을 즉시 반전하고 모델을 재학습합니다")
+        self.btn_flip_rec.clicked.connect(self._flip_selected_record_outcome)
+        log_btns.addWidget(self.btn_flip_rec)
+
+        self.btn_del_rec = QPushButton("✕ 선택 삭제")
+        self.btn_del_rec.clicked.connect(self._delete_selected_record)
+        log_btns.addWidget(self.btn_del_rec)
 
         btn_reset_m = QPushButton("모델 초기화")
         btn_reset_m.clicked.connect(self._reset_model)
         log_btns.addWidget(btn_reset_m)
         tll.addLayout(log_btns)
 
-        self.rec_table = QTableWidget(0, 5)
-        self.rec_table.setHorizontalHeaderLabels(["스테이지", "결과", "편성", "제출자", "ID"])
+        self.rec_table = QTableWidget(0, 6)
+        self.rec_table.setHorizontalHeaderLabels(["스테이지", "결과", "진단", "편성", "제출자", "ID"])
         self.rec_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.rec_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.rec_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.rec_table.setAlternatingRowColors(True)
         self.rec_table.verticalHeader().setVisible(False)
+        self.rec_table.cellClicked.connect(self._on_record_row_clicked)
+        self.rec_table.cellDoubleClicked.connect(lambda _r, _c: self._edit_selected_record())
         rhdr = self.rec_table.horizontalHeader()
         rhdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         rhdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        rhdr.setSectionResizeMode(2, QHeaderView.Stretch)
-        rhdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        rhdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        rhdr.setSectionResizeMode(3, QHeaderView.Stretch)
         rhdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        rhdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
         tll.addWidget(self.rec_table, stretch=1)
+
+        self.rec_detail_browser = QTextBrowser()
+        self.rec_detail_browser.setMaximumHeight(92)
+        self.rec_detail_browser.setStyleSheet(
+            "QTextBrowser { background:#151c27; border:1px solid #263244; border-radius:6px; padding:5px; font-size:11px; }"
+        )
+        self.rec_detail_browser.setHtml(
+            "<span style='color:#64748b;'>개별 기록을 클릭하면 상세 편성·반례 ID·모델 예측 괴리를 확인할 수 있고, 더블클릭으로 바로 수정할 수 있습니다.</span>"
+        )
+        tll.addWidget(self.rec_detail_browser)
 
         self.sub_tabs.addTab(t_log, "누적 기록")
 
@@ -3087,16 +3164,92 @@ class MapAiCoachPanel(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "익스포트 실패", str(exc))
 
-    def _refresh_records_table(self) -> None:
-        records = list(reversed(self.clear_store.load_all(include_excluded=True)))
+    def _evaluate_record_prob(self, rec: ClearRecord) -> float | None:
+        if self.controller is None:
+            return None
+        try:
+            st = self.repo.load_stage(rec.stage_id)
+            ev, _, _ = self.controller.evaluate_custom_squad(st, rec.squad, mc_samples=1)
+            return float(ev.clear_prob)
+        except Exception:
+            return None
+
+    def _selected_record_id(self) -> str:
+        row = self.rec_table.currentRow()
+        if row < 0:
+            return ""
+        rid_item = self.rec_table.item(row, 5)
+        return rid_item.text().strip() if rid_item is not None else ""
+
+    def _refresh_records_table(self, *, run_physics_audit: bool = False) -> None:
+        all_records = list(reversed(self.clear_store.load_all(include_excluded=True)))
+        self._record_by_id = {r.record_id: r for r in all_records}
         reg = self.clear_store.load_trust_registry()
         op_names = (
             {lo.operator.char_id: lo.operator.name for lo in self.loadout_engine.bundle.loadouts}
             if self.loadout_engine is not None
             else {}
         )
-        self.rec_table.setRowCount(len(records))
-        for r_idx, rec in enumerate(records):
+        valid_cids = set(op_names.keys()) if op_names else None
+
+        # Always run fast contradiction/counterexample/schema audit; add model prob check when requested
+        prob_fn = self._evaluate_record_prob if run_physics_audit else None
+        prev_probs = {rid: f.predicted_prob for rid, f in self._record_audit_map.items() if f.predicted_prob is not None}
+        audit_map = self.clear_store.audit_records(
+            prob_evaluator=prob_fn,
+            valid_char_ids=valid_cids,
+            include_excluded=True,
+        )
+        if not run_physics_audit and prev_probs:
+            for rid, f in list(audit_map.items()):
+                if f.predicted_prob is None and rid in prev_probs:
+                    p = prev_probs[rid]
+                    rec_obj = self._record_by_id.get(rid)
+                    reasons = list(f.reasons)
+                    sev = f.severity
+                    badge = f.badge
+                    if rec_obj is not None and p is not None:
+                        if rec_obj.cleared and p < 0.18:
+                            reasons.append(f"부정확 의심: 물리/모델 예측 클리어 확률이 {p*100:.0f}%인데 성공으로 기록됨.")
+                            if sev == "ok":
+                                sev, badge = "warn", "물리 괴리"
+                        elif (not rec_obj.cleared) and p > 0.85:
+                            reasons.append(f"부정확 의심: 물리/모델 예측 클리어 확률이 {p*100:.0f}%인데 실패로 기록됨.")
+                            if sev == "ok":
+                                sev, badge = "warn", "물리 괴리"
+                    audit_map[rid] = RecordAuditFinding(
+                        record_id=rid,
+                        severity=sev,
+                        badge=badge,
+                        reasons=tuple(reasons),
+                        counterexample_ids=f.counterexample_ids,
+                        predicted_prob=p,
+                    )
+        self._record_audit_map = audit_map
+
+        filt_mode = str(self.rec_filter_combo.currentData() or "all") if hasattr(self, "rec_filter_combo") else "all"
+        q_txt = self.rec_search_edit.text().strip().lower() if hasattr(self, "rec_search_edit") else ""
+
+        filtered: list[ClearRecord] = []
+        for rec in all_records:
+            finding = audit_map.get(rec.record_id)
+            if filt_mode == "flagged" and (finding is None or finding.severity == "ok"):
+                continue
+            if filt_mode == "clear" and not rec.cleared:
+                continue
+            if filt_mode == "fail" and rec.cleared:
+                continue
+            sq_txt = ", ".join(
+                f"{op_names.get(m.char_id, m.char_id)} S{m.skill_slot}" for m in rec.squad
+            )
+            if q_txt:
+                hay = f"{rec.stage_code} {rec.stage_id} {sq_txt} {rec.record_id} {rec.contributor_name} {rec.notes}".lower()
+                if q_txt not in hay:
+                    continue
+            filtered.append(rec)
+
+        self.rec_table.setRowCount(len(filtered))
+        for r_idx, rec in enumerate(filtered):
             sq_txt = ", ".join(
                 f"{op_names.get(m.char_id, m.char_id)} S{m.skill_slot}" for m in rec.squad
             )
@@ -3108,17 +3261,134 @@ class MapAiCoachPanel(QWidget):
             who_txt = rec.contributor_name or rec.contributor_id
             if rec.fail_reason:
                 who_txt = f"{who_txt} · {rec.fail_reason}"
-            vals = [rec.stage_code, res_txt, sq_txt, who_txt, rec.record_id]
+
+            finding = audit_map.get(rec.record_id)
+            diag_txt = finding.badge if finding is not None else "정상"
+            if finding is not None and finding.predicted_prob is not None:
+                diag_txt = f"{diag_txt} ({finding.predicted_prob*100:.0f}%)"
+            tip_txt = "\n".join(finding.reasons) if (finding and finding.reasons) else "이상 없음"
+
+            vals = [rec.stage_code, res_txt, diag_txt, sq_txt, who_txt, rec.record_id]
             for c_idx, txt in enumerate(vals):
                 it = QTableWidgetItem(txt)
+                it.setToolTip(tip_txt)
                 if is_excluded:
                     it.setForeground(QColor("#64748b"))
                 elif c_idx == 1:
                     it.setTextAlignment(Qt.AlignCenter)
                     it.setForeground(QColor("#34d399") if rec.cleared else QColor("#fb7185"))
+                elif c_idx == 2:
+                    it.setTextAlignment(Qt.AlignCenter)
+                    if finding and finding.severity == "error":
+                        it.setForeground(QColor("#fb7185"))
+                    elif finding and finding.severity == "warn":
+                        it.setForeground(QColor("#fbbf24"))
+                    else:
+                        it.setForeground(QColor("#34d399"))
                 self.rec_table.setItem(r_idx, c_idx, it)
-        self._refresh_contributors_table(run_physics_audit=False)
+
+        if run_physics_audit:
+            n_err = sum(1 for f in audit_map.values() if f.severity == "error")
+            n_warn = sum(1 for f in audit_map.values() if f.severity == "warn")
+            self.status_message.emit(
+                f"개별 기록 반례·이상치 점검 완료: 총 {len(all_records)}건 중 반례/모순 {n_err}건 · 주의/괴리 {n_warn}건"
+            )
+        self._refresh_contributors_table(run_physics_audit=run_physics_audit)
         self._refresh_model_badge()
+
+    def _on_record_row_clicked(self, row: int, _col: int) -> None:
+        rid_item = self.rec_table.item(row, 5)
+        if rid_item is None:
+            return
+        rid = rid_item.text().strip()
+        rec = self._record_by_id.get(rid)
+        if rec is None:
+            return
+        op_names = (
+            {lo.operator.char_id: lo.operator.name for lo in self.loadout_engine.bundle.loadouts}
+            if self.loadout_engine is not None
+            else {}
+        )
+        sq_detail = ", ".join(
+            f"{op_names.get(m.char_id, m.char_id)} S{m.skill_slot}(E{m.phase} Lv{m.level})"
+            for m in rec.squad
+        )
+        finding = self._record_audit_map.get(rid)
+        cm_txt = " · 강습(CM)" if rec.challenge_mode else ""
+        res_col = "#34d399" if rec.cleared else "#fb7185"
+        res_str = f"성공 {rec.stars}★" if rec.cleared else f"실패 ({rec.fail_reason or '사유 미기재'})"
+        prob_str = (
+            f" · 모델 예측 <b>{finding.predicted_prob*100:.0f}%</b>"
+            if (finding and finding.predicted_prob is not None)
+            else ""
+        )
+        parts = [
+            f"<div><b style='color:#38bdf8;'>[{html.escape(rec.stage_code)}]</b> "
+            f"<span style='color:{res_col};font-weight:700;'>{html.escape(res_str)}</span>"
+            f"{cm_txt}{prob_str} <span style='color:#64748b;'>(ID: {html.escape(rid)})</span></div>",
+            f"<div style='color:#e2e8f0;margin-top:2px;'><b>편성({len(rec.squad)}명):</b> {html.escape(sq_detail)}</div>",
+        ]
+        if rec.notes:
+            parts.append(f"<div style='color:#94a3b8;margin-top:1px;'><b>메모:</b> {html.escape(rec.notes)}</div>")
+        if finding and finding.reasons:
+            sev_c = "#fb7185" if finding.severity == "error" else "#fbbf24"
+            r_html = "<br/>".join(f"• {html.escape(x)}" for x in finding.reasons)
+            parts.append(f"<div style='color:{sev_c};margin-top:3px;font-weight:600;'>{r_html}</div>")
+        else:
+            parts.append("<div style='color:#34d399;margin-top:2px;'>✓ 반례·모순 및 이상 항목 없음</div>")
+        self.rec_detail_browser.setHtml("".join(parts))
+
+    def _edit_selected_record(self) -> None:
+        if self.loadout_engine is None:
+            return
+        rid = self._selected_record_id()
+        if not rid:
+            return
+        existing = self.clear_store.get(rid)
+        if existing is None:
+            return
+        dlg = RecordLogDialog(
+            self.loadout_engine.bundle.loadouts,
+            existing_record=existing,
+            parent=self,
+        )
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        entered = dlg.stage_edit.text().strip()
+        resolved_id = existing.stage_id if entered.lower() == existing.stage_code.lower() else entered
+        resolved_code = entered
+        try:
+            st = self.repo.load_stage(entered)
+            resolved_id = st.stage_id
+            resolved_code = st.code
+        except Exception:
+            pass
+        updated = dlg.build_record(resolved_id, resolved_code)
+        if self.clear_store.update(rid, updated) is not None:
+            self._refresh_records_table()
+            self.status_message.emit(f"기록 [{rid}] 수정 완료 — 모델 자동 재학습 시작")
+            self.retrain_model()
+
+    def _flip_selected_record_outcome(self) -> None:
+        rid = self._selected_record_id()
+        if not rid:
+            return
+        existing = self.clear_store.get(rid)
+        if existing is None:
+            return
+        new_cleared = not existing.cleared
+        updated = existing.model_copy(
+            update={
+                "cleared": new_cleared,
+                "stars": 3 if new_cleared else 0,
+                "fail_reason": "" if new_cleared else (existing.fail_reason or "배치/화력 총량 부족"),
+            }
+        )
+        if self.clear_store.update(rid, updated) is not None:
+            self._refresh_records_table()
+            lbl = "성공(3★)" if new_cleared else "실패(하한)"
+            self.status_message.emit(f"기록 [{rid}] 결과 반전 → {lbl} · 모델 재학습 시작")
+            self.retrain_model()
 
     def _import_records_json(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
@@ -3136,15 +3406,13 @@ class MapAiCoachPanel(QWidget):
             QMessageBox.warning(self, "임포트 실패", str(exc))
 
     def _delete_selected_record(self) -> None:
-        row = self.rec_table.currentRow()
-        if row < 0:
+        rid = self._selected_record_id()
+        if not rid:
             return
-        rid_item = self.rec_table.item(row, 4)
-        if rid_item is None:
-            return
-        rid = rid_item.text().strip()
         if self.clear_store.delete(rid):
             self._refresh_records_table()
+            self.rec_detail_browser.setHtml("<span style='color:#94a3b8;'>선택한 기록을 삭제했습니다.</span>")
+            self.status_message.emit(f"기록 [{rid}] 삭제 완료 — 모델 재학습 시작")
             self.retrain_model()
 
     def _reset_model(self) -> None:

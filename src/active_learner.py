@@ -21,6 +21,7 @@ from typing import Sequence
 import numpy as np
 
 from src.clear_records import ClearRecord, ClearSquadMember
+from src.danger_zone import StageDangerMap, compute_stage_danger_map
 from src.gui_map_renderer import DIR_VECTORS, route_passes_cell
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.map_patterns import (
@@ -967,14 +968,17 @@ def create_manual_placement_hint(
 def recommend_tile_placements(
     stage: StageProfile,
     members: Sequence[RecommendedSquadMember],
+    *,
+    danger_map: StageDangerMap | None = None,
 ) -> list[TilePlacementHint]:
-    """Assign optimal `(row, col, direction)` tiles on `stage.tile_grid` for each squad member."""
+    """Assign optimal `(row, col, direction)` tiles using exact ranges & Danger Zone threat/exposure."""
     grid = stage.tile_grid
     rows = len(grid)
     cols = len(grid[0]) if rows else 0
     if rows == 0 or cols == 0 or not members:
         return []
 
+    dmap = danger_map if danger_map is not None else compute_stage_danger_map(stage)
     routes = stage.routes_preview or infer_ground_routes_from_grid(grid)
     ground_routes = [rt for rt in routes if rt.motion_mode != "FLY"]
     fly_routes = [rt for rt in routes if rt.motion_mode == "FLY"]
@@ -1020,6 +1024,7 @@ def recommend_tile_placements(
     ordered = sorted(members, key=_placement_priority)
     used_tiles: set[tuple[int, int]] = set()
     melee_placed: set[tuple[int, int]] = set()
+    ranged_placed: set[tuple[int, int]] = set()
     melee_engage_tiles: set[tuple[int, int]] = set()
     all_placed: set[tuple[int, int]] = set()
     hole_set: set[tuple[int, int]] = set(hole_cells)
@@ -1053,6 +1058,11 @@ def recommend_tile_placements(
         is_heal = mem.role_tag == "힐러"
         is_air = mem.role_tag == "대공/원딜"
         is_shift = mem.role_tag == "강제이동"
+        is_tanky = (
+            mem.role_tag == "탱커"
+            or lo.operator.sub_profession_id == "unyield"
+            or (lo.operator.max_hp >= 3000 and lo.operator.defense >= 480)
+        )
 
         base_offs, skill_offs, base_rid, skill_lbl = get_loadout_range_offsets(lo, phase=mem.phase)
         has_distinct_skill = set(skill_offs) != set(base_offs)
@@ -1087,6 +1097,20 @@ def recommend_tile_placements(
                     tile_base_sc += 2.4
                 elif tk in ("tile_grass", "tile_reed", "tile_reedw", "tile_smog"):
                     tile_base_sc += 0.9
+
+                # Danger Zone Survivability Avoidance & Frontline Threat Mitigation
+                exp_here = dmap.exposure_at(r, c)
+                threat_here = dmap.threat_at(r, c)
+                if is_heal:
+                    tile_base_sc -= exp_here * 2.8
+                elif is_ranged:
+                    tile_base_sc -= exp_here * 2.0
+                    if exp_here >= 0.45 and any(abs(r - rr) + abs(c - rc) <= 1 for rr, rc in ranged_placed):
+                        tile_base_sc -= 1.25
+                elif not is_tanky:
+                    tile_base_sc -= exp_here * 1.0
+                else:
+                    tile_base_sc += threat_here * 1.25 - exp_here * 0.20
 
                 # Jointly evaluate all 4 facing directions using the operator's EXACT range_table grids!
                 for d_idx in range(4):
@@ -1134,9 +1158,11 @@ def recommend_tile_placements(
                             and grid[r + dr][c + dc].buildable_type in ("RANGED", "ALL")
                         )
                         spread_pen = sum(1.2 for mr, mc in melee_placed if abs(r - mr) + abs(c - mc) <= 1)
-                        # Actual base & skill range coverage along incoming routes (and ally heal if guardian!)
+                        # Actual base & skill range coverage along incoming routes (and Danger Zone threat!)
                         rng_ground = sum(float(ground_hits[nr, nc]) for nr, nc in b_cells if (nr, nc) != (r, c))
                         sk_ground = sum(float(ground_hits[nr, nc]) for nr, nc in s_extra)
+                        dz_base = sum(dmap.threat_at(nr, nc) for nr, nc in b_cells)
+                        dz_sk = sum(dmap.threat_at(nr, nc) for nr, nc in s_extra)
                         ally_sk = (
                             sum(1.6 for pt in s_cells if pt in all_placed)
                             if (f["hybrid_healer"] >= 0.5 or f["active_is_heal"] >= 0.5)
@@ -1148,11 +1174,15 @@ def recommend_tile_placements(
                             + adj_high * 0.35
                             + rng_ground * 0.55
                             + sk_ground * 0.28
+                            + dz_base * 0.65
+                            + dz_sk * 0.30
                             + ally_sk
                             - spread_pen * 0.5
                         )
                         if tk == "tile_defup":
                             reason = f"방어 룬 위 핵심 저지 ({base_rid})"
+                        elif is_tanky and threat_here >= 0.60:
+                            reason = f"위험 영역 요충지 선제 저지 ({base_rid})"
                         elif gh >= 2.0:
                             reason = f"적 경로 {int(gh)}개 교차 요충지 저지 ({base_rid})"
                         elif gh >= 1.0:
@@ -1167,18 +1197,21 @@ def recommend_tile_placements(
                         cov_a_skill = sum(0.6 for pt in s_extra if pt in all_placed)
                         sc += cov_m_base + cov_a_base + cov_m_skill + cov_a_skill + (0.6 if tk in BUFF_TILE_KEYS else 0.0)
                         covered_n = sum(1 for pt in set(b_cells) | set(s_cells) if pt in all_placed)
+                        safe_tag = " · 위험 회피" if exp_here <= 0.35 else ""
                         reason = (
-                            f"사거리({base_rid}) 내 아군 {covered_n}명 치유 커버"
+                            f"사거리({base_rid}) 내 아군 {covered_n}명 치유 커버{safe_tag}"
                             if covered_n > 0
                             else f"중앙 고지대 치유 전개 ({base_rid})"
                         )
                     else:
                         # Ranged DPS / Anti-Air / Caster: score ACTUAL rotated attack & skill tiles over routes
-                        # and prioritize the upstream engagement tiles where blocked enemies rest at hitbox offset!
+                        # and focus preemptive firepower onto high-threat Danger Zones!
                         g_base = sum(float(ground_hits[nr, nc]) for nr, nc in b_cells)
                         a_base = sum(float(fly_hits[nr, nc]) for nr, nc in b_cells)
                         g_sk = sum(float(ground_hits[nr, nc]) for nr, nc in s_extra)
                         a_sk = sum(float(fly_hits[nr, nc]) for nr, nc in s_extra)
+                        dz_base = sum(dmap.threat_at(nr, nc) for nr, nc in b_cells)
+                        dz_sk = sum(dmap.threat_at(nr, nc) for nr, nc in s_extra)
                         blk_base = (
                             sum(1.7 for pt in b_cells if pt in melee_engage_tiles)
                             + sum(0.45 for pt in b_cells if pt in melee_placed)
@@ -1189,20 +1222,24 @@ def recommend_tile_placements(
                         )
                         # Normalize mildly by sqrt(range size) so wide ranges still favor peak-density angles
                         if is_air and fly_routes:
-                            sc += a_base * 2.4 + a_sk * 0.9 + g_base * 0.75 + g_sk * 0.30 + blk_base * 0.6
+                            sc += a_base * 2.4 + a_sk * 0.9 + g_base * 0.75 + g_sk * 0.30 + blk_base * 0.6 + dz_base * 0.70 + dz_sk * 0.30
                             reason = (
                                 f"대공 룬·사거리({base_rid}) 비행 화력 집중"
                                 if tk == "tile_gazebo"
                                 else f"사거리({base_rid}) 비행 경로 대공 커버"
                             )
                         else:
-                            sc += g_base * 1.15 + g_sk * 0.45 + a_base * 0.85 + a_sk * 0.35 + blk_base + blk_sk
+                            sc += g_base * 1.15 + g_sk * 0.45 + a_base * 0.85 + a_sk * 0.35 + blk_base + blk_sk + dz_base * 0.95 + dz_sk * 0.42
                             sk_tag = f"→{skill_lbl}" if has_distinct_skill else ""
-                            reason = (
-                                f"사거리({base_rid}{sk_tag}) 저지선 집중 화력"
-                                if blk_base > 0
-                                else f"사거리({base_rid}{sk_tag}) 경로 커버"
-                            )
+                            if dz_base >= 1.2:
+                                safe_prefix = "안전 지대→" if exp_here <= 0.35 else ""
+                                reason = f"{safe_prefix}위험 영역 선제 화력 집중 ({base_rid}{sk_tag})"
+                            else:
+                                reason = (
+                                    f"사거리({base_rid}{sk_tag}) 저지선 집중 화력"
+                                    if blk_base > 0
+                                    else f"사거리({base_rid}{sk_tag}) 경로 커버"
+                                )
 
                     if needs_in_range_summon_tile and tok_spec is not None:
                         # Bonus if owner's attack range contains prime deployable tiles for their summon (Tactician / Kal'tsit / Wis'adel)
@@ -1236,6 +1273,8 @@ def recommend_tile_placements(
                 melee_engage_tiles.update(up_set)
             else:
                 melee_engage_tiles.add((br, bc))
+        else:
+            ranged_placed.add((br, bc))
 
         hints.append(
             TilePlacementHint(
