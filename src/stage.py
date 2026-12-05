@@ -317,6 +317,25 @@ class StageMapLayout(BaseModel):
     routes_preview: list[StageRoutePreview] = Field(default_factory=list)
 
 
+class StagePredefinedUnit(BaseModel):
+    """One fixed story/tutorial operator from `level_*.json` (`predefines.characterCards` or `characterInsts`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    char_id: str
+    phase: int = Field(default=0, ge=0, le=2)
+    level: int = Field(default=1, ge=1)
+    skill_slot: int = Field(default=1, ge=0, le=3)
+    main_skill_lvl: int = Field(default=1, ge=1, le=10)
+    potential_rank: int = Field(default=0, ge=0, le=5)
+    favor_percent: int = Field(default=0, ge=0, le=100)
+    pre_deployed: bool = False  # True when from `characterInsts` (starts on map at t=0)
+    row: int = Field(default=-1, ge=-1)  # top-down display row (if pre_deployed)
+    col: int = Field(default=-1, ge=-1)
+    direction: int = Field(default=0, ge=0, le=3)  # 0=RIGHT, 1=DOWN, 2=LEFT, 3=UP
+    hidden: bool = False
+
+
 class StageProfile(BaseModel):
     """Complete tactical profile of one Arknights stage."""
 
@@ -334,6 +353,10 @@ class StageProfile(BaseModel):
     cost_increase_time: float = Field(default=1.0, gt=0.0)
     route_count: int = Field(default=1, ge=0)
     fly_route_count: int = Field(default=0, ge=0)
+    is_predefined: bool = False
+    is_hard_predefined: bool = False
+    is_skill_selectable_predefined: bool = False
+    predefined_units: list[StagePredefinedUnit] = Field(default_factory=list)
     tiles: StageTileSummary
     enemies: StageEnemySummary
     tile_grid: list[list[StageTileCell]] = Field(default_factory=list)
@@ -1356,6 +1379,73 @@ def parse_stage_from_level_json(
         entries=entries,
     )
 
+    # Parse official fixed/predefined story squad (`predefines.characterCards` & `characterInsts`)
+    predefined_units: list[StagePredefinedUnit] = []
+    pre_raw = level_json.get("predefines") or {}
+    if isinstance(pre_raw, dict):
+        dir_map = {"RIGHT": 0, "DOWN": 1, "LEFT": 2, "UP": 3}
+
+        def _parse_phase(val: Any) -> int:
+            if isinstance(val, int):
+                return max(0, min(2, val))
+            s = str(val or "PHASE_0").upper()
+            if s.endswith("2"):
+                return 2
+            if s.endswith("1"):
+                return 1
+            return 0
+
+        def _parse_predef_list(raw_items: Any, *, pre_deployed: bool) -> None:
+            if not isinstance(raw_items, list):
+                return
+            for item in raw_items:
+                if not isinstance(item, dict):
+                    continue
+                inst = item.get("inst") or {}
+                cid = str(inst.get("characterKey") or "")
+                if not cid or not cid.startswith("char_"):
+                    continue
+                ph = _parse_phase(inst.get("phase"))
+                lv = max(1, int(inst.get("level") or 1))
+                sk_raw = item.get("skillIndex")
+                sk_slot = max(0, min(3, int(sk_raw) + 1)) if sk_raw is not None and int(sk_raw) >= 0 else 0
+                sk_lvl = max(1, min(10, int(item.get("mainSkillLvl") or 1)))
+                pot = max(0, min(5, int(inst.get("potentialRank") or 0)))
+                fp_raw = max(0, int(inst.get("favorPoint") or 0))
+                favor_pct = 0 if fp_raw <= 0 else min(100, int(round(fp_raw / 100.0)))
+                hid = bool(item.get("hidden", False))
+                r_top, c_top, d_idx = -1, -1, 0
+                if pre_deployed:
+                    pos = item.get("position") or {}
+                    if isinstance(pos, dict) and "row" in pos and "col" in pos:
+                        u_r = int(pos["row"])
+                        c_top = int(pos["col"])
+                        r_top = max(0, min(tile_summary.rows - 1, (tile_summary.rows - 1) - u_r))
+                    d_idx = dir_map.get(str(item.get("direction") or "RIGHT").upper(), 0)
+                predefined_units.append(
+                    StagePredefinedUnit(
+                        char_id=cid,
+                        phase=ph,
+                        level=lv,
+                        skill_slot=sk_slot,
+                        main_skill_lvl=sk_lvl,
+                        potential_rank=pot,
+                        favor_percent=favor_pct,
+                        pre_deployed=pre_deployed,
+                        row=r_top,
+                        col=c_top,
+                        direction=d_idx,
+                        hidden=hid,
+                    )
+                )
+
+        _parse_predef_list(pre_raw.get("characterInsts"), pre_deployed=True)
+        _parse_predef_list(pre_raw.get("characterCards"), pre_deployed=False)
+
+    is_predef_flag = bool(stage_meta.get("isPredefined", False))
+    is_hard_predef_flag = bool(stage_meta.get("isHardPredefined", False))
+    is_skill_sel_predef = bool(stage_meta.get("isSkillSelectablePredefined", False))
+
     return StageProfile(
         stage_id=str(stage_meta.get("stageId") or ""),
         code=str(stage_meta.get("code") or stage_meta.get("stageId") or ""),
@@ -1369,6 +1459,10 @@ def parse_stage_from_level_json(
         cost_increase_time=max(0.1, float(opts.get("costIncreaseTime") or 1.0)),
         route_count=total_routes,
         fly_route_count=fly_routes,
+        is_predefined=is_predef_flag,
+        is_hard_predefined=is_hard_predef_flag,
+        is_skill_selectable_predefined=is_skill_sel_predef,
+        predefined_units=predefined_units,
         tiles=tile_summary,
         enemies=enemy_summary,
         tile_grid=tile_grid,

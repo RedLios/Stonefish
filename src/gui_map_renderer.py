@@ -2704,7 +2704,13 @@ def _draw_sim_frame_overlay(
     nxt_lbl = str(getattr(sim_frame, "next_deploy_label", "") or "")
     nxt_cost = int(getattr(sim_frame, "next_deploy_cost", 0))
     ret_cnt = int(getattr(sim_frame, "retreat_count", 0))
-    nxt_part = f"   |   다음: {nxt_lbl} (DP {nxt_cost})" if nxt_lbl else "   |   배치 완료"
+    raw_cds = tuple(getattr(sim_frame, "cooldowns", ()) or ())
+    if nxt_lbl:
+        nxt_part = f"   |   다음: {nxt_lbl} (DP {nxt_cost})"
+    elif raw_cds:
+        nxt_part = f"   |   재배치 대기: {raw_cds[0][0]} ({raw_cds[0][1]:.0f}s)"
+    else:
+        nxt_part = "   |   배치 완료"
     ret_part = f"   |   퇴각 {ret_cnt}" if ret_cnt > 0 else ""
     hud_text = (
         f"SIM {t_sec:5.1f}s   |   DP {dp_val:2d}   |   배치 {d_used}/{d_lim}"
@@ -2722,6 +2728,21 @@ def _draw_sim_frame_overlay(
     painter.drawRoundedRect(hud_rect, 7.0, 7.0)
     painter.setPen(QColor("#e0f2fe"))
     painter.drawText(hud_rect, Qt.AlignCenter, hud_text)
+
+    if raw_cds:
+        cd_text = "재배치 쿨: " + "  ·  ".join(f"{lbl} {sec:.1f}s" for lbl, sec in raw_cds[:4])
+        cd_font = QFont("Malgun Gothic", 9)
+        cd_font.setBold(True)
+        painter.setFont(cd_font)
+        cd_fm = painter.fontMetrics()
+        cw = cd_fm.horizontalAdvance(cd_text) + 22
+        ch = cd_fm.height() + 8
+        cd_rect = QRectF(14.0, 14.0 + hh + 6.0, cw, ch)
+        painter.setBrush(QColor(30, 27, 46, 215))
+        painter.setPen(QPen(QColor("#f59e0b"), 1.2))
+        painter.drawRoundedRect(cd_rect, 6.0, 6.0)
+        painter.setPen(QColor("#fde68a"))
+        painter.drawText(cd_rect, Qt.AlignCenter, cd_text)
 
 
 class InteractiveMapCanvas(QWidget):

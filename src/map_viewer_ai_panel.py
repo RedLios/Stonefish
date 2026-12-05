@@ -47,12 +47,17 @@ from src.active_learner import (
     can_place_loadout_on_cell,
     create_manual_placement_hint,
     infer_squad_from_patterns,
+    recommend_tile_placements,
 )
 from src.gui_search import extract_chosung, is_chosung_query
 from src.battle_sim import (
     RETREAT_POLICY_OPTIONS,
+    SKILL_TIMING_OPTIONS,
     BattleSimResult,
+    PlacementOptimizationResult,
+    build_predefined_roster,
     compute_default_deploy_order,
+    optimize_placements_with_simulator,
     simulate_stage_battle,
 )
 from src.clear_records import (
@@ -60,6 +65,7 @@ from src.clear_records import (
     ClearRecord,
     ClearRecordStore,
     ClearSquadMember,
+    sanitize_contributor_id,
 )
 from src.gui_map_renderer import DIR_LABELS, LOADOUT_MIME_TYPE, AiPlacementOverlay
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
@@ -71,7 +77,11 @@ from src.map_patterns import (
 )
 from src.models import OperatorStats
 from src.roster import RosterEntry, UserRoster, UserRosterStore
-from src.squad_transformer import SquadSimplexEvaluation, TrainingSummary
+from src.squad_transformer import (
+    SquadSimplexEvaluation,
+    TrainingSummary,
+    is_record_physics_outlier,
+)
 from src.stage import StageProfile, StageRepository, StageTileCell
 
 _MOTIF_SYM_COLOR: dict[str, str] = {
@@ -133,6 +143,8 @@ class _BattleSimWorker(QThread):
         *,
         respect_input_order: bool = True,
         retreat_policies: dict[tuple[int, int], str] | None = None,
+        skill_timings: dict[tuple[int, int], str] | None = None,
+        redeploy_targets: dict[tuple[int, int], TilePlacementHint] | None = None,
     ):
         super().__init__()
         self.stage = stage
@@ -142,6 +154,8 @@ class _BattleSimWorker(QThread):
         self.seq = seq
         self.respect_input_order = respect_input_order
         self.retreat_policies = dict(retreat_policies or {})
+        self.skill_timings = dict(skill_timings or {})
+        self.redeploy_targets = dict(redeploy_targets or {})
 
     def run(self) -> None:
         try:
@@ -152,8 +166,55 @@ class _BattleSimWorker(QThread):
                 roster=self.roster,
                 respect_input_order=self.respect_input_order,
                 retreat_policies=self.retreat_policies,
+                skill_timings=self.skill_timings,
+                redeploy_targets=self.redeploy_targets,
             )
             self.finished_sim.emit(self.seq, res)
+        except Exception as exc:
+            self.failed.emit(self.seq, str(exc))
+
+
+class _OptimizePlacementWorker(QThread):
+    finished_opt = pyqtSignal(int, object)  # seq, PlacementOptimizationResult
+    failed = pyqtSignal(int, str)
+
+    def __init__(
+        self,
+        stage: StageProfile,
+        placements: list[TilePlacementHint],
+        stage_repo: StageRepository,
+        roster: UserRoster | None,
+        seq: int,
+        *,
+        retreat_policies: dict[tuple[int, int], str] | None = None,
+        skill_timings: dict[tuple[int, int], str] | None = None,
+        redeploy_targets: dict[tuple[int, int], TilePlacementHint] | None = None,
+        max_evals: int = 36,
+    ):
+        super().__init__()
+        self.stage = stage
+        self.placements = placements
+        self.stage_repo = stage_repo
+        self.roster = roster
+        self.seq = seq
+        self.retreat_policies = dict(retreat_policies or {})
+        self.skill_timings = dict(skill_timings or {})
+        self.redeploy_targets = dict(redeploy_targets or {})
+        self.max_evals = max_evals
+
+    def run(self) -> None:
+        try:
+            opt = optimize_placements_with_simulator(
+                self.stage,
+                self.placements,
+                stage_repo=self.stage_repo,
+                roster=self.roster,
+                retreat_policies=self.retreat_policies,
+                skill_timings=self.skill_timings,
+                redeploy_targets=self.redeploy_targets,
+                max_evals=self.max_evals,
+            )
+            self.finished_opt.emit(self.seq, opt)
         except Exception as exc:
             self.failed.emit(self.seq, str(exc))
 
@@ -332,11 +393,14 @@ class _TrainWorker(QThread):
         ctrl: ActiveLearningController,
         records: list[ClearRecord],
         roster: UserRoster,
+        *,
+        contributor_weights: dict[str, float] | None = None,
     ):
         super().__init__()
         self.ctrl = ctrl
         self.records = records
         self.roster = roster
+        self.contributor_weights = dict(contributor_weights or {})
 
     def run(self) -> None:
         try:
@@ -358,6 +422,7 @@ class _TrainWorker(QThread):
                 stage_lookup,
                 self.ctrl.loadout_by_id,
                 roster=self.roster,
+                contributor_weights=self.contributor_weights,
                 epochs=80,
             )
             self.finished_train.emit(summary)
@@ -995,10 +1060,11 @@ class MapAiCoachPanel(QWidget):
         self,
         stage_repo: StageRepository,
         parent: QWidget | None = None,
+        clear_store: ClearRecordStore | None = None,
     ):
         super().__init__(parent)
         self.repo = stage_repo
-        self.clear_store = ClearRecordStore()
+        self.clear_store = clear_store if clear_store is not None else ClearRecordStore()
         self.roster_store = UserRosterStore()
         self.roster = self.roster_store.load()
 
@@ -1016,6 +1082,8 @@ class MapAiCoachPanel(QWidget):
         self._custom_squad: list[OperatorLoadout] = []
         self._active_placements: list[TilePlacementHint] = []
         self._retreat_policies: dict[tuple[int, int], str] = {}
+        self._skill_timings: dict[tuple[int, int], str] = {}
+        self._redeploy_targets: dict[tuple[int, int], TilePlacementHint] = {}
         self._selected_cell: StageTileCell | None = None
         self._active_learning_mode: bool = False
         self._loadout_search_index: list[tuple[OperatorLoadout, str, str, str]] = []
@@ -1038,6 +1106,7 @@ class MapAiCoachPanel(QWidget):
         self._sim_timer.timeout.connect(self._on_sim_tick)
         self._rec_worker: _MinSpecWorker | None = None
         self._sim_worker: _BattleSimWorker | None = None
+        self._opt_worker: _OptimizePlacementWorker | None = None
         self._query_worker: _ActiveQueryWorker | None = None
         self._train_worker: _TrainWorker | None = None
         self._cb_worker: _CodebookWorker | None = None
@@ -1199,17 +1268,32 @@ class MapAiCoachPanel(QWidget):
         rng_row.addWidget(self.range_mode_combo, stretch=1)
         trl.addLayout(rng_row)
 
-        self.btn_run_sim = QPushButton("▶ 전투 시뮬레이션 실행 (3D 리플레이)")
+        sim_btn_row = QHBoxLayout()
+        sim_btn_row.setSpacing(5)
+        self.btn_run_sim = QPushButton("▶ 전투 시뮬 (3D)")
         self.btn_run_sim.setEnabled(False)
         self.btn_run_sim.setMinimumHeight(30)
-        self.btn_run_sim.setToolTip("현재 추천 배치로 실제 웨이브·경로·스킬 기반 0.2초 틱 전투 시뮬레이션 실행")
+        self.btn_run_sim.setToolTip("현재 배치로 실제 웨이브·경로·스킬 기반 0.2초 틱 전투 시뮬레이션 실행")
         self.btn_run_sim.setStyleSheet(
-            "QPushButton { background:#0c4a6e; color:#e0f2fe; border:1px solid #38bdf8; border-radius:5px; font-weight:700; padding:5px 10px; } "
+            "QPushButton { background:#0c4a6e; color:#e0f2fe; border:1px solid #38bdf8; border-radius:5px; font-weight:700; padding:5px 8px; } "
             "QPushButton:hover { background:#0369a1; } "
             "QPushButton:disabled { background:#141b25; color:#475569; border-color:#1e293b; }"
         )
         self.btn_run_sim.clicked.connect(self.trigger_or_queue_battle_sim)
-        trl.addWidget(self.btn_run_sim)
+        sim_btn_row.addWidget(self.btn_run_sim, stretch=1)
+
+        self.btn_opt_sim = QPushButton("🎯 시뮬 배치 최적화")
+        self.btn_opt_sim.setEnabled(False)
+        self.btn_opt_sim.setMinimumHeight(30)
+        self.btn_opt_sim.setToolTip("시뮬레이션 누수·전투불능 진단을 반복 반영해 3★ 클리어 배치·방향·순서를 자동 탐색합니다")
+        self.btn_opt_sim.setStyleSheet(
+            "QPushButton { background:#312e81; color:#e0e7ff; border:1px solid #818cf8; border-radius:5px; font-weight:700; padding:5px 8px; } "
+            "QPushButton:hover { background:#4338ca; } "
+            "QPushButton:disabled { background:#141b25; color:#475569; border-color:#1e293b; }"
+        )
+        self.btn_opt_sim.clicked.connect(self.run_sim_placement_optimization)
+        sim_btn_row.addWidget(self.btn_opt_sim, stretch=1)
+        trl.addLayout(sim_btn_row)
 
         # Collapsible Battle Simulation Verdict & Interactive 3D Timeline Player
         self.sim_panel = QFrame()
@@ -1328,8 +1412,8 @@ class MapAiCoachPanel(QWidget):
         ord_row.addWidget(self.btn_clear_squad)
         trl.addLayout(ord_row)
 
-        self.squad_table = QTableWidget(0, 6)
-        self.squad_table.setHorizontalHeaderLabels(["순서", "오퍼레이터", "스펙·DP", "역할", "배치", "퇴각 정책"])
+        self.squad_table = QTableWidget(0, 7)
+        self.squad_table.setHorizontalHeaderLabels(["순서", "오퍼레이터", "스펙·DP", "역할", "배치", "퇴각", "스킬"])
         self.squad_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.squad_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.squad_table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -1343,6 +1427,7 @@ class MapAiCoachPanel(QWidget):
         shdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         shdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
         shdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        shdr.setSectionResizeMode(6, QHeaderView.ResizeToContents)
         trl.addWidget(self.squad_table, stretch=1)
 
         fb_row = QHBoxLayout()
@@ -1401,18 +1486,87 @@ class MapAiCoachPanel(QWidget):
 
         self.sub_tabs.addTab(t_al, "능동 학습 요청")
 
-        # --- Sub-tab 3: Cumulative Records ---
+        # --- Sub-tab 3: Cumulative Records & Contributor Trust / Rollback ---
         t_log = QWidget()
         tll = QVBoxLayout(t_log)
         tll.setContentsMargins(6, 6, 6, 6)
-        tll.setSpacing(6)
+        tll.setSpacing(5)
+
+        # Local contributor profile & bundle Share (Export / Import) bar
+        prof_row = QHBoxLayout()
+        prof_row.setSpacing(4)
+        local_prof = self.clear_store.get_local_profile()
+        prof_lbl = QLabel("내 제출명:")
+        prof_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:700;")
+        prof_row.addWidget(prof_lbl)
+
+        self.local_name_edit = QLineEdit(local_prof.display_name)
+        self.local_name_edit.setPlaceholderText("제출자 닉네임 (예: 닥터 홍길동)")
+        self.local_name_edit.setToolTip(f"로컬 기기 ID: {local_prof.contributor_id} (Enter로 저장)")
+        self.local_name_edit.editingFinished.connect(self._save_local_contributor_name)
+        prof_row.addWidget(self.local_name_edit, stretch=1)
+
+        self.btn_export_bundle = QPushButton("익스포트")
+        self.btn_export_bundle.setToolTip("내 클리어 데이터를 SHA-256 무결성 검증 번들 JSON으로 내보냅니다")
+        self.btn_export_bundle.clicked.connect(self._export_records_bundle)
+        prof_row.addWidget(self.btn_export_bundle)
+
+        self.btn_import_bundle = QPushButton("임포트")
+        self.btn_import_bundle.setToolTip("다른 사용자의 번들(.json) 또는 샤드(.jsonl)를 제출자별로 분리 임포트합니다")
+        self.btn_import_bundle.clicked.connect(self._import_records_json)
+        prof_row.addWidget(self.btn_import_bundle)
+        tll.addLayout(prof_row)
+
+        # Contributor Trust, Anomaly Audit & 1-Click Rollback section
+        ct_hdr = QHBoxLayout()
+        ct_hdr.setSpacing(4)
+        ct_lbl = QLabel("제출자 신뢰 · 롤백:")
+        ct_lbl.setStyleSheet("color:#fbbf24; font-size:11px; font-weight:700;")
+        ct_hdr.addWidget(ct_lbl, stretch=1)
+
+        self.btn_audit_contrib = QPushButton("이상 진단")
+        self.btn_audit_contrib.setFixedHeight(22)
+        self.btn_audit_contrib.setToolTip("물리 기준선 대비 비현실적 클리어/실패 및 자기모순 기록을 제출자별로 점검합니다")
+        self.btn_audit_contrib.clicked.connect(lambda: self._refresh_contributors_table(run_physics_audit=True))
+        ct_hdr.addWidget(self.btn_audit_contrib)
+
+        self.btn_quarantine_contrib = QPushButton("학습제외(롤백)")
+        self.btn_quarantine_contrib.setFixedHeight(22)
+        self.btn_quarantine_contrib.setToolTip("선택한 제출자의 데이터를 학습에서 즉시 제외하고 모델을 깨끗하게 재학습(롤백)합니다")
+        self.btn_quarantine_contrib.clicked.connect(self._quarantine_selected_contributor)
+        ct_hdr.addWidget(self.btn_quarantine_contrib)
+
+        self.btn_restore_contrib = QPushButton("복원")
+        self.btn_restore_contrib.setFixedHeight(22)
+        self.btn_restore_contrib.setToolTip("격리된 제출자를 다시 신뢰 상태로 복원하고 재학습합니다")
+        self.btn_restore_contrib.clicked.connect(self._restore_selected_contributor)
+        ct_hdr.addWidget(self.btn_restore_contrib)
+
+        self.btn_purge_contrib = QPushButton("차단·삭제")
+        self.btn_purge_contrib.setFixedHeight(22)
+        self.btn_purge_contrib.setToolTip("선택한 제출자를 영구 차단하고 해당 샤드 파일을 삭제합니다")
+        self.btn_purge_contrib.clicked.connect(self._purge_selected_contributor)
+        ct_hdr.addWidget(self.btn_purge_contrib)
+        tll.addLayout(ct_hdr)
+
+        self.contrib_table = QTableWidget(0, 4)
+        self.contrib_table.setHorizontalHeaderLabels(["제출자", "상태", "기록", "진단"])
+        self.contrib_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.contrib_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.contrib_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.contrib_table.setAlternatingRowColors(True)
+        self.contrib_table.verticalHeader().setVisible(False)
+        self.contrib_table.setMaximumHeight(112)
+        chdr = self.contrib_table.horizontalHeader()
+        chdr.setSectionResizeMode(0, QHeaderView.Stretch)
+        chdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        chdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        chdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        tll.addWidget(self.contrib_table)
 
         log_btns = QHBoxLayout()
-        btn_imp = QPushButton("JSON 임포트")
-        btn_imp.clicked.connect(self._import_records_json)
-        log_btns.addWidget(btn_imp)
-
-        btn_del = QPushButton("선택 삭제")
+        log_btns.setSpacing(4)
+        btn_del = QPushButton("선택 기록 삭제")
         btn_del.clicked.connect(self._delete_selected_record)
         log_btns.addWidget(btn_del)
 
@@ -1422,7 +1576,7 @@ class MapAiCoachPanel(QWidget):
         tll.addLayout(log_btns)
 
         self.rec_table = QTableWidget(0, 5)
-        self.rec_table.setHorizontalHeaderLabels(["스테이지", "결과", "편성", "원인/출처", "ID"])
+        self.rec_table.setHorizontalHeaderLabels(["스테이지", "결과", "편성", "제출자", "ID"])
         self.rec_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.rec_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.rec_table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -1562,6 +1716,14 @@ class MapAiCoachPanel(QWidget):
             "편성을 먼저 구성한 뒤 <b style='color:#7dd3fc;'>[내 편성 배치 추천]</b>을 누르면 최적 타일과 방향을 자동 배치합니다.</span>"
         )
 
+    def _effective_sim_roster(self) -> UserRoster:
+        """Return exact predefined `(phase, level)` roster on fixed story stages, else user roster."""
+        if self._current_stage is not None and self._current_stage.is_predefined and self._current_stage.predefined_units:
+            pre_r = build_predefined_roster(self._current_stage)
+            if pre_r is not None:
+                return pre_r
+        return self.roster
+
     def _sync_action_buttons(self) -> None:
         has_stage = self._current_stage is not None
         has_squad = bool(self._custom_squad)
@@ -1570,6 +1732,83 @@ class MapAiCoachPanel(QWidget):
         self.btn_mark_clear.setEnabled(has_stage and has_squad)
         self.btn_mark_fail.setEnabled(has_stage and has_squad)
         self.btn_run_sim.setEnabled(has_stage and (has_placed or has_squad))
+        if hasattr(self, "btn_opt_sim"):
+            self.btn_opt_sim.setEnabled(has_stage and (has_placed or has_squad))
+
+    def _load_predefined_stage_defaults(self, stage: StageProfile) -> None:
+        """Auto-populate official predefined story operators & pre-deployed units on fixed stages."""
+        if self.loadout_engine is None or not stage.is_predefined or not stage.predefined_units:
+            return
+        pre_roster = build_predefined_roster(stage) or self.roster
+        non_hidden = [pu for pu in stage.predefined_units if not pu.hidden]
+        src_units = non_hidden if any(not pu.pre_deployed for pu in non_hidden) else list(stage.predefined_units)
+
+        lo_by_cs = {(lo.operator.char_id, lo.skill_slot): lo for lo in self.loadout_engine.bundle.loadouts}
+        lo_by_c: dict[str, OperatorLoadout] = {}
+        for lo in self.loadout_engine.bundle.loadouts:
+            lo_by_c.setdefault(lo.operator.char_id, lo)
+
+        seen_chars: set[str] = set()
+        squad_los: list[OperatorLoadout] = []
+        pre_placed: list[TilePlacementHint] = []
+        spec_labels: list[str] = []
+
+        for pu in src_units:
+            lo = lo_by_cs.get((pu.char_id, pu.skill_slot)) or lo_by_c.get(pu.char_id)
+            if lo is None:
+                continue
+            if pu.char_id not in seen_chars:
+                seen_chars.add(pu.char_id)
+                squad_los.append(lo)
+                spec_labels.append(f"{lo.operator.name}(E{pu.phase} Lv{pu.level})")
+            if pu.pre_deployed and pu.row >= 0 and pu.col >= 0:
+                h = create_manual_placement_hint(
+                    stage,
+                    lo,
+                    pu.row,
+                    pu.col,
+                    pu.direction,
+                    roster=pre_roster,
+                    reason="스토리 사전 배치 (고정)",
+                )
+                pre_placed.append(
+                    TilePlacementHint(
+                        row=h.row,
+                        col=h.col,
+                        direction=h.direction,
+                        loadout=h.loadout,
+                        role_tag=h.role_tag,
+                        reason=h.reason,
+                        base_range_cells=h.base_range_cells,
+                        skill_range_cells=h.skill_range_cells,
+                        base_range_id=h.base_range_id,
+                        skill_range_label=h.skill_range_label,
+                        is_token=False,
+                        uses_deploy_limit=True,
+                        pre_deployed=True,
+                    )
+                )
+
+        if not squad_los:
+            return
+        self._custom_squad = squad_los
+        self._active_placements = pre_placed
+        self._populate_squad_table()
+        self._sync_action_buttons()
+        self._emit_active_placements()
+        self._emit_squad_dock()
+        preview = ", ".join(spec_labels[:8]) + ("..." if len(spec_labels) > 8 else "")
+        self.simplex_browser.setHtml(
+            f"<div style='color:#fbbf24;font-weight:700;font-size:12px;'>"
+            f"[{html.escape(stage.code)}] 공식 고정 편성 스테이지 ({len(squad_los)}명 자동 로드)</div>"
+            f"<div style='color:#cbd5e1;font-size:11px;margin-top:3px;'>{html.escape(preview)}</div>"
+            f"<div style='color:#7dd3fc;font-size:11px;margin-top:4px;'>"
+            f"하단 편성 바에서 직접 드래그 배치하거나, <b>[🎯 시뮬 배치 최적화]</b> 또는 <b>[AI 편성·배치 추천]</b>을 눌러 "
+            f"클리어 검증 배치를 자동 탐색할 수 있습니다.</div>"
+        )
+        self.status_message.emit(
+            f"[{stage.code}] 공식 고정 편성 {len(squad_los)}명 로드 완료 (사전 배치 {len(pre_placed)}명)"
+        )
 
     def set_stage(self, stage: StageProfile | None, *, auto_recommend: bool = False) -> None:
         self._stop_and_clear_sim()
@@ -1579,6 +1818,8 @@ class MapAiCoachPanel(QWidget):
         self._custom_squad = []
         self._active_placements = []
         self._retreat_policies = {}
+        self._skill_timings = {}
+        self._redeploy_targets = {}
         self._selected_cell = None
         if hasattr(self, "btn_place_tile"):
             self.btn_place_tile.setEnabled(False)
@@ -1593,6 +1834,8 @@ class MapAiCoachPanel(QWidget):
             return
         self.pattern_highlights_ready.emit([])
         self._refresh_pattern_analysis_for_current()
+        if stage.is_predefined and stage.predefined_units:
+            self._load_predefined_stage_defaults(stage)
         if auto_recommend:
             self.run_min_spec_for_current()
 
@@ -1626,7 +1869,9 @@ class MapAiCoachPanel(QWidget):
             )
         else:
             self._active_placements = []
-        self._retreat_policies = {}
+        self._retreat_policies = dict(rec.retreat_policies)
+        self._skill_timings = dict(rec.skill_timings)
+        self._redeploy_targets = dict(rec.redeploy_targets)
         self._sync_action_buttons()
         self.simplex_browser.setHtml(
             format_simplex_dashboard_html(
@@ -1723,7 +1968,7 @@ class MapAiCoachPanel(QWidget):
         if lo is None:
             return [], [], ""
         hint = create_manual_placement_hint(
-            self._current_stage, lo, row, col, direction, roster=self.roster
+            self._current_stage, lo, row, col, direction, roster=self._effective_sim_roster()
         )
         sk = f"S{lo.skill_slot}" if lo.skill_slot > 0 else "평타"
         return list(hint.base_range_cells), list(hint.skill_range_cells), f"{lo.operator.name} {sk}"
@@ -1776,7 +2021,7 @@ class MapAiCoachPanel(QWidget):
 
         d_idx = int(direction) % 4
         new_hint = create_manual_placement_hint(
-            self._current_stage, lo, row, col, d_idx, roster=self.roster
+            self._current_stage, lo, row, col, d_idx, roster=self._effective_sim_roster()
         )
 
         old_rc: tuple[int, int] | None = None
@@ -1785,11 +2030,23 @@ class MapAiCoachPanel(QWidget):
                 old_rc = (p.row, p.col)
                 break
 
+        evicted_owner_rcs: set[tuple[int, int]] = set()
+        evicted_owner_cids: set[str] = set()
+        for p in self._active_placements:
+            if not p.is_token and (p.row, p.col) == (row, col) and p.loadout.operator.char_id != cid:
+                evicted_owner_rcs.add((p.row, p.col))
+                evicted_owner_cids.add(p.loadout.operator.char_id)
+
         filtered: list[TilePlacementHint] = []
         for p in self._active_placements:
             if not p.is_token and p.loadout.operator.char_id == cid:
                 continue
-            if p.is_token and old_rc is not None and p.owner_rc == old_rc:
+            if p.is_token and (
+                (old_rc is not None and p.owner_rc == old_rc)
+                or p.loadout.operator.char_id == cid
+                or (p.owner_rc in evicted_owner_rcs)
+                or (p.loadout.operator.char_id in evicted_owner_cids)
+            ):
                 continue
             if (p.row, p.col) == (row, col):
                 continue
@@ -1799,6 +2056,10 @@ class MapAiCoachPanel(QWidget):
 
         if old_rc is not None and old_rc in self._retreat_policies:
             self._retreat_policies[(row, col)] = self._retreat_policies.pop(old_rc)
+        if old_rc is not None and old_rc in self._skill_timings:
+            self._skill_timings[(row, col)] = self._skill_timings.pop(old_rc)
+        if old_rc is not None and old_rc in self._redeploy_targets:
+            self._redeploy_targets[(row, col)] = self._redeploy_targets.pop(old_rc)
 
         self._stop_and_clear_sim()
         self._reevaluate_custom_squad()
@@ -1904,7 +2165,7 @@ class MapAiCoachPanel(QWidget):
 
         d_idx = int(self.manual_dir_combo.currentData() or 0)
         new_hint = create_manual_placement_hint(
-            self._current_stage, lo, cell.row, cell.col, d_idx, roster=self.roster
+            self._current_stage, lo, cell.row, cell.col, d_idx, roster=self._effective_sim_roster()
         )
 
         # Remove previous placement of this same operator (and any tokens owned by its old tile)
@@ -1914,11 +2175,23 @@ class MapAiCoachPanel(QWidget):
                 old_rc = (p.row, p.col)
                 break
 
+        evicted_owner_rcs: set[tuple[int, int]] = set()
+        evicted_owner_cids: set[str] = set()
+        for p in self._active_placements:
+            if not p.is_token and (p.row, p.col) == (cell.row, cell.col) and p.loadout.operator.char_id != cid:
+                evicted_owner_rcs.add((p.row, p.col))
+                evicted_owner_cids.add(p.loadout.operator.char_id)
+
         filtered: list[TilePlacementHint] = []
         for p in self._active_placements:
             if not p.is_token and p.loadout.operator.char_id == cid:
                 continue
-            if p.is_token and old_rc is not None and p.owner_rc == old_rc:
+            if p.is_token and (
+                (old_rc is not None and p.owner_rc == old_rc)
+                or p.loadout.operator.char_id == cid
+                or (p.owner_rc in evicted_owner_rcs)
+                or (p.loadout.operator.char_id in evicted_owner_cids)
+            ):
                 continue
             # Also evict any operator/token currently occupying the target tile
             if (p.row, p.col) == (cell.row, cell.col):
@@ -1930,6 +2203,10 @@ class MapAiCoachPanel(QWidget):
 
         if old_rc is not None and old_rc in self._retreat_policies:
             self._retreat_policies[(cell.row, cell.col)] = self._retreat_policies.pop(old_rc)
+        if old_rc is not None and old_rc in self._skill_timings:
+            self._skill_timings[(cell.row, cell.col)] = self._skill_timings.pop(old_rc)
+        if old_rc is not None and old_rc in self._redeploy_targets:
+            self._redeploy_targets[(cell.row, cell.col)] = self._redeploy_targets.pop(old_rc)
 
         self._stop_and_clear_sim()
         self._reevaluate_custom_squad()
@@ -1951,7 +2228,7 @@ class MapAiCoachPanel(QWidget):
         rec = self.controller.recommend_placements_for_loadouts(
             self._current_stage,
             self._custom_squad,
-            roster=self.roster,
+            roster=self._effective_sim_roster(),
             cost_mode=str(cost_mode),
             mc_samples=6,
         )
@@ -1961,11 +2238,13 @@ class MapAiCoachPanel(QWidget):
                 self._current_stage,
                 rec.placements,
                 stage_repo=self.repo,
-                roster=self.roster,
+                roster=self._effective_sim_roster(),
             )
         else:
             self._active_placements = []
-        self._retreat_policies = {}
+        self._retreat_policies = dict(rec.retreat_policies)
+        self._skill_timings = dict(rec.skill_timings)
+        self._redeploy_targets = dict(rec.redeploy_targets)
         self._sync_action_buttons()
         self.simplex_browser.setHtml(
             format_simplex_dashboard_html(
@@ -2042,6 +2321,8 @@ class MapAiCoachPanel(QWidget):
         ]
         if rc is not None:
             self._retreat_policies.pop(rc, None)
+            self._skill_timings.pop(rc, None)
+            self._redeploy_targets.pop(rc, None)
         self._stop_and_clear_sim()
         self._reevaluate_custom_squad()
         self._populate_squad_table()
@@ -2054,6 +2335,8 @@ class MapAiCoachPanel(QWidget):
         self._custom_squad = []
         self._active_placements = []
         self._retreat_policies = {}
+        self._skill_timings = {}
+        self._redeploy_targets = {}
         self.squad_table.setRowCount(0)
         self.simplex_browser.setHtml(self._default_idle_html())
         self._sync_action_buttons()
@@ -2062,9 +2345,12 @@ class MapAiCoachPanel(QWidget):
         self.status_message.emit("현재 편성과 배치를 초기화했습니다.")
 
     def _refresh_model_badge(self) -> None:
-        records = self.clear_store.load_all()
+        all_records = self.clear_store.load_all(include_excluded=True)
+        records, _ = self.clear_store.load_for_training()
+        excluded_cnt = len(all_records) - len(records)
         clears = sum(1 for r in records if r.cleared)
         fails = len(records) - clears
+        excl_txt = f" · 제외 {excluded_cnt}건" if excluded_cnt > 0 else ""
         roster_mode = (
             f"보유 필터 ON({sum(1 for e in self.roster.entries.values() if e.owned)}명)"
             if self.roster.restrict_to_owned
@@ -2076,12 +2362,12 @@ class MapAiCoachPanel(QWidget):
         mm = self.controller.model_manager
         if mm.trained_record_count > 0:
             self.model_badge.setText(
-                f"심플렉스 트랜스포머 학습됨 · 기록 {len(records)}건 (성공 {clears}/실패 {fails} · "
+                f"심플렉스 트랜스포머 학습됨 · 신뢰 {len(records)}건 (성공 {clears}/실패 {fails}{excl_txt} · "
                 f"적합도 {mm.last_accuracy*100:.0f}%) · 로스터: {roster_mode}"
             )
         else:
             self.model_badge.setText(
-                f"심플렉스 트랜스포머 [물리 초기값] · 기록 {len(records)}건 (성공 {clears}/실패 {fails}) · 로스터: {roster_mode}"
+                f"심플렉스 트랜스포머 [물리 초기값] · 신뢰 {len(records)}건 (성공 {clears}/실패 {fails}{excl_txt}) · 로스터: {roster_mode}"
             )
 
     # ------------------------------------------------------------------ Min-Spec Recommendation
@@ -2116,26 +2402,44 @@ class MapAiCoachPanel(QWidget):
         self.btn_run_rec.setEnabled(True)
         self._current_rec = rec
         self._custom_squad = [m.loadout for m in rec.members]
-        if self._current_stage is not None and rec.placements:
+        if rec.is_predefined_stage or rec.sim_verified_stars >= 0:
+            self._active_placements = list(rec.placements)
+        elif self._current_stage is not None and rec.placements:
             self._active_placements = compute_default_deploy_order(
                 self._current_stage,
                 rec.placements,
                 stage_repo=self.repo,
-                roster=self.roster,
+                roster=self._effective_sim_roster(),
             )
         else:
             self._active_placements = list(rec.placements)
-        self._retreat_policies = {}
+        self._retreat_policies = dict(rec.retreat_policies)
+        self._skill_timings = dict(rec.skill_timings)
+        self._redeploy_targets = dict(rec.redeploy_targets)
         self._sync_action_buttons()
 
-        self.simplex_browser.setHtml(
-            format_simplex_dashboard_html(
-                rec.evaluation,
-                total_spec_cost=rec.total_spec_cost,
-                member_count=len(rec.members),
-                avg_rarity=rec.avg_rarity,
-            )
+        dash_html = format_simplex_dashboard_html(
+            rec.evaluation,
+            total_spec_cost=rec.total_spec_cost,
+            member_count=len(rec.members),
+            avg_rarity=rec.avg_rarity,
         )
+        if rec.is_predefined_stage:
+            star_badge = (
+                f" · <span style='color:#34d399;'>시뮬레이션 {rec.sim_verified_stars}★ 배치 검증 완료</span>"
+                if rec.sim_verified_stars >= 3
+                else (
+                    f" · <span style='color:#fbbf24;'>시뮬레이션 {rec.sim_verified_stars}★ 배치 탐색됨</span>"
+                    if rec.sim_verified_stars >= 1
+                    else ""
+                )
+            )
+            dash_html = (
+                f"<div style='color:#fbbf24;font-weight:700;font-size:11px;margin-bottom:4px;'>"
+                f"★ 공식 고정 편성 스테이지 ({len(rec.members)}명 고정 스펙 적용){star_badge}</div>"
+                + dash_html
+            )
+        self.simplex_browser.setHtml(dash_html)
         self._populate_squad_table()
 
         self._emit_active_placements()
@@ -2182,13 +2486,19 @@ class MapAiCoachPanel(QWidget):
             spec_str = f"{sk} · DP{op.cost}"
             u_row = max(0, (rows_cnt - 1) - p.row) if rows_cnt else p.row
             pos_txt = f"({p.col},{u_row}) {DIR_LABELS[p.direction % 4].split()[0]}"
+            rd_hint = self._redeploy_targets.get((p.row, p.col))
+            rd_tip = ""
+            if rd_hint is not None:
+                u_row_rd = max(0, (rows_cnt - 1) - rd_hint.row) if rows_cnt else rd_hint.row
+                pos_txt = f"({p.col},{u_row})→({rd_hint.col},{u_row_rd})"
+                rd_tip = f" · 2차 이동 재배치: ({rd_hint.col},{u_row_rd}) {DIR_LABELS[rd_hint.direction % 4].split()[0]}"
             table_rows.append(
                 (
                     [f"#{order_num}", f"{op.name}", spec_str, p.role_tag, pos_txt],
                     ("op", op.char_id, (p.row, p.col)),
                     False,
                     False,
-                    f"{op.name} ({op.rarity}★) {sk} · 배치 이유: {p.reason}",
+                    f"{op.name} ({op.rarity}★) {sk} · 재배치 {op.respawn_time}s · 배치 이유: {p.reason}{rd_tip}",
                 )
             )
             for tp in tok_by_owner.get((p.row, p.col), []):
@@ -2261,20 +2571,22 @@ class MapAiCoachPanel(QWidget):
                 self.squad_table.setItem(r_idx, c_idx, it)
 
             if is_tok_row:
-                tok_it = QTableWidgetItem("소환연동")
-                tok_it.setTextAlignment(Qt.AlignCenter)
-                tok_it.setForeground(QColor("#64748b"))
-                tok_it.setData(Qt.UserRole, meta)
-                self.squad_table.setItem(r_idx, 5, tok_it)
+                for col_i, lbl_t in ((5, "소환연동"), (6, "—")):
+                    tok_it = QTableWidgetItem(lbl_t)
+                    tok_it.setTextAlignment(Qt.AlignCenter)
+                    tok_it.setForeground(QColor("#64748b"))
+                    tok_it.setData(Qt.UserRole, meta)
+                    self.squad_table.setItem(r_idx, col_i, tok_it)
             elif is_unplaced or rc_data is None:
-                unp_it = QTableWidgetItem("대기")
-                unp_it.setTextAlignment(Qt.AlignCenter)
-                unp_it.setForeground(QColor("#64748b"))
-                unp_it.setData(Qt.UserRole, meta)
-                self.squad_table.setItem(r_idx, 5, unp_it)
+                for col_i, lbl_u in ((5, "대기"), (6, "—")):
+                    unp_it = QTableWidgetItem(lbl_u)
+                    unp_it.setTextAlignment(Qt.AlignCenter)
+                    unp_it.setForeground(QColor("#64748b"))
+                    unp_it.setData(Qt.UserRole, meta)
+                    self.squad_table.setItem(r_idx, col_i, unp_it)
             else:
                 cb = QComboBox()
-                cb.setStyleSheet("QComboBox { font-size:11px; padding:1px 4px; }")
+                cb.setStyleSheet("QComboBox { font-size:10px; padding:1px 3px; }")
                 cur_pol = self._retreat_policies.get(rc_data, "auto")
                 cur_i = 0
                 for idx_p, (p_key, p_lbl) in enumerate(RETREAT_POLICY_OPTIONS):
@@ -2287,12 +2599,29 @@ class MapAiCoachPanel(QWidget):
                 )
                 self.squad_table.setCellWidget(r_idx, 5, cb)
 
+                cb_sk = QComboBox()
+                cb_sk.setStyleSheet("QComboBox { font-size:10px; padding:1px 3px; }")
+                cur_tm = self._skill_timings.get(rc_data, "auto")
+                cur_sk_i = 0
+                for idx_t, (t_key, t_lbl) in enumerate(SKILL_TIMING_OPTIONS):
+                    cb_sk.addItem(t_lbl, t_key)
+                    if t_key == cur_tm:
+                        cur_sk_i = idx_t
+                cb_sk.setCurrentIndex(cur_sk_i)
+                cb_sk.currentIndexChanged.connect(
+                    lambda _i, rc=rc_data, box=cb_sk: self._on_skill_timing_changed(rc, str(box.currentData() or "auto"))
+                )
+                self.squad_table.setCellWidget(r_idx, 6, cb_sk)
+
         if sel_row_idx >= 0:
             self.squad_table.selectRow(sel_row_idx)
         self._emit_squad_dock()
 
     def _on_retreat_policy_changed(self, rc: tuple[int, int], policy: str) -> None:
         self._retreat_policies[rc] = policy
+
+    def _on_skill_timing_changed(self, rc: tuple[int, int], timing: str) -> None:
+        self._skill_timings[rc] = timing
 
     def _move_selected_deploy_order(self, delta: int) -> None:
         row = self.squad_table.currentRow()
@@ -2380,7 +2709,7 @@ class MapAiCoachPanel(QWidget):
             return
         self.btn_refresh_al.setEnabled(False)
         self.btn_refresh_al.setText("계산 중...")
-        records = self.clear_store.load_all()
+        records, _ = self.clear_store.load_for_training()
         worker = _ActiveQueryWorker(self.controller, records, self.roster, self._current_stage)
         worker.finished_queries.connect(self._on_queries_ready)
         worker.failed.connect(self._on_queries_failed)
@@ -2586,15 +2915,15 @@ class MapAiCoachPanel(QWidget):
     def retrain_model(self) -> None:
         if self.controller is None:
             return
-        records = self.clear_store.load_all()
+        records, c_weights = self.clear_store.load_for_training()
         if not records:
             self.controller.model_manager.reset_to_physics_prior()
             self._refresh_model_badge()
-            self.status_message.emit("누적 기록이 없어 물리 초기값으로 유지됩니다.")
+            self.status_message.emit("학습 가능한 신뢰 기록이 없어 물리 초기값으로 초기화했습니다.")
             return
         self.btn_retrain.setEnabled(False)
         self.btn_retrain.setText("학습 중...")
-        worker = _TrainWorker(self.controller, records, self.roster)
+        worker = _TrainWorker(self.controller, records, self.roster, contributor_weights=c_weights)
         worker.finished_train.connect(self._on_train_finished)
         worker.failed.connect(self._on_train_failed)
         self._train_worker = worker
@@ -2621,8 +2950,146 @@ class MapAiCoachPanel(QWidget):
         self.btn_retrain.setText("모델 재학습")
         self.status_message.emit(f"모델 학습 실패: {err}")
 
+    def _save_local_contributor_name(self) -> None:
+        if not hasattr(self, "local_name_edit"):
+            return
+        txt = self.local_name_edit.text().strip()
+        if not txt:
+            return
+        prof = self.clear_store.set_local_profile(display_name=txt)
+        self._refresh_contributors_table(run_physics_audit=False)
+        self.status_message.emit(f"로컬 제출자 이름 저장: {prof.display_name} ({prof.contributor_id})")
+
+    def _selected_contributor_id(self) -> str | None:
+        if not hasattr(self, "contrib_table"):
+            return None
+        row = self.contrib_table.currentRow()
+        if row < 0:
+            return None
+        it = self.contrib_table.item(row, 0)
+        if it is None:
+            return None
+        cid = str(it.data(Qt.UserRole) or "").strip()
+        return cid or None
+
+    def _refresh_contributors_table(self, *, run_physics_audit: bool = False) -> None:
+        if not hasattr(self, "contrib_table"):
+            return
+        outlier_fn = None
+        if run_physics_audit and self.controller is not None:
+            st_cache: dict[str, StageProfile | None] = {}
+            lo_map = self.controller.loadout_by_id
+
+            def _check_outlier(rec: ClearRecord) -> bool:
+                st_obj = st_cache.get(rec.stage_id)
+                if rec.stage_id not in st_cache:
+                    try:
+                        st_obj = self.repo.load_stage(rec.stage_id)
+                    except Exception:
+                        st_obj = None
+                    st_cache[rec.stage_id] = st_obj
+                if st_obj is None:
+                    return False
+                return is_record_physics_outlier(rec, st_obj, lo_map)
+
+            outlier_fn = _check_outlier
+
+        items = self.clear_store.list_contributors(outlier_checker=outlier_fn)
+        st_labels = {"trusted": "신뢰", "quarantined": "격리(제외)", "blocked": "차단"}
+        st_colors = {"trusted": "#34d399", "quarantined": "#fbbf24", "blocked": "#fb7185"}
+        susp_colors = {"정상": "#94a3b8", "검토 권장": "#fbbf24", "의심 높음": "#fb7185"}
+
+        self.contrib_table.setRowCount(len(items))
+        for r_idx, c in enumerate(items):
+            name_txt = f"{c.display_name} ({c.contributor_id[:10]})" if c.display_name != c.contributor_id else c.contributor_id
+            status_txt = st_labels.get(c.status, c.status)
+            if c.status == "trusted" and c.trust_weight < 0.99:
+                status_txt = f"신뢰({c.trust_weight:.1f})"
+            cnt_txt = f"{c.total_records}건 ({c.clear_count}/{c.fail_count})"
+            diag_txt = c.suspect_label
+            if c.self_contradictions > 0 or c.physics_outliers > 0:
+                diag_txt = f"{c.suspect_label} (모순{c.self_contradictions}/이상{c.physics_outliers})"
+            tip = (
+                f"제출자 ID: {c.contributor_id}\n샤드: {c.shard_path}\n"
+                f"상태: {status_txt} · 가중치 {c.trust_weight:.2f}\n"
+                f"기록: {c.total_records}건 (성공 {c.clear_count}, 실패 {c.fail_count}, 스테이지 {c.unique_stages}종)\n"
+                f"사유: {c.reason or '-'}"
+            )
+            for c_idx, txt in enumerate((name_txt, status_txt, cnt_txt, diag_txt)):
+                it = QTableWidgetItem(txt)
+                it.setToolTip(tip)
+                it.setData(Qt.UserRole, c.contributor_id)
+                if c_idx in (1, 2, 3):
+                    it.setTextAlignment(Qt.AlignCenter)
+                if c_idx == 1:
+                    it.setForeground(QColor(st_colors.get(c.status, "#e2e8f0")))
+                elif c_idx == 3:
+                    it.setForeground(QColor(susp_colors.get(c.suspect_label, "#94a3b8")))
+                self.contrib_table.setItem(r_idx, c_idx, it)
+        if run_physics_audit:
+            flagged = sum(1 for c in items if c.suspect_label != "정상")
+            self.status_message.emit(
+                f"제출자 이상 데이터 진단 완료: 전체 {len(items)}명 중 주의/의심 {flagged}명"
+            )
+
+    def _quarantine_selected_contributor(self) -> None:
+        cid = self._selected_contributor_id()
+        if not cid:
+            return
+        self.clear_store.quarantine_contributor(cid, reason="사용자 수동 학습 제외 (롤백)")
+        self._refresh_records_table()
+        self.status_message.emit(f"제출자 [{cid}] 학습 제외(격리) 완료 — 깨끗한 데이터로 모델 롤백 재학습 시작")
+        self.retrain_model()
+
+    def _restore_selected_contributor(self) -> None:
+        cid = self._selected_contributor_id()
+        if not cid:
+            return
+        self.clear_store.restore_contributor(cid, trust_weight=1.0, reason="사용자 신뢰 복원")
+        self._refresh_records_table()
+        self.status_message.emit(f"제출자 [{cid}] 신뢰 상태 복원 — 모델 재학습 시작")
+        self.retrain_model()
+
+    def _purge_selected_contributor(self) -> None:
+        cid = self._selected_contributor_id()
+        if not cid:
+            return
+        ans = QMessageBox.question(
+            self,
+            "제출자 차단 및 영구 삭제",
+            f"제출자 '{cid}'를 영구 차단하고 해당 샤드 파일의 모든 기록을 삭제할까요?\n"
+            "(차단된 제출자의 파일은 이후 임포트 시 자동으로 거부됩니다.)",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans != QMessageBox.Yes:
+            return
+        removed = self.clear_store.block_and_purge_contributor(cid, purge_shard=True, reason="UI 차단 및 샤드 삭제")
+        self._refresh_records_table()
+        self.status_message.emit(f"제출자 [{cid}] 차단 및 {removed}건 삭제 완료 — 모델 롤백 재학습 시작")
+        self.retrain_model()
+
+    def _export_records_bundle(self) -> None:
+        prof = self.clear_store.get_local_profile()
+        sel_cid = self._selected_contributor_id()
+        target_cid = sel_cid or prof.contributor_id
+        default_name = f"stonefish_clears_{target_cid}.json"
+        path_str, _ = QFileDialog.getSaveFileName(
+            self, "클리어 데이터 번들 익스포트", default_name, "JSON Bundle (*.json);;All Files (*)"
+        )
+        if not path_str:
+            return
+        try:
+            bundle = self.clear_store.export_bundle(Path(path_str), contributor_id=target_cid)
+            self.status_message.emit(
+                f"번들 익스포트 완료: {Path(path_str).name} ({bundle.record_count}건 · SHA-256 {bundle.sha256[:12]})"
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "익스포트 실패", str(exc))
+
     def _refresh_records_table(self) -> None:
-        records = list(reversed(self.clear_store.load_all()))
+        records = list(reversed(self.clear_store.load_all(include_excluded=True)))
+        reg = self.clear_store.load_trust_registry()
         op_names = (
             {lo.operator.char_id: lo.operator.name for lo in self.loadout_engine.bundle.loadouts}
             if self.loadout_engine is not None
@@ -2633,28 +3100,38 @@ class MapAiCoachPanel(QWidget):
             sq_txt = ", ".join(
                 f"{op_names.get(m.char_id, m.char_id)} S{m.skill_slot}" for m in rec.squad
             )
+            tr = self.clear_store.get_contributor_trust(rec.contributor_id, registry=reg)
+            is_excluded = tr.status != "trusted" or tr.trust_weight <= 0.0
             res_txt = f"성공 ({rec.stars}★)" if rec.cleared else "실패 (하한)"
-            meta_txt = rec.fail_reason or rec.source
-            vals = [rec.stage_code, res_txt, sq_txt, meta_txt, rec.record_id]
+            if is_excluded:
+                res_txt = f"[제외] {res_txt}"
+            who_txt = rec.contributor_name or rec.contributor_id
+            if rec.fail_reason:
+                who_txt = f"{who_txt} · {rec.fail_reason}"
+            vals = [rec.stage_code, res_txt, sq_txt, who_txt, rec.record_id]
             for c_idx, txt in enumerate(vals):
                 it = QTableWidgetItem(txt)
-                if c_idx == 1:
+                if is_excluded:
+                    it.setForeground(QColor("#64748b"))
+                elif c_idx == 1:
                     it.setTextAlignment(Qt.AlignCenter)
                     it.setForeground(QColor("#34d399") if rec.cleared else QColor("#fb7185"))
                 self.rec_table.setItem(r_idx, c_idx, it)
+        self._refresh_contributors_table(run_physics_audit=False)
         self._refresh_model_badge()
 
     def _import_records_json(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
-            self, "클리어/실패 기록 JSON 선택", "", "JSON Files (*.json *.jsonl);;All Files (*)"
+            self, "클리어/실패 번들(JSON) 또는 샤드(JSONL) 선택", "", "JSON Files (*.json *.jsonl);;All Files (*)"
         )
         if not path_str:
             return
         try:
-            added = self.clear_store.import_json(Path(path_str))
+            rep = self.clear_store.import_bundle(Path(path_str))
             self._refresh_records_table()
-            self.status_message.emit(f"기록 {added}건 임포트 완료 — 모델 재학습 시작")
-            self.retrain_model()
+            self.status_message.emit(f"임포트 완료 [{rep.batch_id}]: {rep.summary_kr}")
+            if rep.imported_count > 0:
+                self.retrain_model()
         except Exception as exc:
             QMessageBox.warning(self, "임포트 실패", str(exc))
 
@@ -2801,7 +3278,7 @@ class MapAiCoachPanel(QWidget):
         if self._pattern_codebook is None:
             self._load_or_build_codebook(force=False)
             return
-        records = self.clear_store.load_all()
+        records, _ = self.clear_store.load_for_training()
         res: PatternInferredRecommendation = infer_squad_from_patterns(
             self._current_stage,
             self._pattern_codebook,
@@ -2837,6 +3314,8 @@ class MapAiCoachPanel(QWidget):
             roster=self.roster,
         )
         self._retreat_policies = {}
+        self._skill_timings = {}
+        self._redeploy_targets = {}
         self._reevaluate_custom_squad()
         self._populate_squad_table()
         self._sync_action_buttons()
@@ -2876,6 +3355,8 @@ class MapAiCoachPanel(QWidget):
         self._sim_seq += 1
         seq = self._sim_seq
         self.btn_run_sim.setEnabled(False)
+        if hasattr(self, "btn_opt_sim"):
+            self.btn_opt_sim.setEnabled(False)
         self.sim_panel.setVisible(True)
         self.sim_verdict_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:700; border:none;")
         self.sim_verdict_lbl.setText(f"[{self._current_stage.code}] 0.2초 틱 전투 시뮬레이션 실행 중...")
@@ -2885,20 +3366,92 @@ class MapAiCoachPanel(QWidget):
             self._current_stage,
             list(self._active_placements),
             self.repo,
-            self.roster,
+            self._effective_sim_roster(),
             seq,
             respect_input_order=True,
             retreat_policies=self._retreat_policies,
+            skill_timings=self._skill_timings,
+            redeploy_targets=self._redeploy_targets,
         )
         worker.finished_sim.connect(self._on_sim_ready)
         worker.failed.connect(self._on_sim_failed)
         self._sim_worker = worker
         worker.start()
 
+    def run_sim_placement_optimization(self) -> None:
+        """Run failure-guided simulation placement search on the active squad & apply best layout."""
+        if self._current_stage is None:
+            return
+        # If squad exists without placements yet (e.g. freshly opened predefined stage), seed heuristic placement first
+        if not self._active_placements and self._custom_squad:
+            self.recommend_placements_for_custom_squad()
+        elif self._custom_squad:
+            # Ensure all squad members (e.g. unplaced cards alongside pre-deployed characterInsts) are placed before optimizing
+            placed_cids = {p.loadout.operator.char_id for p in self._active_placements if not p.is_token}
+            unplaced_los = [lo for lo in self._custom_squad if lo.operator.char_id not in placed_cids]
+            if unplaced_los and self.controller is not None:
+                eff_r = self._effective_sim_roster()
+                _, add_members, _, _ = self.controller.evaluate_loadouts(
+                    self._current_stage, unplaced_los, roster=eff_r, mc_samples=2
+                )
+                extra_pl = recommend_tile_placements(self._current_stage, add_members)
+                occ = {(p.row, p.col) for p in self._active_placements}
+                for ep in extra_pl:
+                    if (ep.row, ep.col) not in occ:
+                        self._active_placements.append(ep)
+                        occ.add((ep.row, ep.col))
+        if not self._active_placements:
+            self.status_message.emit("먼저 편성을 구성하거나 [AI 편성·배치 추천]을 실행해 주세요.")
+            return
+
+        self._sim_timer.stop()
+        self._sim_seq += 1
+        seq = self._sim_seq
+        self.btn_run_sim.setEnabled(False)
+        if hasattr(self, "btn_opt_sim"):
+            self.btn_opt_sim.setEnabled(False)
+        self.sim_panel.setVisible(True)
+        self.sim_verdict_lbl.setStyleSheet("color:#a5b4fc; font-size:11px; font-weight:700; border:none;")
+        self.sim_verdict_lbl.setText(
+            f"[{self._current_stage.code}] 시뮬레이션 피드백 기반 배치·퇴각·재배치·스킬 타이밍 탐색 중..."
+        )
+        self.sim_events_lbl.setText("")
+
+        worker = _OptimizePlacementWorker(
+            self._current_stage,
+            list(self._active_placements),
+            self.repo,
+            self._effective_sim_roster(),
+            seq,
+            retreat_policies=self._retreat_policies,
+            skill_timings=self._skill_timings,
+            redeploy_targets=self._redeploy_targets,
+            max_evals=48,
+        )
+        worker.finished_opt.connect(self._on_opt_ready)
+        worker.failed.connect(self._on_sim_failed)
+        self._opt_worker = worker
+        worker.start()
+
+    def _on_opt_ready(self, seq: int, opt: PlacementOptimizationResult) -> None:
+        if seq != self._sim_seq:
+            return
+        self._active_placements = list(opt.placements)
+        self._retreat_policies = dict(opt.retreat_policies)
+        self._skill_timings = dict(opt.skill_timings)
+        self._redeploy_targets = dict(opt.redeploy_targets)
+        self._populate_squad_table()
+        self._emit_active_placements()
+        self._emit_squad_dock()
+        self._sync_action_buttons()
+        self._on_sim_ready(seq, opt.sim_result)
+        self.sim_verdict_lbl.setText(opt.summary_kr)
+        self.status_message.emit(f"[{opt.sim_result.stage_code}] {opt.summary_kr}")
+
     def _on_sim_ready(self, seq: int, res: BattleSimResult) -> None:
         if seq != self._sim_seq:
             return
-        self.btn_run_sim.setEnabled(True)
+        self._sync_action_buttons()
         self._sim_result = res
         self._sim_frame_idx = 0
         self.sim_panel.setVisible(True)
@@ -2948,7 +3501,7 @@ class MapAiCoachPanel(QWidget):
     def _on_sim_failed(self, seq: int, err: str) -> None:
         if seq != self._sim_seq:
             return
-        self.btn_run_sim.setEnabled(bool(self._active_placements))
+        self._sync_action_buttons()
         self.sim_verdict_lbl.setStyleSheet("color:#fb7185; font-size:11px; font-weight:700; border:none;")
         self.sim_verdict_lbl.setText(f"시뮬레이션 오류: {err}")
 

@@ -329,14 +329,20 @@ class StageRecommender:
         return norm_scores, meta_out
 
     def _score_learned_from_clears(
-        self, stage: StageProfile, records: list[ClearRecord]
+        self,
+        stage: StageProfile,
+        records: list[ClearRecord],
+        contributor_weights: dict[str, float] | None = None,
     ) -> tuple[np.ndarray, float, int, dict[int, list[str]]]:
-        """Learn loadout affinity from actual clear records (direct + substitute + cross-stage transfer)."""
+        """Learn loadout affinity from actual trusted clear records (direct + substitute + cross-stage transfer)."""
+        from src.clear_records import sanitize_contributor_id
+
         bundle = self.loadout_engine.bundle
         n_lo = len(bundle.loadouts)
         id_to_idx = {lid: i for i, lid in enumerate(bundle.loadout_ids)}
         learned = np.zeros(n_lo, dtype=np.float64)
         learned_reasons: dict[int, list[str]] = {}
+        cw_map = contributor_weights or {}
 
         if not records:
             return learned, 0.0, 0, learned_reasons
@@ -369,7 +375,11 @@ class StageRecommender:
                     continue
                 stage_sim = (stage_sim ** 3) * 0.45  # dampen transfer relative to direct clears
 
-            q_w = rec.quality_weight() * stage_sim
+            cid_norm = sanitize_contributor_id(rec.contributor_id, fallback="local")
+            c_w = float(cw_map.get(cid_norm, cw_map.get(rec.contributor_id, 1.0)))
+            if c_w <= 0.0:
+                continue
+            q_w = rec.quality_weight() * stage_sim * c_w
             effective_evidence += q_w
 
             for member in rec.squad:
@@ -484,10 +494,10 @@ class StageRecommender:
             if isinstance(stage_or_query, StageProfile)
             else self.stage_repo.load_stage(stage_or_query)
         )
-        records = self.clear_store.load_all()
+        records, c_weights = self.clear_store.load_for_training()
         phys_scores, phys_meta = self._score_physics_all(stage)
         learn_scores, alpha, direct_cnt, learn_reasons = self._score_learned_from_clears(
-            stage, records
+            stage, records, contributor_weights=c_weights
         )
         final_scores = (1.0 - alpha) * phys_scores + alpha * learn_scores
 

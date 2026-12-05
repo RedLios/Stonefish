@@ -26,6 +26,8 @@ class RosterEntry(BaseModel):
     owned: bool = Field(default=True)
     phase: int = Field(default=2, ge=0, le=2)
     level: int = Field(default=90, ge=1, le=90)
+    favor_percent: int = Field(default=100, ge=0, le=100)
+    skill_level: int | None = Field(default=None, ge=1, le=10)
 
 
 class UserRoster(BaseModel):
@@ -79,6 +81,8 @@ class EffectiveOperatorSpec:
     def_scale: float
     spec_cost: float  # Pure rarity-free in-game stat & power footprint (lower = weaker/lower-spec)
     accessibility_cost: float = 0.0  # Optional acquisition/raising difficulty metric (uses rarity)
+    favor_percent: int = 100
+    skill_level: int | None = None
 
 
 def compute_operator_spec_cost(op: OperatorStats, phase: int, level: int) -> float:
@@ -148,15 +152,18 @@ def resolve_operator_spec(op: OperatorStats, roster: UserRoster | None = None) -
     r = roster or UserRoster()
     avail = r.is_available(op.char_id)
     phase, level = r.effective_phase_level(op)
+    entry = r.entries.get(op.char_id)
+    favor_pct = int(entry.favor_percent) if entry is not None else 100
+    sk_lvl = entry.skill_level if entry is not None else None
 
     atk_s = hp_s = def_s = 1.0
-    if op.phases and (phase != op.max_phase or level != op.max_level):
+    if op.phases and (phase != op.max_phase or level != op.max_level or favor_pct != 100):
         try:
-            cur = op.stats_at(phase, level, 100)
+            cur = op.stats_at(phase, level, favor_pct)
             top = op.stats_at(op.max_phase, op.max_level, 100)
-            atk_s = max(0.25, min(1.0, cur["atk"] / max(1.0, top["atk"])))
-            hp_s = max(0.25, min(1.0, cur["hp"] / max(1.0, top["hp"])))
-            def_s = max(0.25, min(1.0, cur["defense"] / max(1.0, top["defense"])))
+            atk_s = max(0.20, min(1.0, cur["atk"] / max(1.0, top["atk"])))
+            hp_s = max(0.20, min(1.0, cur["hp"] / max(1.0, top["hp"])))
+            def_s = max(0.20, min(1.0, cur["defense"] / max(1.0, top["defense"])))
         except ValueError:
             pass
 
@@ -171,6 +178,8 @@ def resolve_operator_spec(op: OperatorStats, roster: UserRoster | None = None) -
         def_scale=def_s,
         spec_cost=cost,
         accessibility_cost=acc_cost,
+        favor_percent=favor_pct,
+        skill_level=sk_lvl,
     )
 
 

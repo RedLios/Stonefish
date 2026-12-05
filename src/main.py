@@ -612,7 +612,7 @@ def _cmd_stage_info(args: argparse.Namespace) -> int:
 
 def _cmd_recommend(args: argparse.Namespace) -> int:
     loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
-    store = ClearRecordStore(Path(args.records_file) if args.records_file else CLEAR_RECORDS_FILE)
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
     recommender = StageRecommender(loadout_engine, clear_store=store)
     try:
         report = recommender.recommend(
@@ -677,7 +677,7 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
 def _cmd_clear_add(args: argparse.Namespace) -> int:
     loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
-    store = ClearRecordStore(Path(args.records_file) if args.records_file else CLEAR_RECORDS_FILE)
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
 
     try:
         stage_meta = repo.resolve_stage_meta(args.stage)
@@ -726,20 +726,26 @@ def _cmd_clear_add(args: argparse.Namespace) -> int:
         auto_stable=not args.unstable,
         source=args.source,
         notes=args.notes,
+        contributor_id=getattr(args, "contributor", None) or "local",
+        contributor_name=getattr(args, "contributor_name", None) or "",
     )
-    store.add(record)
+    saved = store.add(record)
     print(
-        f"[저장 완료] id={record.record_id} | 스테이지={record.stage_code} ({record.stage_id}) | "
-        f"{record.stars}★{' [강습]' if record.challenge_mode else ''} | 가중치={record.quality_weight():.2f}"
+        f"[저장 완료] id={saved.record_id} | 제출자={saved.contributor_id} | 스테이지={saved.stage_code} ({saved.stage_id}) | "
+        f"{saved.stars}★{' [강습]' if saved.challenge_mode else ''} | 가중치={saved.quality_weight():.2f}"
     )
     print(f"  편성 ({len(members)}인): {', '.join(resolved_labels)}")
-    print(f"  파일: {store.path}")
+    print(f"  샤드 파일: {store.shard_path_for(saved.contributor_id)}")
     return 0
 
 
 def _cmd_clear_list(args: argparse.Namespace) -> int:
-    store = ClearRecordStore(Path(args.records_file) if args.records_file else CLEAR_RECORDS_FILE)
-    records = store.filter_by_stage(args.stage) if args.stage else store.load_all()
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    records = (
+        store.filter_by_stage(args.stage, include_excluded=True)
+        if args.stage
+        else store.load_all(include_excluded=True, contributor_id=getattr(args, "contributor", None))
+    )
     if not records:
         print(f"저장된 클리어 기록이 없습니다. ({store.path})")
         return 0
@@ -751,15 +757,18 @@ def _cmd_clear_list(args: argparse.Namespace) -> int:
     except Exception:
         pass
 
+    reg = store.load_trust_registry()
     print(f"=== 저장된 클리어 기록 ({len(records)}건) [{store.path}] ===")
     for r in records:
         squad_txt = ", ".join(
             f"{name_map.get(m.char_id, m.char_id)} S{m.skill_slot}{'*' if m.is_core else ''}"
             for m in r.squad
         )
+        tr = store.get_contributor_trust(r.contributor_id, registry=reg)
+        tr_tag = "" if tr.status == "trusted" else f" [{tr.status.upper()}]"
         flags = f"{r.stars}★" + (" 강습" if r.challenge_mode else "") + ("" if r.auto_stable else " 불안정")
         print(
-            f"  [{r.record_id}] {r.stage_code:<8} ({r.stage_id}) | {flags} | "
+            f"  [{r.record_id}] {r.stage_code:<8} | {r.contributor_id}{tr_tag} | {flags} | "
             f"{len(r.squad)}인 (w={r.quality_weight():.2f}) | {squad_txt}"
         )
         if r.notes:
@@ -768,12 +777,92 @@ def _cmd_clear_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_clear_delete(args: argparse.Namespace) -> int:
-    store = ClearRecordStore(Path(args.records_file) if args.records_file else CLEAR_RECORDS_FILE)
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
     if store.delete(args.record_id):
         print(f"[삭제 완료] id={args.record_id}")
         return 0
     print(f"오류: 기록을 찾을 수 없습니다: '{args.record_id}'", file=sys.stderr)
     return 1
+
+
+def _cmd_clear_export(args: argparse.Namespace) -> int:
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    out_p = Path(args.output)
+    bundle = store.export_bundle(
+        out_p,
+        contributor_id=args.contributor,
+        include_all_trusted=args.all_trusted,
+    )
+    print(
+        f"[익스포트 완료] {out_p} | 제출자={bundle.contributor_id} ({bundle.contributor_name}) | "
+        f"기록 {bundle.record_count}건 | SHA-256={bundle.sha256[:16]}..."
+    )
+    return 0
+
+
+def _cmd_clear_import(args: argparse.Namespace) -> int:
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    try:
+        rep = store.import_bundle(
+            Path(args.input),
+            contributor_override=args.contributor,
+            default_status="quarantined" if args.quarantine else "trusted",
+            allow_blocked=args.allow_blocked,
+        )
+    except Exception as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    print(f"[임포트 완료] 배치ID={rep.batch_id} | {rep.summary_kr}")
+    if rep.contributor_ids:
+        print(f"  반영 제출자: {', '.join(rep.contributor_ids)}")
+    return 0
+
+
+def _cmd_clear_contributors(args: argparse.Namespace) -> int:
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    items = store.list_contributors()
+    if not items:
+        print(f"등록된 제출자 샤드가 없습니다. ({store.path})")
+        return 0
+    print(f"=== 제출자별 클리어 데이터 샤드 ({len(items)}명) [{store.path}] ===")
+    print(f"{'제출자ID':<20}  {'이름':<12}  {'상태':<11}  {'가중치':>5}  {'기록(성공/실패)':>14}  {'이상진단':<8}  {'사유'}")
+    print("-" * 100)
+    for c in items:
+        cnt_s = f"{c.total_records} ({c.clear_count}/{c.fail_count})"
+        print(
+            f"{c.contributor_id:<20}  {c.display_name:<12}  {c.status:<11}  {c.trust_weight:>5.2f}  "
+            f"{cnt_s:>14}  {c.suspect_label:<8}  {c.reason or '-'}"
+        )
+    return 0
+
+
+def _cmd_clear_trust(args: argparse.Namespace) -> int:
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    if args.purge:
+        removed = store.block_and_purge_contributor(
+            args.contributor_id,
+            purge_shard=True,
+            reason=args.reason or "CLI 차단 및 샤드 영구 삭제",
+        )
+        print(f"[차단·삭제 완료] 제출자={args.contributor_id} | 삭제된 기록 {removed}건 (향후 임포트 자동 차단)")
+        return 0
+    ent = store.set_contributor_trust(
+        args.contributor_id,
+        status=args.status,
+        trust_weight=args.weight,
+        reason=args.reason,
+    )
+    print(
+        f"[신뢰 정책 갱신] 제출자={ent.contributor_id} | 상태={ent.status} | 가중치={ent.trust_weight:.2f} | 사유={ent.reason or '-'}"
+    )
+    return 0
+
+
+def _cmd_clear_rollback_batch(args: argparse.Namespace) -> int:
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    removed = store.rollback_import_batch(args.batch_id)
+    print(f"[배치 롤백 완료] batch_id={args.batch_id} | 제거된 기록 {removed}건")
+    return 0
 
 
 def _cmd_gui(_args: argparse.Namespace) -> int:
@@ -918,18 +1007,54 @@ def build_parser() -> argparse.ArgumentParser:
     p_cadd.add_argument("--unstable", action="store_true", help="자동 지휘 불안정 클리어 표시")
     p_cadd.add_argument("--source", default="manual", help="기록 출처 태그 (기본 manual)")
     p_cadd.add_argument("--notes", default="", help="메모/택틱 설명")
-    p_cadd.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 JSONL 파일 경로")
+    p_cadd.add_argument("--contributor", default=None, help="제출자 ID (생략 시 로컬 기기 프로필 ID 사용)")
+    p_cadd.add_argument("--contributor-name", default=None, help="제출자 표시 이름")
+    p_cadd.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
     p_cadd.set_defaults(func=_cmd_clear_add)
 
     p_clist = sub.add_parser("clear-list", help="저장된 스테이지 클리어 기록 목록 조회")
     p_clist.add_argument("--stage", default=None, help="특정 스테이지 코드/ID만 필터")
-    p_clist.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 JSONL 파일 경로")
+    p_clist.add_argument("--contributor", default=None, help="특정 제출자 ID만 필터")
+    p_clist.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
     p_clist.set_defaults(func=_cmd_clear_list)
 
     p_cdel = sub.add_parser("clear-delete", help="저장된 클리어 기록 삭제")
     p_cdel.add_argument("record_id", help="삭제할 기록의 record_id")
-    p_cdel.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 JSONL 파일 경로")
+    p_cdel.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
     p_cdel.set_defaults(func=_cmd_clear_delete)
+
+    p_cexp = sub.add_parser("clear-export", help="제출자 클리어 기록을 SHA-256 검증 번들 JSON으로 익스포트")
+    p_cexp.add_argument("output", help="저장할 번들 JSON 파일 경로")
+    p_cexp.add_argument("--contributor", default=None, help="특정 제출자 ID만 익스포트 (생략 시 내 기기 기록)")
+    p_cexp.add_argument("--all-trusted", action="store_true", help="신뢰된 모든 제출자의 기록 통합 익스포트")
+    p_cexp.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_cexp.set_defaults(func=_cmd_clear_export)
+
+    p_cimp = sub.add_parser("clear-import", help="외부 제출자 번들 JSON 또는 샤드 JSONL 임포트")
+    p_cimp.add_argument("input", help="임포트할 번들(.json) 또는 샤드(.jsonl) 경로")
+    p_cimp.add_argument("--contributor", default=None, help="제출자 ID 강제 지정")
+    p_cimp.add_argument("--quarantine", action="store_true", help="임포트 시 즉시 학습하지 않고 격리(검토 대기) 상태로 저장")
+    p_cimp.add_argument("--allow-blocked", action="store_true", help="차단된 제출자 기록도 강제 임포트")
+    p_cimp.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_cimp.set_defaults(func=_cmd_clear_import)
+
+    p_ccon = sub.add_parser("clear-contributors", help="제출자별 샤드 목록, 신뢰 상태 및 이상 데이터 진단 조회")
+    p_ccon.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_ccon.set_defaults(func=_cmd_clear_contributors)
+
+    p_ctrust = sub.add_parser("clear-trust", help="특정 제출자 학습 제외(격리/롤백)·신뢰 복원·차단/영구삭제")
+    p_ctrust.add_argument("contributor_id", help="대상 제출자 ID")
+    p_ctrust.add_argument("--status", choices=("trusted", "quarantined", "blocked"), default=None, help="신뢰 상태 변경")
+    p_ctrust.add_argument("--weight", type=float, default=None, help="학습 가중치 0.0~1.0")
+    p_ctrust.add_argument("--purge", action="store_true", help="제출자 차단 + 샤드 파일 영구 삭제")
+    p_ctrust.add_argument("--reason", default="", help="변경/제외 사유 메모")
+    p_ctrust.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_ctrust.set_defaults(func=_cmd_clear_trust)
+
+    p_crb = sub.add_parser("clear-rollback-batch", help="특정 임포트 배치 ID의 모든 기록 일괄 롤백")
+    p_crb.add_argument("batch_id", help="롤백할 import_batch_id")
+    p_crb.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_crb.set_defaults(func=_cmd_clear_rollback_batch)
 
     p_info = sub.add_parser("info", help="현재 Lock 파일 및 벡터 아티팩트 상태 확인")
     p_info.set_defaults(func=_cmd_info)

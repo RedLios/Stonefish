@@ -856,16 +856,24 @@ class SimplexModelManager:
         loadout_by_id: dict[str, OperatorLoadout],
         *,
         roster: UserRoster | None = None,
+        contributor_weights: dict[str, float] | None = None,
         epochs: int = 80,
         lr: float = 1.5e-2,
     ) -> TrainingSummary:
-        """Fine-tune the Monotonic Multi-Simplex Transformer on real clear & boundary-fail records."""
+        """Fine-tune the Monotonic Multi-Simplex Transformer on trusted clear & boundary-fail records."""
+        from src.clear_records import sanitize_contributor_id
+
         examples: list[tuple[StagePhysicsContext, np.ndarray, float, float, int]] = []
         clear_cnt = 0
         fail_cnt = 0
+        cw_map = contributor_weights or {}
 
         ctx_cache: dict[str, StagePhysicsContext] = {}
         for rec in records:
+            cid_norm = sanitize_contributor_id(rec.contributor_id, fallback="local")
+            c_weight = float(cw_map.get(cid_norm, cw_map.get(rec.contributor_id, 1.0)))
+            if c_weight <= 0.0:
+                continue
             st = stage_lookup.get(rec.stage_id) or stage_lookup.get(rec.stage_code.lower())
             if st is None:
                 continue
@@ -898,7 +906,7 @@ class SimplexModelManager:
             else:
                 fail_cnt += 1
             fail_gate = FAIL_REASON_TO_GATE.get(rec.fail_reason, -1) if not rec.cleared else -1
-            examples.append((ctx, np.stack(mem_caps, axis=0), label, rec.quality_weight(), fail_gate))
+            examples.append((ctx, np.stack(mem_caps, axis=0), label, rec.quality_weight() * c_weight, fail_gate))
 
         if not examples:
             return TrainingSummary(
@@ -992,3 +1000,72 @@ class SimplexModelManager:
             real_accuracy=self.last_accuracy,
             model_path=str(self.model_path),
         )
+
+
+def is_record_physics_outlier(
+    rec: ClearRecord,
+    stage: StageProfile,
+    loadout_by_id: dict[str, OperatorLoadout],
+) -> bool:
+    """Flag implausible records using a clean, unpoisoned physics-prior simplex check.
+
+    Designed to respect legitimate low-op / solo clears (e.g. solo E2 carry on 1-7 without a Medic
+    or Vanguard) while flagging physically impossible troll submissions:
+    - A claimed `cleared=True` with extreme shortfall (`ratio < 0.22`) on a high-demand core combat
+      gate (`demand >= 0.50` on wave/boss/anti-air/tank/sustain), OR demand-weighted mean ratio < 0.25.
+    - A claimed `cleared=False` with massive overkill across all significant gates (`demand >= 0.25`,
+      `min_ratio > 2.20` and weighted mean > 2.50).
+    """
+    from src.roster import RosterEntry
+
+    ctx = build_stage_physics_context(stage)
+    mem_caps: list[np.ndarray] = []
+    for m in rec.squad:
+        lo = loadout_by_id.get(m.loadout_id)
+        if lo is None:
+            continue
+        tr = UserRoster()
+        tr.entries[lo.operator.char_id] = RosterEntry(
+            char_id=lo.operator.char_id, owned=True, phase=m.phase, level=m.level
+        )
+        spec = resolve_operator_spec(lo.operator, tr)
+        mem_caps.append(compute_loadout_stage_capabilities(lo, stage, spec))
+    if not mem_caps:
+        return False
+    caps = np.stack(mem_caps, axis=0)
+    sq_sum = caps.sum(axis=0)
+    sq_max = caps.max(axis=0)
+    sq_vec = _POOL_SUM_WEIGHTS * sq_sum + _POOL_MAX_WEIGHTS * sq_max
+
+    core_combat_ratios: list[float] = []
+    significant_ratios: list[float] = []
+    weighted_sum = 0.0
+    weight_total = 0.0
+    for g_idx in range(NUM_GATES):
+        demand = float(ctx.gate_demand[g_idx])
+        if demand <= 0.08:
+            continue
+        tau = max(0.12, float(ctx.gate_tau_phys[g_idx]))
+        ratio = float(np.dot(ctx.gate_w_phys[g_idx], sq_vec)) / tau
+        weighted_sum += demand * ratio
+        weight_total += demand
+        if demand >= 0.25:
+            significant_ratios.append(ratio)
+        # Core combat gates (0: Wave, 1: Boss/Armor, 2: Anti-Air, 3: Block/Tank, 4: High-demand Sustain)
+        if g_idx in (0, 1, 2, 3, 4) and demand >= 0.50:
+            core_combat_ratios.append(ratio)
+
+    if weight_total <= 0.0:
+        return False
+    weighted_mean = weighted_sum / weight_total
+
+    if rec.cleared:
+        if weighted_mean < 0.25:
+            return True
+        if core_combat_ratios and min(core_combat_ratios) < 0.22:
+            return True
+        return False
+    else:
+        if significant_ratios and min(significant_ratios) > 2.20 and weighted_mean > 2.50:
+            return True
+        return False

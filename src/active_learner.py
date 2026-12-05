@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Sequence
 
 import numpy as np
@@ -154,6 +154,7 @@ class TilePlacementHint:
     token_total: int = 0
     uses_deploy_limit: bool = True
     owner_rc: tuple[int, int] | None = None
+    pre_deployed: bool = False
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,11 @@ class MinSpecRecommendation:
     evaluation: SquadSimplexEvaluation
     total_spec_cost: float
     avg_rarity: float
+    is_predefined_stage: bool = False
+    sim_verified_stars: int = -1
+    retreat_policies: dict[tuple[int, int], str] = field(default_factory=dict)
+    skill_timings: dict[tuple[int, int], str] = field(default_factory=dict)
+    redeploy_targets: dict[tuple[int, int], TilePlacementHint] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -334,6 +340,127 @@ class ActiveLearningController:
             )
         return out
 
+    def _recommend_predefined_stage(
+        self,
+        stage: StageProfile,
+        *,
+        cost_mode: str = "pure_spec",
+        mc_samples: int = 4,
+    ) -> MinSpecRecommendation:
+        """Build exact fixed story squad & run simulator-guided placement search for predefined stages."""
+        from src.battle_sim import (
+            build_predefined_roster,
+            compute_default_deploy_order,
+            optimize_placements_with_simulator,
+        )
+
+        pre_roster = build_predefined_roster(stage) or UserRoster()
+        non_hidden = [pu for pu in stage.predefined_units if not pu.hidden]
+        src_units = non_hidden if any(not pu.pre_deployed for pu in non_hidden) else list(stage.predefined_units)
+
+        lo_by_cs = {(lo.operator.char_id, lo.skill_slot): lo for lo in self.loadout_engine.bundle.loadouts}
+        lo_by_c: dict[str, OperatorLoadout] = {}
+        for lo in self.loadout_engine.bundle.loadouts:
+            lo_by_c.setdefault(lo.operator.char_id, lo)
+
+        ctx = build_stage_physics_context(stage)
+        chosen_units: list[CandidateUnit] = []
+        pre_hints: list[TilePlacementHint] = []
+        card_members_meta: list[tuple[OperatorLoadout, int, int]] = []
+        seen_card_chars: set[str] = set()
+
+        for pu in src_units:
+            lo = lo_by_cs.get((pu.char_id, pu.skill_slot)) or lo_by_c.get(pu.char_id)
+            if lo is None:
+                continue
+            spec = resolve_operator_spec(lo.operator, pre_roster)
+            cap = compute_loadout_stage_capabilities(lo, stage, spec)
+            if pu.pre_deployed and pu.row >= 0 and pu.col >= 0:
+                h = create_manual_placement_hint(
+                    stage,
+                    lo,
+                    pu.row,
+                    pu.col,
+                    pu.direction,
+                    roster=pre_roster,
+                    reason="스토리 사전 배치 (고정)",
+                )
+                pre_hints.append(
+                    TilePlacementHint(
+                        row=h.row,
+                        col=h.col,
+                        direction=h.direction,
+                        loadout=h.loadout,
+                        role_tag=h.role_tag,
+                        reason=h.reason,
+                        base_range_cells=h.base_range_cells,
+                        skill_range_cells=h.skill_range_cells,
+                        base_range_id=h.base_range_id,
+                        skill_range_label=h.skill_range_label,
+                        is_token=False,
+                        uses_deploy_limit=True,
+                        pre_deployed=True,
+                    )
+                )
+                if pu.char_id not in seen_card_chars:
+                    seen_card_chars.add(pu.char_id)
+                    chosen_units.append(CandidateUnit(loadout=lo, spec=spec, cap_vec=cap))
+            elif pu.char_id not in seen_card_chars:
+                seen_card_chars.add(pu.char_id)
+                chosen_units.append(CandidateUnit(loadout=lo, spec=spec, cap_vec=cap))
+                card_members_meta.append((lo, pu.phase, pu.level))
+
+        if not chosen_units:
+            empty_cap = np.zeros((1, CAP_DIM), dtype=np.float32)
+            ev = self.model_manager.evaluate_squad(ctx, empty_cap, mc_samples=1)
+            return MinSpecRecommendation(
+                stage_id=stage.stage_id,
+                stage_code=stage.code,
+                stage_name=stage.name,
+                members=[],
+                placements=[],
+                evaluation=ev,
+                total_spec_cost=0.0,
+                avg_rarity=0.0,
+                is_predefined_stage=True,
+            )
+
+        ev = self.model_manager.evaluate_squad(
+            ctx,
+            np.stack([u.cap_vec for u in chosen_units], axis=0),
+            mc_samples=mc_samples,
+        )
+        members = self._build_member_summaries(ctx, chosen_units, ev, cost_mode=cost_mode)
+        card_cids = {lo.operator.char_id for lo, _, _ in card_members_meta}
+        card_members = [m for m in members if m.loadout.operator.char_id in card_cids]
+        init_pl = pre_hints + recommend_tile_placements(stage, card_members)
+        lvl_json = self.stage_repo.load_level_json_for_stage(stage.stage_id)
+        init_pl = compute_default_deploy_order(stage, init_pl, level_json=lvl_json, roster=pre_roster)
+        opt = optimize_placements_with_simulator(
+            stage,
+            init_pl,
+            level_json=lvl_json,
+            roster=pre_roster,
+            max_evals=48,
+        )
+        total_cost = round(sum(m.spec_cost for m in members), 2)
+        avg_rar = round(sum(m.loadout.operator.rarity for m in members) / max(1, len(members)), 2)
+        return MinSpecRecommendation(
+            stage_id=stage.stage_id,
+            stage_code=stage.code,
+            stage_name=stage.name,
+            members=members,
+            placements=opt.placements,
+            evaluation=ev,
+            total_spec_cost=total_cost,
+            avg_rarity=avg_rar,
+            is_predefined_stage=True,
+            sim_verified_stars=opt.final_stars,
+            retreat_policies=opt.retreat_policies,
+            skill_timings=opt.skill_timings,
+            redeploy_targets=opt.redeploy_targets,
+        )
+
     def find_min_spec_squad(
         self,
         stage: StageProfile,
@@ -346,6 +473,10 @@ class ActiveLearningController:
         mc_samples: int = 6,
     ) -> MinSpecRecommendation:
         """Find the lowest spec-cost squad that clears all active stage simplex gates."""
+        if stage.is_predefined and stage.predefined_units:
+            return self._recommend_predefined_stage(
+                stage, cost_mode=cost_mode, mc_samples=min(4, mc_samples)
+            )
         active_roster = roster or UserRoster()
         ctx, all_units = self._get_stage_candidates(stage, active_roster)
         shortlist = self._select_shortlist(
@@ -889,9 +1020,30 @@ def recommend_tile_placements(
     ordered = sorted(members, key=_placement_priority)
     used_tiles: set[tuple[int, int]] = set()
     melee_placed: set[tuple[int, int]] = set()
+    melee_engage_tiles: set[tuple[int, int]] = set()
     all_placed: set[tuple[int, int]] = set()
     hole_set: set[tuple[int, int]] = set(hole_cells)
     hints: list[TilePlacementHint] = []
+
+    # Map each ground tile -> upstream incoming tile(s) where hitbox-blocked enemies actually stop!
+    upstream_of_tile: dict[tuple[int, int], set[tuple[int, int]]] = {}
+    for rt in ground_routes:
+        pts_rt = rt.points
+        if len(pts_rt) < 2:
+            continue
+        for i_pt in range(len(pts_rt) - 1):
+            c0, r0 = int(round(pts_rt[i_pt][0])), int(round(pts_rt[i_pt][1]))
+            c1, r1 = int(round(pts_rt[i_pt + 1][0])), int(round(pts_rt[i_pt + 1][1]))
+            steps = max(abs(c1 - c0), abs(r1 - r0))
+            if steps <= 0:
+                continue
+            prev_rc = (r0, c0)
+            for s_k in range(1, steps + 1):
+                frac = s_k / float(steps)
+                cur_rc_pt = (int(round(r0 + (r1 - r0) * frac)), int(round(c0 + (c1 - c0) * frac)))
+                if cur_rc_pt != prev_rc:
+                    upstream_of_tile.setdefault(cur_rc_pt, set()).add(prev_rc)
+                    prev_rc = cur_rc_pt
 
     for mem in ordered:
         lo = mem.loadout
@@ -1021,13 +1173,20 @@ def recommend_tile_placements(
                             else f"중앙 고지대 치유 전개 ({base_rid})"
                         )
                     else:
-                        # Ranged DPS / Anti-Air / Caster: score ACTUAL rotated attack & skill tiles over routes!
+                        # Ranged DPS / Anti-Air / Caster: score ACTUAL rotated attack & skill tiles over routes
+                        # and prioritize the upstream engagement tiles where blocked enemies rest at hitbox offset!
                         g_base = sum(float(ground_hits[nr, nc]) for nr, nc in b_cells)
                         a_base = sum(float(fly_hits[nr, nc]) for nr, nc in b_cells)
                         g_sk = sum(float(ground_hits[nr, nc]) for nr, nc in s_extra)
                         a_sk = sum(float(fly_hits[nr, nc]) for nr, nc in s_extra)
-                        blk_base = sum(1.4 for pt in b_cells if pt in melee_placed)
-                        blk_sk = sum(0.6 for pt in s_extra if pt in melee_placed)
+                        blk_base = (
+                            sum(1.7 for pt in b_cells if pt in melee_engage_tiles)
+                            + sum(0.45 for pt in b_cells if pt in melee_placed)
+                        )
+                        blk_sk = (
+                            sum(0.75 for pt in s_extra if pt in melee_engage_tiles)
+                            + sum(0.20 for pt in s_extra if pt in melee_placed)
+                        )
                         # Normalize mildly by sqrt(range size) so wide ranges still favor peak-density angles
                         if is_air and fly_routes:
                             sc += a_base * 2.4 + a_sk * 0.9 + g_base * 0.75 + g_sk * 0.30 + blk_base * 0.6
@@ -1072,6 +1231,11 @@ def recommend_tile_placements(
         all_placed.add((br, bc))
         if not is_ranged:
             melee_placed.add((br, bc))
+            up_set = upstream_of_tile.get((br, bc))
+            if up_set:
+                melee_engage_tiles.update(up_set)
+            else:
+                melee_engage_tiles.add((br, bc))
 
         hints.append(
             TilePlacementHint(

@@ -36,3 +36,8 @@ wheels/
 data/
 .pytest_cache/
 
+# Local per-device contributor identity & legacy migration backup (never commit/share across devices)
+records/local_profile.json
+records/*.migrated.bak
+
+

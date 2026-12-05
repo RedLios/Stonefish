@@ -14,6 +14,9 @@ MAP_IMAGE_BASE_URL = "https://raw.githubusercontent.com/yuanyan3060/ArknightsGam
 ARTIFACTS_DIR = PROJECT_ROOT / "artifacts"
 RECORDS_DIR = PROJECT_ROOT / "records"
 CLEAR_RECORDS_FILE = RECORDS_DIR / "clear_records.jsonl"
+CLEAR_RECORDS_DIR = RECORDS_DIR / "contributors"
+CONTRIBUTOR_TRUST_FILE = RECORDS_DIR / "contributor_trust.json"
+LOCAL_PROFILE_FILE = RECORDS_DIR / "local_profile.json"
 USER_ROSTER_FILE = RECORDS_DIR / "user_roster.json"
 SIMPLEX_MODEL_FILE = RECORDS_DIR / "simplex_transformer.pt"
 
