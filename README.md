@@ -9,7 +9,7 @@ Stonefish는 비디오게임 '명일방주'의 전술을 분석, 제안하는 �
 [`ArknightsAssets/ArknightsGamedata`](https://github.com/ArknightsAssets/ArknightsGamedata)
 
 
-# Stonefish_roguelike
+# (미구현)Stonefish_roguelike
 Stonefish_roguelike의 목표는 명일방주의 '통합전략' 컨텐츠 영상을 토대로
 게임의 진행 상황 및, 각 퍼크가 제공하는 버프들을 분석하여 이를 토대로한 각종 분석을 제공하는 것입니다.
 
