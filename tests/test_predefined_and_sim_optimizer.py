@@ -612,3 +612,190 @@ def test_predefined_stage_exact_specs_and_tr15_plume_benchmark() -> None:
     u_plo_e1 = _build_ally_unit(0, create_manual_placement_hint(st_tr21, lo_by_cs[("char_128_plosis", 2)], rc21.row, rc21.col, 0, roster=e1_plo_r), st_tr21, e1_plo_r)
     assert abs(u_plo_e1.sp_aura_bonus - 0.15) < 1e-4
 
+
+def test_full_deploy_ai_recommendation_utilizes_stage_limit_and_clears_3_star() -> None:
+    """Default AI recommendation builds a 12-operator squad, respects live deploy cap, & verifies 3★ clear."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt5.QtWidgets import QApplication
+    from src.map_viewer_ai_panel import MapAiCoachPanel
+
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    repo = StageRepository()
+    ctrl = ActiveLearningController(engine, repo)
+
+    # 1) Comfortable full 12-op squad (new default preset) clears 4-8 with 3★ & strictly obeys live character_limit!
+    st48 = repo.load_stage("4-8")
+    lvl48 = repo.load_level_json_for_stage("4-8")
+    rec48 = ctrl.find_min_spec_squad(
+        st48,
+        target_prob=0.88,
+        cost_mode="comfort_full",
+        mc_samples=4,
+        fill_deploy_limit=True,
+    )
+    assert len(rec48.members) == 12
+    roles_48 = {m.role_tag for m in rec48.members}
+    assert {"뱅가드", "탱커", "힐러"}.issubset(roles_48)
+    assert rec48.sim_verified_stars == 3
+    sim48 = simulate_stage_battle(
+        st48,
+        rec48.placements,
+        level_json=lvl48,
+        respect_input_order=True,
+        retreat_policies=rec48.retreat_policies,
+        skill_timings=rec48.skill_timings,
+        redeploy_targets=rec48.redeploy_targets,
+    )
+    assert sim48.stars == 3 and sim48.leaked_count == 0
+    assert max(fr.deploy_used for fr in sim48.frames) <= st48.character_limit
+
+    # 2) Budget full-deploy (`pure_spec`, `fill_deploy_limit=True`) also builds a 12-op squad!
+    st17 = repo.load_stage("1-7")
+    rec17_full = ctrl.find_min_spec_squad(
+        st17, target_prob=0.72, cost_mode="pure_spec", mc_samples=4, fill_deploy_limit=True
+    )
+    assert len(rec17_full.members) == 12
+    assert rec17_full.sim_verified_stars == 3
+
+    # 3) Explicit minimal-count challenge (`fill_deploy_limit=False`) stays compact
+    rec17_min = ctrl.find_min_spec_squad(
+        st17, target_prob=0.60, cost_mode="pure_spec", mc_samples=4, fill_deploy_limit=False, verify_with_sim=False
+    )
+    assert len(rec17_min.members) < len(rec17_full.members)
+
+    # 4) Token-preserving rebuild & live deploy cap hold cleanly on 7-18 (Patriot) with 12-op squad!
+    st718 = repo.load_stage("7-18")
+    lvl718 = repo.load_level_json_for_stage("7-18")
+    rec718 = ctrl.find_min_spec_squad(
+        st718, target_prob=0.88, cost_mode="comfort_full", mc_samples=4, fill_deploy_limit=True
+    )
+    assert len(rec718.members) == 12
+    assert rec718.sim_verified_stars == 3
+    sim718 = simulate_stage_battle(
+        st718,
+        rec718.placements,
+        level_json=lvl718,
+        respect_input_order=True,
+        retreat_policies=rec718.retreat_policies,
+        skill_timings=rec718.skill_timings,
+        redeploy_targets=rec718.redeploy_targets,
+    )
+    assert max(fr.deploy_used for fr in sim718.frames) <= st718.character_limit
+    assert sim718.stars == 3
+
+    # 5) UI default preset is full 12-op comfort mode (`fill_deploy_limit=True`)
+    app = QApplication.instance() or QApplication([])
+    panel = MapAiCoachPanel(repo)
+    pdata = panel.preset_combo.currentData()
+    assert isinstance(pdata, tuple) and len(pdata) == 4
+    assert pdata[2] == "comfort_full" and pdata[3] is True
+    app.processEvents()
+
+
+def test_dynamic_multi_tile_redeploy_and_least_needed_deploy_cap_retreat() -> None:
+    """Verify (1) dynamic multi-tile redeployment onto a new lane & (2) retreating least-needed unit when deploy cap is full."""
+    from src.active_learner import create_manual_placement_hint
+    from src.battle_sim import SimRoute, SimRouteStep, SimSpawnEvent, SimWaveSpec, StageBattleSchedule
+    from src.stage import StageEnemyEntry
+
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    repo = StageRepository()
+    st_base = repo.load_stage("1-7")
+
+    melee_cells = [c for row in st_base.tile_grid for c in row if c.buildable_type == "MELEE"]
+    # Pick two melee tiles on DIFFERENT rows (two distinct lanes!)
+    top_cell = min(melee_cells, key=lambda c: (c.row, c.col))
+    bot_cell = max(melee_cells, key=lambda c: (c.row, -c.col))
+    assert top_cell.row != bot_cell.row
+
+    rt_top = SimRoute(
+        motion_mode="WALK",
+        steps=(
+            SimRouteStep(col=max(0.0, float(top_cell.col) - 2.0), row=float(top_cell.row)),
+            SimRouteStep(col=float(top_cell.col), row=float(top_cell.row)),
+            SimRouteStep(col=min(float(st_base.tiles.cols - 1), float(top_cell.col) + 2.0), row=float(top_cell.row)),
+        ),
+    )
+    rt_bot = SimRoute(
+        motion_mode="WALK",
+        steps=(
+            SimRouteStep(col=max(0.0, float(bot_cell.col) - 2.0), row=float(bot_cell.row)),
+            SimRouteStep(col=float(bot_cell.col), row=float(bot_cell.row)),
+            SimRouteStep(col=min(float(st_base.tiles.cols - 1), float(bot_cell.col) + 2.0), row=float(bot_cell.row)),
+        ),
+    )
+
+    # 1) Dynamic Multi-Tile Redeployment:
+    # Texas Alt (Fast-Redeploy) starts on top_cell to kill Enemy #1, auto-retreats after skill,
+    # then Enemy #2 arrives on bot_cell (different row!) -> Texas Alt MUST dynamically redeploy onto bot lane & clear!
+    _, lo_tex = engine.resolve_loadout("텍사스 디 오메르토사", skill_slot=3)
+    h_tex_top = create_manual_placement_hint(st_base, lo_tex, top_cell.row, top_cell.col, 0)
+    en_lane = StageEnemyEntry(
+        enemy_id="t_lane", name="테스트 라인적", max_hp=2500.0, atk=120.0,
+        defense=100.0, magic_resistance=0.0, move_speed=0.45, base_attack_time=2.0,
+    )
+    sched_dyn = StageBattleSchedule(
+        routes={0: rt_top, 1: rt_bot},
+        spawns=[
+            SimSpawnEvent(1.0, en_lane, 0, 0, 1.0),
+            SimSpawnEvent(38.0, en_lane, 1, 0, 38.0),
+        ],
+        waves=(SimWaveSpec(0),),
+    )
+    res_dyn = simulate_stage_battle(st_base, [h_tex_top], _schedule=sched_dyn, respect_input_order=True)
+    assert res_dyn.cleared is True and res_dyn.enemies_killed == 2
+    redep_evs = [ev for ev in res_dyn.events if ev.kind == "REDEPLOY"]
+    assert redep_evs, "Expected a dynamic REDEPLOY event for Enemy #2 on bottom lane"
+    assert any(ev.pos != (top_cell.col, top_cell.row) for ev in redep_evs), (
+        f"Expected redeploy onto a DIFFERENT tile from {(top_cell.col, top_cell.row)}, got {redep_evs}"
+    )
+
+    # 2) Least-Needed Retreat on Full Deploy Cap:
+    # Stage character_limit = 2. Deploy:
+    #   #1 Hoshiguma on top_cell (actively blocking a tough 15,000 HP enemy!)
+    #   #2 Fang (Vanguard) on bot_cell (completely idle, 0 enemies on bot lane!)
+    #   #3 SilverAsh queued to deploy onto top lane -> deploy cap (2/2) is FULL!
+    # Simulator MUST retreat Fang (least needed), keep Hoshiguma blocking, and deploy SilverAsh!
+    st_cap2 = st_base.model_copy(update={"character_limit": 2, "initial_cost": 40})
+    _, lo_hosh = engine.resolve_loadout("호시구마", skill_slot=2)
+    _, lo_fang = engine.resolve_loadout("팽", skill_slot=1)
+    _, lo_sa = engine.resolve_loadout("실버애쉬", skill_slot=3)
+    sa_cell = next(
+        c for c in melee_cells
+        if (c.row, c.col) not in {(top_cell.row, top_cell.col), (bot_cell.row, bot_cell.col)}
+        and abs(c.row - top_cell.row) + abs(c.col - top_cell.col) <= 2
+    )
+    h_hosh = create_manual_placement_hint(st_cap2, lo_hosh, top_cell.row, top_cell.col, 0)
+    h_fang = create_manual_placement_hint(st_cap2, lo_fang, bot_cell.row, bot_cell.col, 0)
+    h_sa = create_manual_placement_hint(st_cap2, lo_sa, sa_cell.row, sa_cell.col, 0)
+
+    tough_en = StageEnemyEntry(
+        enemy_id="t_tough", name="테스트 중장적", max_hp=15000.0, atk=200.0,
+        defense=300.0, magic_resistance=0.0, move_speed=0.5, base_attack_time=2.0,
+    )
+    sched_cap2 = StageBattleSchedule(
+        routes={0: rt_top, 1: rt_bot},
+        spawns=[
+            SimSpawnEvent(1.0, tough_en, 0, 0, 1.0),
+            # Put a late dummy on bot_lane at t=120s so Fang's lane is NOT finished yet -> tests necessity scoring directly!
+            SimSpawnEvent(120.0, en_lane, 1, 0, 120.0),
+        ],
+        waves=(SimWaveSpec(0),),
+    )
+    res_cap2 = simulate_stage_battle(
+        st_cap2, [h_hosh, h_fang, h_sa], _schedule=sched_cap2, respect_input_order=True
+    )
+    assert max(fr.deploy_used for fr in res_cap2.frames) <= 2
+    retreat_evs = [ev for ev in res_cap2.events if ev.kind == "RETREAT"]
+    deploy_evs = [ev for ev in res_cap2.events if ev.kind == "DEPLOY"]
+    assert retreat_evs and "팽" in retreat_evs[0].actor, (
+        f"Expected idle Fang to be retreated FIRST while Hoshiguma blocks, got {[(e.time_sec, e.actor, e.detail) for e in retreat_evs]}"
+    )
+    sa_dep = next((ev for ev in deploy_evs if "실버애쉬" in ev.actor), None)
+    assert sa_dep is not None, f"Expected SilverAsh to deploy after Fang retreated, got {[e.actor for e in deploy_evs]}"
+    assert sa_dep.time_sec >= retreat_evs[0].time_sec
+    # Busy blocker Hoshiguma must NOT be retreated before SilverAsh enters!
+    assert not any("호시구마" in ev.actor and ev.time_sec <= sa_dep.time_sec for ev in retreat_evs)
+
+
+

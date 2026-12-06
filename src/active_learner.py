@@ -305,9 +305,34 @@ class ActiveLearningController:
 
         # Also add top overall multi-gate efficiency units
         active_w = np.where(ctx.gate_demand > 0.05, ctx.gate_demand, 0.0)
-        total_eff = (gate_contrib @ active_w) / (costs ** 0.85)
+        total_abs = gate_contrib @ active_w
+        total_eff = total_abs / (costs ** 0.85)
         for idx in np.argsort(-total_eff)[:24]:
             picked_idx.add(int(idx))
+        for idx in np.argsort(-total_abs)[:18]:
+            picked_idx.add(int(idx))
+
+        # Ensure every core tactical role + Fast-Redeploy/Helidrop pool has strong candidates for 12-op squads
+        role_buckets: dict[str, list[int]] = {}
+        frd_idxs: list[int] = []
+        for idx, u in enumerate(filtered):
+            role_buckets.setdefault(_classify_unit_role(u.loadout), []).append(idx)
+            if u.loadout.features.get("cap_frd", 0.0) >= 0.5:
+                frd_idxs.append(idx)
+        for _role, r_idxs in role_buckets.items():
+            if not r_idxs:
+                continue
+            r_arr = np.array(r_idxs, dtype=np.int64)
+            for local_i in np.argsort(-total_abs[r_arr])[:8]:
+                picked_idx.add(int(r_arr[int(local_i)]))
+            for local_i in np.argsort(-total_eff[r_arr])[:8]:
+                picked_idx.add(int(r_arr[int(local_i)]))
+        if frd_idxs:
+            f_arr = np.array(frd_idxs, dtype=np.int64)
+            for local_i in np.argsort(-total_abs[f_arr])[:6]:
+                picked_idx.add(int(f_arr[int(local_i)]))
+            for local_i in np.argsort(-total_eff[f_arr])[:6]:
+                picked_idx.add(int(f_arr[int(local_i)]))
 
         return [filtered[i] for i in sorted(picked_idx)]
 
@@ -476,8 +501,16 @@ class ActiveLearningController:
         max_rarity: int | None = None,
         cost_mode: str = "pure_spec",
         mc_samples: int = 6,
+        fill_deploy_limit: bool = True,
+        verify_with_sim: bool = True,
     ) -> MinSpecRecommendation:
-        """Find the lowest spec-cost squad that clears all active stage simplex gates."""
+        """Recommend a stage-clearing squad & tile layout.
+
+        When `fill_deploy_limit=True` (default), utilizes up to the stage's deploy limit
+        with a role-balanced composition (Vanguards, Frontline Blockers, Healers, Ranged DPS)
+        so clears are practical and reliable instead of artificially low-man challenges.
+        When `fill_deploy_limit=False`, minimizes total spec cost & unit count for frontier tests.
+        """
         if stage.is_predefined and stage.predefined_units:
             return self._recommend_predefined_stage(
                 stage, cost_mode=cost_mode, mc_samples=min(4, mc_samples)
@@ -487,7 +520,29 @@ class ActiveLearningController:
         shortlist = self._select_shortlist(
             ctx, all_units, max_rarity=max_rarity, cost_mode=cost_mode
         )
-        limit = min(12, max(1, max_squad_size or stage.character_limit or 8))
+
+        # Compute squad capacity (default 12 operators in Arknights!) vs simultaneous deploy limit (`character_limit`)
+        melee_only_cap = sum(1 for row in stage.tile_grid for c in row if c.buildable_type == "MELEE")
+        ranged_only_cap = sum(1 for row in stage.tile_grid for c in row if c.buildable_type == "RANGED")
+        all_tile_cap = sum(1 for row in stage.tile_grid for c in row if c.buildable_type == "ALL")
+        total_tile_cap = max(1, melee_only_cap + ranged_only_cap + all_tile_cap)
+        deploy_limit = min(12, max(1, stage.character_limit or 8))
+        squad_limit = min(12, max(1, max_squad_size if max_squad_size is not None else 12))
+        limit = squad_limit if fill_deploy_limit else min(squad_limit, deploy_limit)
+
+        def _tile_kind(u: CandidateUnit) -> str:
+            f = u.loadout.features
+            if f.get("is_ranged", 0.0) >= 0.5:
+                return "RANGED"
+            if f.get("high_ground_melee", 0.0) >= 0.5:
+                return "FLEX"
+            return "MELEE"
+
+        def _token_slot_need(u: CandidateUnit) -> int:
+            ts = resolve_token_deploy_spec(u.loadout)
+            if ts is not None and ts.uses_deploy_limit and ts.max_active_count >= 1:
+                return 1
+            return 0
 
         # Precompute normalized gate contributions for fast greedy scoring
         w_phys = ctx.gate_w_phys
@@ -496,30 +551,161 @@ class ActiveLearningController:
         if not active_gates:
             active_gates = [0]
 
+        is_comfort = cost_mode == "comfort_full"
+        proxy_cost_exp = 0.08 if is_comfort else (0.68 if fill_deploy_limit else 0.88)
+        eval_cost_exp = 0.08 if is_comfort else (0.62 if fill_deploy_limit else 0.82)
+        eval_cost_mode = "pure_spec" if is_comfort else cost_mode
+
         chosen: list[CandidateUnit] = []
         used_chars: set[str] = set()
+        used_melee = 0
+        used_ranged = 0
+        used_flex = 0
+        reserved_tok_slots = 0
+        deploy_summoner_cnt = 0
 
-        # --- Phase 1: Bottleneck-focused greedy construction (max deficit reduction per objective_cost) ---
+        def _can_fit(u: CandidateUnit) -> bool:
+            if u.char_id in used_chars:
+                return False
+            t_need = _token_slot_need(u)
+            if fill_deploy_limit and t_need > 0 and deploy_summoner_cnt >= 1:
+                return False
+            if len(chosen) >= limit:
+                return False
+            tk = _tile_kind(u)
+            # Every unit must have at least one legal tile of its type on this map
+            if tk == "MELEE" and (melee_only_cap + all_tile_cap) < 1:
+                return False
+            if tk == "RANGED" and (ranged_only_cap + all_tile_cap) < 1:
+                return False
+            # Core starting formation (first `deploy_limit` slots) respects physical simultaneous tile counts;
+            # Reserve/bench slots (#deploy_limit+1..#12) rotate in via swap-out & dynamic redeployment!
+            if len(chosen) < min(deploy_limit, total_tile_cap):
+                nm = used_melee + (1 if tk == "MELEE" else 0)
+                nr = used_ranged + (1 if tk == "RANGED" else 0)
+                nf = used_flex + (1 if tk == "FLEX" else 0)
+                if nm > melee_only_cap + all_tile_cap:
+                    return False
+                if nr > ranged_only_cap + all_tile_cap:
+                    return False
+                if nm + nr + nf > total_tile_cap:
+                    return False
+            return True
+
+        def _commit_unit(u: CandidateUnit) -> None:
+            nonlocal used_melee, used_ranged, used_flex, reserved_tok_slots, deploy_summoner_cnt
+            chosen.append(u)
+            used_chars.add(u.char_id)
+            tk = _tile_kind(u)
+            if tk == "MELEE":
+                used_melee += 1
+            elif tk == "RANGED":
+                used_ranged += 1
+            else:
+                used_flex += 1
+            t_need = _token_slot_need(u)
+            if t_need > 0:
+                reserved_tok_slots += t_need
+                deploy_summoner_cnt += 1
+
+        # Build tactical role blueprint for full 12-operator squad (opening core + tactical reserve/helidrops)
+        role_plan: list[str] = []
+        if fill_deploy_limit:
+            has_m = (melee_only_cap + all_tile_cap) >= 1
+            has_r = (ranged_only_cap + all_tile_cap) >= 1
+            en_s = stage.enemies
+            high_def_or_boss = (en_s.max_def >= 650.0) or (en_s.boss_count > 0)
+            heavy_dmg = (en_s.max_atk >= 450.0) or (en_s.boss_count > 0) or (en_s.ranged_enemy_count >= 4)
+            if has_m and limit >= 3:
+                role_plan.append("뱅가드")
+            if has_m and limit >= 2:
+                role_plan.append("탱커")
+            if has_r and limit >= 3:
+                role_plan.append("힐러")
+            if has_r and limit >= 3:
+                role_plan.append("대공/원딜" if (en_s.aerial_count > 0 or not high_def_or_boss) else "원거리/마딜")
+            if has_m and limit >= 5:
+                role_plan.append("근거리/딜러")
+            if has_r and limit >= 5:
+                role_plan.append("원거리/마딜" if role_plan[-2] == "대공/원딜" else "대공/원딜")
+            if has_m and limit >= 6:
+                role_plan.append("탱커" if (en_s.total_enemies >= 35 or en_s.boss_count > 0) else "근거리/딜러")
+            if has_r and limit >= 7:
+                role_plan.append("힐러" if heavy_dmg else ("원거리/마딜" if high_def_or_boss else "대공/원딜"))
+            if has_m and limit >= 8 and stage.initial_cost <= 14:
+                role_plan.append("뱅가드")
+            # Tactical bench / swap-in / helidrop slots (#9..#12)
+            if has_m and limit >= 9:
+                role_plan.append("쾌속/헬드롭")
+            if has_r and limit >= 10:
+                role_plan.append("원거리/마딜" if high_def_or_boss else "대공/원딜")
+            if has_m and limit >= 11:
+                role_plan.append("근거리/딜러")
+            if limit >= 12:
+                role_plan.append("탱커" if (has_m and (en_s.boss_count > 0 or not has_r)) else ("힐러" if has_r else "근거리/딜러"))
+
+        role_by_lid: dict[str, str] = {u.loadout_id: _classify_unit_role(u.loadout) for u in shortlist}
+
+        # --- Phase 1: Role-balanced & bottleneck-focused greedy construction ---
         cur_eval: SquadSimplexEvaluation | None = None
-        for _ in range(limit):
-            if cur_eval is not None and cur_eval.clear_prob >= target_prob and cur_eval.bottleneck_margin >= -0.02:
+        for step_idx in range(limit):
+            if len(chosen) >= limit:
+                break
+            if (
+                not fill_deploy_limit
+                and cur_eval is not None
+                and cur_eval.clear_prob >= target_prob
+                and cur_eval.bottleneck_margin >= -0.02
+            ):
                 break
 
             deficits = np.zeros(NUM_GATES, dtype=np.float32)
             for m in active_gates:
                 cur_r = cur_eval.gates[m].ratio if cur_eval is not None else 0.0
-                deficits[m] = max(0.0, 1.08 - cur_r) * (0.6 + 0.4 * float(ctx.gate_demand[m]))
+                target_r = 1.85 if fill_deploy_limit else 1.08
+                deficits[m] = max(0.0, target_r - cur_r) * (0.6 + 0.4 * float(ctx.gate_demand[m]))
             if float(deficits.sum()) <= 1e-6:
                 for m in active_gates:
-                    deficits[m] = max(0.05, float(ctx.gate_demand[m]))
+                    deficits[m] = max(0.10, float(ctx.gate_demand[m]))
+
+            desired_role = role_plan[step_idx] if step_idx < len(role_plan) else ""
+            eligible = [u for u in shortlist if _can_fit(u)]
+            if not eligible:
+                break
+
+            if desired_role == "쾌속/헬드롭":
+                role_filtered = [u for u in eligible if u.loadout.features.get("cap_frd", 0.0) >= 0.5]
+            elif desired_role:
+                role_filtered = [u for u in eligible if role_by_lid.get(u.loadout_id) == desired_role]
+            else:
+                role_filtered = []
+            # Fallback for 탱커 -> any sturdy melee (block >= 2)
+            if desired_role == "탱커" and not role_filtered:
+                role_filtered = [
+                    u for u in eligible
+                    if _tile_kind(u) != "RANGED" and u.loadout.features.get("active_block", 0.0) >= 2.0
+                ]
+            pool = role_filtered if role_filtered else eligible
 
             proxy_scores: list[tuple[float, CandidateUnit]] = []
-            for unit in shortlist:
-                if unit.char_id in used_chars:
-                    continue
-                u_cost = unit.objective_cost(cost_mode)
-                g_gain = np.minimum(deficits, (unit.cap_vec @ w_phys.T) / tau_phys)
-                score = float(np.dot(g_gain, deficits + 0.15)) / (u_cost ** 0.88)
+            for unit in pool:
+                u_cost = max(0.5, unit.objective_cost(eval_cost_mode))
+                raw_g = (unit.cap_vec @ w_phys.T) / tau_phys
+                g_gain = raw_g if is_comfort else np.minimum(deficits + 0.35, raw_g)
+                role_bonus = 0.0
+                uf = unit.loadout.features
+                if desired_role == "뱅가드":
+                    role_bonus = 0.45 * uf.get("cap_dp_gen", 0.0) + max(0.0, (16.0 - float(unit.loadout.operator.cost)) * 0.04)
+                elif desired_role == "탱커":
+                    role_bonus = 0.25 * min(4.0, uf.get("active_block", 0.0)) + 0.25 * uf.get("cap_survivability", 0.0)
+                elif desired_role == "힐러":
+                    is_true_med = 1.0 if unit.loadout.operator.profession == "MEDIC" else 0.0
+                    role_bonus = 0.75 * is_true_med + 0.35 * uf.get("active_is_heal", 0.0)
+                elif desired_role == "대공/원딜":
+                    role_bonus = 0.35 * uf.get("air_priority", 0.0)
+                elif desired_role == "원거리/마딜":
+                    role_bonus = 0.35 * max(uf.get("cap_arts", 0.0), uf.get("cap_true", 0.0), uf.get("cap_elemental", 0.0))
+                score = (float(np.dot(g_gain, deficits + 0.20)) + role_bonus) / (u_cost ** proxy_cost_exp)
                 proxy_scores.append((score, unit))
             if not proxy_scores:
                 break
@@ -530,19 +716,27 @@ class ActiveLearningController:
             best_eval: SquadSimplexEvaluation | None = None
             best_val = -1e9
             cur_bot = cur_eval.bottleneck_margin if cur_eval is not None else -1.5
+            cur_prob = cur_eval.clear_prob if cur_eval is not None else 0.0
 
             for cand in top_cands:
-                c_cost = cand.objective_cost(cost_mode)
+                c_cost = max(0.5, cand.objective_cost(eval_cost_mode))
                 trial = [*chosen, cand]
                 caps_mat = np.stack([u.cap_vec for u in trial], axis=0)
                 ev = self.model_manager.evaluate_squad(ctx, caps_mat, mc_samples=1)
                 margin_gain = ev.bottleneck_margin - cur_bot
+                prob_gain = ev.clear_prob - cur_prob
                 rem_def = sum(max(0.0, 1.0 - ev.gates[m].ratio) for m in active_gates)
                 prev_def = sum(max(0.0, 1.0 - cur_eval.gates[m].ratio) for m in active_gates) if cur_eval else float(len(active_gates))
                 def_gain = max(0.0, prev_def - rem_def)
-                val = (0.55 * margin_gain + 0.45 * def_gain) / (c_cost ** 0.82)
-                if ev.clear_prob >= target_prob and ev.bottleneck_margin >= 0.0:
-                    val += 0.35 / max(1.0, c_cost)
+                total_gate_sum = sum(float(ev.gates[m].ratio) * float(ctx.gate_demand[m]) for m in active_gates)
+                if fill_deploy_limit:
+                    val = (0.45 * margin_gain + 0.30 * def_gain + 0.45 * prob_gain + 0.12 * total_gate_sum) / (
+                        c_cost ** eval_cost_exp
+                    )
+                else:
+                    val = (0.55 * margin_gain + 0.45 * def_gain) / (c_cost ** eval_cost_exp)
+                    if ev.clear_prob >= target_prob and ev.bottleneck_margin >= 0.0:
+                        val += 0.35 / max(1.0, c_cost)
                 if val > best_val:
                     best_val = val
                     best_unit = cand
@@ -550,19 +744,18 @@ class ActiveLearningController:
 
             if best_unit is None:
                 break
-            chosen.append(best_unit)
-            used_chars.add(best_unit.char_id)
+            _commit_unit(best_unit)
             cur_eval = best_eval
 
         if not chosen and shortlist:
-            chosen = [min(shortlist, key=lambda u: u.objective_cost(cost_mode))]
+            _commit_unit(min(shortlist, key=lambda u: u.objective_cost(eval_cost_mode)))
 
-        # --- Phase 2: Pruning redundant operators (highest objective_cost first) ---
-        if len(chosen) > 1:
+        # --- Phase 2: Pruning redundant operators (ONLY in explicit minimal-count mode!) ---
+        if (not fill_deploy_limit) and len(chosen) > 1:
             changed = True
             while changed and len(chosen) > 1:
                 changed = False
-                order = sorted(range(len(chosen)), key=lambda i: chosen[i].objective_cost(cost_mode), reverse=True)
+                order = sorted(range(len(chosen)), key=lambda i: chosen[i].objective_cost(eval_cost_mode), reverse=True)
                 for idx in order:
                     trial = [u for j, u in enumerate(chosen) if j != idx]
                     ev = self.model_manager.evaluate_squad(
@@ -574,40 +767,109 @@ class ActiveLearningController:
                         changed = True
                         break
 
-        # --- Phase 3: Lower-spec substitution (swap expensive unit for strictly cheaper unit) ---
-        cheaper_pool = sorted(shortlist, key=lambda u: u.objective_cost(cost_mode))
-        for i in range(len(chosen)):
-            cur_u = chosen[i]
-            cur_c = cur_u.objective_cost(cost_mode)
-            other_chars = {u.char_id for j, u in enumerate(chosen) if j != i}
-            cands = [
-                u
-                for u in cheaper_pool
-                if u.objective_cost(cost_mode) < cur_c - 0.15 and u.char_id not in other_chars
-            ]
-            cur_norm = float(np.linalg.norm(cur_u.cap_vec)) + 1e-6
-            cands.sort(
-                key=lambda u: (
-                    u.objective_cost(cost_mode)
-                    - 1.8 * float(np.dot(u.cap_vec, cur_u.cap_vec) / (cur_norm * (float(np.linalg.norm(u.cap_vec)) + 1e-6)))
+        # --- Phase 3: Lower-spec substitution (ONLY for low-spec / accessibility modes, preserving squad size!) ---
+        if not is_comfort:
+            cheaper_pool = sorted(shortlist, key=lambda u: u.objective_cost(eval_cost_mode))
+            for i in range(len(chosen)):
+                cur_u = chosen[i]
+                cur_c = cur_u.objective_cost(eval_cost_mode)
+                cur_role = role_by_lid.get(cur_u.loadout_id, "")
+                cur_tk = _tile_kind(cur_u)
+                other_chars = {u.char_id for j, u in enumerate(chosen) if j != i}
+                cands = [
+                    u
+                    for u in cheaper_pool
+                    if u.objective_cost(eval_cost_mode) < cur_c - 0.15
+                    and u.char_id not in other_chars
+                    and (not fill_deploy_limit or (_tile_kind(u) == cur_tk and role_by_lid.get(u.loadout_id, "") == cur_role and _token_slot_need(u) <= _token_slot_need(cur_u)))
+                ]
+                cur_norm = float(np.linalg.norm(cur_u.cap_vec)) + 1e-6
+                cands.sort(
+                    key=lambda u: (
+                        u.objective_cost(eval_cost_mode)
+                        - 1.8 * float(np.dot(u.cap_vec, cur_u.cap_vec) / (cur_norm * (float(np.linalg.norm(u.cap_vec)) + 1e-6)))
+                    )
                 )
-            )
-            for cand in cands[:12]:
-                trial = list(chosen)
-                trial[i] = cand
-                ev = self.model_manager.evaluate_squad(
-                    ctx, np.stack([u.cap_vec for u in trial], axis=0), mc_samples=1
-                )
-                if ev.clear_prob >= target_prob and ev.bottleneck_margin >= -0.02:
-                    chosen[i] = cand
-                    cur_eval = ev
+                for cand in cands[:12]:
+                    trial = list(chosen)
+                    trial[i] = cand
+                    ev = self.model_manager.evaluate_squad(
+                        ctx, np.stack([u.cap_vec for u in trial], axis=0), mc_samples=1
+                    )
+                    if ev.clear_prob >= target_prob and ev.bottleneck_margin >= -0.02:
+                        chosen[i] = cand
+                        cur_eval = ev
+                        break
+
+        # Top up remaining squad slots up to `limit` (12 by default) after Phase 3 substitutions
+        if fill_deploy_limit:
+            used_chars = {u.char_id for u in chosen}
+            used_melee = sum(1 for u in chosen if _tile_kind(u) == "MELEE")
+            used_ranged = sum(1 for u in chosen if _tile_kind(u) == "RANGED")
+            used_flex = sum(1 for u in chosen if _tile_kind(u) == "FLEX")
+            reserved_tok_slots = sum(_token_slot_need(u) for u in chosen)
+            deploy_summoner_cnt = sum(1 for u in chosen if _token_slot_need(u) > 0)
+            while len(chosen) < limit:
+                eligible = [u for u in shortlist if _can_fit(u)]
+                if not eligible:
                     break
+                best_extra = max(
+                    eligible,
+                    key=lambda u: float(np.dot((u.cap_vec @ w_phys.T) / tau_phys, ctx.gate_demand + 0.15))
+                    / (max(0.5, u.objective_cost(eval_cost_mode)) ** proxy_cost_exp),
+                )
+                _commit_unit(best_extra)
 
         final_eval = self.model_manager.evaluate_squad(
             ctx, np.stack([u.cap_vec for u in chosen], axis=0), mc_samples=mc_samples
         )
-        members = self._build_member_summaries(ctx, chosen, final_eval, cost_mode=cost_mode)
+        members = self._build_member_summaries(ctx, chosen, final_eval, cost_mode=eval_cost_mode)
         placements = recommend_tile_placements(stage, members)
+        sim_verified_stars = -1
+        retreat_policies: dict[tuple[int, int], str] = {}
+        skill_timings: dict[tuple[int, int], str] = {}
+        redeploy_targets: dict[tuple[int, int], TilePlacementHint] = {}
+
+        # Fast simulator verification & tactical refinement when local level JSON is available
+        if verify_with_sim and fill_deploy_limit and placements:
+            try:
+                from src.battle_sim import (
+                    compute_default_deploy_order,
+                    optimize_placements_with_simulator,
+                    simulate_stage_battle,
+                )
+
+                lvl_json = self.stage_repo.load_level_json_for_stage(stage.stage_id)
+                if lvl_json is not None:
+                    ordered_pl = compute_default_deploy_order(
+                        stage, placements, level_json=lvl_json, roster=active_roster
+                    )
+                    sim0 = simulate_stage_battle(
+                        stage,
+                        ordered_pl,
+                        level_json=lvl_json,
+                        roster=active_roster,
+                        respect_input_order=True,
+                    )
+                    placements = ordered_pl
+                    sim_verified_stars = int(sim0.stars)
+                    if sim0.stars < 3:
+                        opt = optimize_placements_with_simulator(
+                            stage,
+                            ordered_pl,
+                            level_json=lvl_json,
+                            roster=active_roster,
+                            max_evals=24,
+                        )
+                        if opt.final_stars > sim0.stars or opt.final_score > 0.0:
+                            placements = opt.placements
+                            sim_verified_stars = int(opt.final_stars)
+                            retreat_policies = dict(opt.retreat_policies)
+                            skill_timings = dict(opt.skill_timings)
+                            redeploy_targets = dict(opt.redeploy_targets)
+            except Exception:
+                pass
+
         total_cost = round(sum(m.spec_cost for m in members), 2)
         avg_rar = round(sum(m.loadout.operator.rarity for m in members) / max(1, len(members)), 2)
 
@@ -620,6 +882,10 @@ class ActiveLearningController:
             evaluation=final_eval,
             total_spec_cost=total_cost,
             avg_rarity=avg_rar,
+            sim_verified_stars=sim_verified_stars,
+            retreat_policies=retreat_policies,
+            skill_timings=skill_timings,
+            redeploy_targets=redeploy_targets,
         )
 
     def evaluate_custom_squad(
@@ -801,7 +1067,7 @@ class ActiveLearningController:
 
             # Probe 1: Minimum-Spec Frontier Squad (right around P ≈ 0.55-0.62)
             rec_frontier = self.find_min_spec_squad(
-                st, roster=active_roster, target_prob=0.56, mc_samples=8
+                st, roster=active_roster, target_prob=0.56, mc_samples=8, fill_deploy_limit=False, verify_with_sim=False
             )
             probes: list[tuple[str, list[RecommendedSquadMember], SquadSimplexEvaluation, list[TilePlacementHint]]] = [
                 ("최저 스펙 검증", rec_frontier.members, rec_frontier.evaluation, rec_frontier.placements)
@@ -839,7 +1105,7 @@ class ActiveLearningController:
 
             # Probe 3: Low-Rarity Alternative Axis Probe (<= 4★ budget squad)
             rec_budget = self.find_min_spec_squad(
-                st, roster=active_roster, target_prob=0.52, max_rarity=4, mc_samples=8
+                st, roster=active_roster, target_prob=0.52, max_rarity=4, mc_samples=8, fill_deploy_limit=False, verify_with_sim=False
             )
             probes.append(
                 ("저성(≤4★) 경계 검증", rec_budget.members, rec_budget.evaluation, rec_budget.placements)
@@ -1270,6 +1536,26 @@ def recommend_tile_placements(
                         best_score = sc
                         best_choice = (r, c, d_idx, b_cells, s_cells, reason)
 
+        if best_choice is None:
+            # Reserve/bench fallback when all physical tiles of this type are already assigned:
+            # pick the best legal tile as a swap-in target (dynamic redeploy picks open tiles live in sim!)
+            fb_score = -1e9
+            for r in range(rows):
+                for c in range(cols):
+                    bt = grid[r][c].buildable_type
+                    if bt == "NONE":
+                        continue
+                    if is_ranged and bt not in ("RANGED", "ALL"):
+                        continue
+                    if not is_ranged and bt not in ("MELEE", "ALL") and not (can_high_melee and bt == "RANGED"):
+                        continue
+                    for d_idx in range(4):
+                        b_cells = project_range_to_grid(r, c, d_idx, base_offs, rows, cols)
+                        s_cells = project_range_to_grid(r, c, d_idx, skill_offs, rows, cols) if has_distinct_skill else b_cells
+                        sc_fb = sum(float(ground_hits[nr, nc]) + float(fly_hits[nr, nc]) for nr, nc in b_cells)
+                        if sc_fb > fb_score:
+                            fb_score = sc_fb
+                            best_choice = (r, c, d_idx, b_cells, s_cells, "교대 대기 (배치상한/타일 교대)")
         if best_choice is None:
             continue
         br, bc, facing, best_b_cells, best_s_cells, best_reason = best_choice

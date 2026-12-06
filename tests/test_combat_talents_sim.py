@@ -1208,6 +1208,206 @@ def test_devices_wait_wave_branches_and_story_16_18_elite_ops() -> None:
     assert any("샤프" in ev.actor for ev in res_16.events if ev.kind == "DEPLOY")
 
 
+def test_authentic_shift_push_pull_physics_weight_walls_holes_and_weedy_s3() -> None:
+    """Verify exact Arknights Shift physics: Force-Weight, directional Push, Pull across pit, Weightless/bigforce, Walls, Weedy S3 True DMG, & FLY immunity."""
+    from src.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        _build_ally_unit,
+        simulate_stage_battle,
+    )
+    from src.roster import RosterEntry, UserRoster
+    from src.stage import StageEnemyEntry
+
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    repo = StageRepository()
+    st_base = repo.load_stage("1-7")
+
+    # Find a horizontal stretch of 4 road/melee tiles: (r, c-2), (r, c-1), (r, c), (r, c+1)
+    anchor_r, anchor_c = -1, -1
+    for r in range(st_base.tiles.rows):
+        for c in range(2, st_base.tiles.cols - 2):
+            if all(st_base.tile_grid[r][c + dc].buildable_type == "MELEE" for dc in (-2, -1, 0, 1)):
+                anchor_r, anchor_c = r, c
+                break
+        if anchor_r >= 0:
+            break
+    assert anchor_r >= 0
+
+    def _clone_tiles(edits: dict[tuple[int, int], dict]):
+        new_grid = []
+        for row in st_base.tile_grid:
+            nr = []
+            for cell in row:
+                if (cell.row, cell.col) in edits:
+                    nr.append(cell.model_copy(update=edits[(cell.row, cell.col)]))
+                else:
+                    nr.append(cell)
+            new_grid.append(nr)
+        return st_base.model_copy(update={"tile_grid": new_grid})
+
+    # 1) Exact skill-level Force extraction + traits
+    _, lo_shaw1 = engine.resolve_loadout("쇼", skill_slot=1)
+    _, lo_weedy3 = engine.resolve_loadout("위디", skill_slot=3)
+    _, lo_rope2 = engine.resolve_loadout("로프", skill_slot=2)
+    _, lo_enf2 = engine.resolve_loadout("인포서", skill_slot=2)
+    _, lo_ang3 = engine.resolve_loadout("안젤리나", skill_slot=3)
+
+    h_shaw_lv = create_manual_placement_hint(st_base, lo_shaw1, anchor_r, anchor_c, 2)
+    u_shaw_lv1 = _build_ally_unit(0, h_shaw_lv, st_base, UserRoster(entries={"char_277_sqrrel": RosterEntry(char_id="char_277_sqrrel", phase=1, level=50, skill_level=1)}))
+    u_shaw_lv7 = _build_ally_unit(0, h_shaw_lv, st_base, UserRoster(entries={"char_277_sqrrel": RosterEntry(char_id="char_277_sqrrel", phase=2, level=50, skill_level=7)}))
+    u_shaw_m3 = _build_ally_unit(0, h_shaw_lv, st_base, None)
+    assert (u_shaw_lv1.shift_force_level, u_shaw_lv7.shift_force_level, u_shaw_m3.shift_force_level) == (0, 1, 2)
+    assert u_shaw_m3.shift_mode == "PUSH"
+
+    u_weedy3 = _build_ally_unit(0, create_manual_placement_hint(st_base, lo_weedy3, anchor_r, anchor_c, 2), st_base, None)
+    assert u_weedy3.shift_mode == "PUSH" and u_weedy3.shift_force_level == 3 and u_weedy3.shift_on_cast_instant is True
+    assert u_weedy3.shift_move_true_dmg_per_tile >= 1190.0
+
+    u_rope2 = _build_ally_unit(0, create_manual_placement_hint(st_base, lo_rope2, anchor_r, anchor_c, 2), st_base, None)
+    assert u_rope2.shift_mode == "PULL" and u_rope2.shift_force_level == 2 and u_rope2.shift_on_cast_instant is True
+
+    u_enf2 = _build_ally_unit(0, create_manual_placement_hint(st_base, lo_enf2, anchor_r, anchor_c, 2), st_base, None)
+    assert u_enf2.shift_force_level == 3 and u_enf2.shift_wall_stun_sec >= 3.5
+
+    ranged_c = next(c for row in st_base.tile_grid for c in row if c.buildable_type == "RANGED")
+    u_ang3 = _build_ally_unit(0, create_manual_placement_hint(st_base, lo_ang3, ranged_c.row, ranged_c.col, 0), st_base, None)
+    assert u_ang3.shift_global_weightless is True
+
+    # 2) Directional Push: Hole at (r, c-1). Facing LEFT (dir=2) pushes INTO hole (PIT_KILL!);
+    #    Facing RIGHT (dir=0, away from hole) MUST NOT pit-kill!
+    st_hole_left = _clone_tiles({(anchor_r, anchor_c - 1): {"tile_key": "tile_hole"}})
+    rt_lr = SimRoute(
+        motion_mode="WALK",
+        steps=(
+            SimRouteStep(col=float(anchor_c - 2), row=float(anchor_r)),
+            SimRouteStep(col=float(anchor_c - 1), row=float(anchor_r)),
+            SimRouteStep(col=float(anchor_c), row=float(anchor_r)),
+            SimRouteStep(col=float(anchor_c + 1), row=float(anchor_r)),
+        ),
+    )
+    tanky_w1 = StageEnemyEntry(
+        enemy_id="t_w1", name="테스트 무게1탱커", max_hp=60000.0, atk=80.0,
+        defense=1000.0, magic_resistance=80.0, move_speed=0.45, base_attack_time=2.5, mass_level=1,
+    )
+    sched_w1 = StageBattleSchedule(routes={0: rt_lr}, spawns=[SimSpawnEvent(6.0, tanky_w1, 0, 0, 6.0)], waves=(SimWaveSpec(0),))
+
+    res_push_into = simulate_stage_battle(
+        st_hole_left, [create_manual_placement_hint(st_hole_left, lo_shaw1, anchor_r, anchor_c, 2)],
+        _schedule=sched_w1, respect_input_order=True,
+    )
+    assert res_push_into.cleared is True
+    assert any(ev.kind == "PIT_KILL" for ev in res_push_into.events)
+
+    res_push_away = simulate_stage_battle(
+        st_hole_left, [create_manual_placement_hint(st_hole_left, lo_shaw1, anchor_r, anchor_c, 0)],
+        _schedule=sched_w1, respect_input_order=True,
+    )
+    assert not any(ev.kind == "PIT_KILL" for ev in res_push_away.events)
+
+    # 3) Force - Weight <= -3 Immunity vs `tile_bigforce` (+1 Force) + Angelina S3 Weightless (-1 Weight)!
+    boss_w5 = tanky_w1.model_copy(update={"enemy_id": "t_w5", "name": "테스트 무게5보스", "level_type": "BOSS", "mass_level": 5})
+    sched_w5 = StageBattleSchedule(routes={0: rt_lr}, spawns=[SimSpawnEvent(12.0, boss_w5, 0, 0, 12.0)], waves=(SimWaveSpec(0),))
+
+    # Shaw S1 (Force 2) vs Weight 5 -> Final Force = -3 -> IMMUNE (0 pit kills!)
+    res_w5_imm = simulate_stage_battle(
+        st_hole_left, [create_manual_placement_hint(st_hole_left, lo_shaw1, anchor_r, anchor_c, 2)],
+        _schedule=sched_w5, respect_input_order=True,
+    )
+    assert not any(ev.kind == "PIT_KILL" for ev in res_w5_imm.events)
+
+    # Weedy S3 (Force 3) on `tile_bigforce` (+1 -> Force 4) + Angelina S3 Weightless (5 -> 4) -> Final Force = 0 (1.63 tiles) -> PIT_KILL!
+    st_bigf = _clone_tiles({
+        (anchor_r, anchor_c - 1): {"tile_key": "tile_hole"},
+        (anchor_r, anchor_c): {"tile_key": "tile_bigforce", "blackboard": {"base_force_level": 1.0}},
+    })
+    u_weedy_bf = _build_ally_unit(0, create_manual_placement_hint(st_bigf, lo_weedy3, anchor_r, anchor_c, 2), st_bigf, None)
+    assert u_weedy_bf.tile_force_bonus == 1
+    h_weedy_bf = create_manual_placement_hint(st_bigf, lo_weedy3, anchor_r, anchor_c, 2)
+    h_ang = create_manual_placement_hint(st_bigf, lo_ang3, ranged_c.row, ranged_c.col, 0)
+    sched_w5_late = StageBattleSchedule(routes={0: rt_lr}, spawns=[SimSpawnEvent(32.0, boss_w5, 0, 0, 32.0)], waves=(SimWaveSpec(0),))
+    res_w5_combo = simulate_stage_battle(
+        st_bigf, [h_weedy_bf, h_ang], _schedule=sched_w5_late, respect_input_order=True,
+        skill_timings={(anchor_r, anchor_c): "immediate", (ranged_c.row, ranged_c.col): "immediate"},
+    )
+    assert res_w5_combo.cleared is True
+    assert any(ev.kind == "PIT_KILL" for ev in res_w5_combo.events)
+
+    # 4) Pull across pit: Hookmaster (Rope S2) stands at (r, c) facing LEFT, hole is at (r, c-1),
+    #    enemy stands/walks at (r, c-2) -> Pulling toward (r, c) drags enemy straight INTO (r, c-1) hole!
+    rt_stop_before_hole = SimRoute(
+        motion_mode="WALK",
+        steps=(
+            SimRouteStep(col=float(anchor_c - 2), row=float(anchor_r), wait_sec=20.0),
+            SimRouteStep(col=float(anchor_c - 2), row=float(max(0, anchor_r - 1))),
+        ),
+    )
+    sched_pull = StageBattleSchedule(routes={0: rt_stop_before_hole}, spawns=[SimSpawnEvent(14.0, tanky_w1, 0, 0, 14.0)], waves=(SimWaveSpec(0),))
+    h_rope = create_manual_placement_hint(st_hole_left, lo_rope2, anchor_r, anchor_c, 2)
+    res_pull = simulate_stage_battle(
+        st_hole_left, [h_rope], _schedule=sched_pull, respect_input_order=True,
+        skill_timings={(anchor_r, anchor_c): "immediate"},
+    )
+    assert res_pull.cleared is True
+    assert any(ev.kind == "PIT_KILL" and "끌어당기기" in ev.detail for ev in res_pull.events)
+
+    # 5) Weedy S3 Distance-Moved True Damage melts an ultra-armored 3000 DEF / 95 RES enemy WITHOUT a hole!
+    iron_w0 = StageEnemyEntry(
+        enemy_id="t_iron_w0", name="테스트 초중장경량적", max_hp=4500.0, atk=50.0,
+        defense=3000.0, magic_resistance=95.0, move_speed=0.5, base_attack_time=2.5, mass_level=0,
+    )
+    sched_weedy_td = StageBattleSchedule(routes={0: rt_lr}, spawns=[SimSpawnEvent(32.0, iron_w0, 0, 0, 32.0)], waves=(SimWaveSpec(0),))
+    h_weedy_nohole = create_manual_placement_hint(st_base, lo_weedy3, anchor_r, anchor_c, 2)
+    res_weedy_td = simulate_stage_battle(
+        st_base, [h_weedy_nohole], _schedule=sched_weedy_td, respect_input_order=True,
+        skill_timings={(anchor_r, anchor_c): "immediate"},
+    )
+    assert res_weedy_td.cleared is True and res_weedy_td.enemies_killed == 1
+
+    # 6) Flying enemies (`motion="FLY"`) are 100% immune to Shift & Pit-Kill even right over a `tile_hole`!
+    fly_drone = StageEnemyEntry(
+        enemy_id="t_fly", name="테스트 비행드론", max_hp=50000.0, atk=50.0,
+        defense=500.0, magic_resistance=50.0, move_speed=0.6, base_attack_time=2.0, motion="FLY", mass_level=0,
+    )
+    rt_fly = SimRoute(motion_mode="FLY", steps=rt_lr.steps)
+    sched_fly = StageBattleSchedule(routes={0: rt_fly}, spawns=[SimSpawnEvent(6.0, fly_drone, 0, 0, 6.0)], waves=(SimWaveSpec(0),))
+    res_fly = simulate_stage_battle(
+        st_hole_left, [create_manual_placement_hint(st_hole_left, lo_shaw1, anchor_r, anchor_c, 2)],
+        _schedule=sched_fly, respect_input_order=True,
+    )
+    assert not any(ev.kind == "PIT_KILL" for ev in res_fly.events)
+
+    # 7) Wall / Highland collision stops shifted ground enemy cleanly BEFORE entering the wall + Enforcer S2 wall-stun!
+    st_wall_left = _clone_tiles({
+        (anchor_r, anchor_c - 2): {"tile_key": "tile_wall", "height_type": "HIGHLAND", "passable_mask": "FLY_ONLY"},
+    })
+    rt_short = SimRoute(
+        motion_mode="WALK",
+        steps=(
+            SimRouteStep(col=float(anchor_c - 1), row=float(anchor_r)),
+            SimRouteStep(col=float(anchor_c), row=float(anchor_r)),
+            SimRouteStep(col=float(anchor_c + 1), row=float(anchor_r)),
+        ),
+    )
+    sched_wall = StageBattleSchedule(routes={0: rt_short}, spawns=[SimSpawnEvent(20.0, tanky_w1, 0, 0, 20.0)], waves=(SimWaveSpec(0),))
+    h_enf = create_manual_placement_hint(st_wall_left, lo_enf2, anchor_r, anchor_c, 2)
+    res_wall = simulate_stage_battle(
+        st_wall_left, [h_enf], _schedule=sched_wall, respect_input_order=True,
+        skill_timings={(anchor_r, anchor_c): "immediate"},
+    )
+    # Enemy pushed LEFT with Force 3 (3.43 tiles) MUST NEVER cross into the highland wall at (anchor_r, anchor_c - 2)!
+    for fr in res_wall.frames:
+        for en_f in fr.enemies:
+            assert en_f.col >= float(anchor_c - 2) + 0.45, (
+                f"Enemy clipped through HIGHLAND wall at col={anchor_c - 2}: got col={en_f.col} at t={fr.time_sec}"
+            )
+
+
+
+
 
 
 

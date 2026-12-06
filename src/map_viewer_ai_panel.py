@@ -356,7 +356,8 @@ class _MinSpecWorker(QThread):
         *,
         target_prob: float,
         max_rarity: int | None,
-        cost_mode: str = "pure_spec",
+        cost_mode: str = "comfort_full",
+        fill_deploy_limit: bool = True,
     ):
         super().__init__()
         self.ctrl = ctrl
@@ -366,6 +367,7 @@ class _MinSpecWorker(QThread):
         self.target_prob = target_prob
         self.max_rarity = max_rarity
         self.cost_mode = cost_mode
+        self.fill_deploy_limit = fill_deploy_limit
 
     def run(self) -> None:
         try:
@@ -376,6 +378,7 @@ class _MinSpecWorker(QThread):
                 max_rarity=self.max_rarity,
                 cost_mode=self.cost_mode,
                 mc_samples=8,
+                fill_deploy_limit=self.fill_deploy_limit,
             )
             self.finished_rec.emit(self.seq, rec)
         except Exception as exc:
@@ -2677,10 +2680,11 @@ class MapAiCoachPanel(QWidget):
         self.preset_combo = QComboBox()
         self.preset_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.preset_combo.setMinimumContentsLength(10)
-        self.preset_combo.addItem("최저 스펙 (순수 성능·레어도 무관)", (0.60, None, "pure_spec"))
-        self.preset_combo.addItem("육성·획득 접근성 우선 (저성)", (0.58, None, "accessibility"))
-        self.preset_combo.addItem("초저성 제한 (≤4★)", (0.55, 4, "accessibility"))
-        self.preset_combo.addItem("안정 클리어 (순수 성능)", (0.76, None, "pure_spec"))
+        self.preset_combo.addItem("안정 12인 풀편성 (최대 편성 · 배치 교대)", (0.88, None, "comfort_full", True))
+        self.preset_combo.addItem("균형 저스펙 12인 풀편성 (가성비)", (0.72, None, "pure_spec", True))
+        self.preset_combo.addItem("저성 12인 풀편성 (≤4★)", (0.68, 4, "accessibility", True))
+        self.preset_combo.addItem("육성·획득 접근성 12인 풀편성", (0.70, None, "accessibility", True))
+        self.preset_combo.addItem("최소 인원 챌린지 (최저 스펙)", (0.60, None, "pure_spec", False))
         ctrl_row.addWidget(self.preset_combo, stretch=1)
 
         self.btn_run_rec = QPushButton("AI 편성·배치 추천")
@@ -3652,12 +3656,13 @@ class MapAiCoachPanel(QWidget):
             self.simplex_browser.setHtml(self._default_idle_html())
             self._sync_action_buttons()
             return
-        _, _, cost_mode = self.preset_combo.currentData() or (0.60, None, "pure_spec")
+        pdata = self.preset_combo.currentData() or (0.88, None, "comfort_full", True)
+        cost_mode = "pure_spec" if str(pdata[2]) == "comfort_full" else str(pdata[2])
         ev, members, total_cost, avg_rar = self.controller.evaluate_loadouts(
             self._current_stage,
             self._custom_squad,
             roster=self._effective_sim_roster(),
-            cost_mode=str(cost_mode),
+            cost_mode=cost_mode,
             mc_samples=3,
         )
         self._current_rec = MinSpecRecommendation(
@@ -3814,12 +3819,13 @@ class MapAiCoachPanel(QWidget):
         if self._current_stage is None or self.controller is None or not self._custom_squad:
             return
         self._stop_and_clear_sim()
-        _, _, cost_mode = self.preset_combo.currentData() or (0.60, None, "pure_spec")
+        pdata = self.preset_combo.currentData() or (0.88, None, "comfort_full", True)
+        cost_mode = "pure_spec" if str(pdata[2]) == "comfort_full" else str(pdata[2])
         rec = self.controller.recommend_placements_for_loadouts(
             self._current_stage,
             self._custom_squad,
             roster=self._effective_sim_roster(),
-            cost_mode=str(cost_mode),
+            cost_mode=cost_mode,
             mc_samples=6,
         )
         self._current_rec = rec
@@ -3985,19 +3991,24 @@ class MapAiCoachPanel(QWidget):
             return
         self._rec_seq += 1
         seq = self._rec_seq
-        target_prob, max_rarity, cost_mode = self.preset_combo.currentData() or (0.60, None, "pure_spec")
+        pdata = self.preset_combo.currentData() or (0.88, None, "comfort_full", True)
+        target_prob = float(pdata[0])
+        max_rarity = pdata[1]
+        cost_mode = str(pdata[2])
+        fill_deploy = bool(pdata[3]) if len(pdata) >= 4 else True
         self.btn_run_rec.setEnabled(False)
         self.simplex_browser.setHtml(
-            f"<span style='color:#7dd3fc;'>[{html.escape(self._current_stage.code)}] 다중 심플렉스 최저 스펙 편성 & 배치 위치 계산 중...</span>"
+            f"<span style='color:#7dd3fc;'>[{html.escape(self._current_stage.code)}] AI 풀편성·배치 추천 및 시뮬레이션 검증 중...</span>"
         )
         worker = _MinSpecWorker(
             self.controller,
             self._current_stage,
             self.roster,
             seq,
-            target_prob=float(target_prob),
+            target_prob=target_prob,
             max_rarity=max_rarity,
-            cost_mode=str(cost_mode),
+            cost_mode=cost_mode,
+            fill_deploy_limit=fill_deploy,
         )
         worker.finished_rec.connect(self._on_min_spec_ready)
         worker.failed.connect(self._on_min_spec_failed)
@@ -4046,6 +4057,14 @@ class MapAiCoachPanel(QWidget):
             dash_html = (
                 f"<div style='color:#fbbf24;font-weight:700;font-size:11px;margin-bottom:4px;'>"
                 f"★ 공식 고정 편성 스테이지 ({len(rec.members)}명 고정 스펙 적용){star_badge}</div>"
+                + dash_html
+            )
+        elif rec.sim_verified_stars >= 0:
+            deploy_cap = self._current_stage.character_limit if self._current_stage is not None else len(rec.members)
+            star_clr = "#34d399" if rec.sim_verified_stars >= 3 else ("#fbbf24" if rec.sim_verified_stars >= 1 else "#f87171")
+            dash_html = (
+                f"<div style='color:{star_clr};font-weight:700;font-size:11px;margin-bottom:4px;'>"
+                f"★ 시뮬레이션 {rec.sim_verified_stars}★ 검증 · 편성 {len(rec.members)}/12명 (동시 배치 상한 {deploy_cap})</div>"
                 + dash_html
             )
         self.simplex_browser.setHtml(dash_html)

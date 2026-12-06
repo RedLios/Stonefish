@@ -40,6 +40,36 @@ CAMOUFLAGE_TILE_KEYS: frozenset[str] = frozenset(
     {"tile_grass", "tile_reed", "tile_reedf", "tile_reedw", "tile_smog"}
 )
 
+# Authentic Arknights Shift (Forced Movement) physics constants (NGA / engine kinematics):
+# Friction deceleration a = mu * g = 0.5 * 9.81 = 4.905 tiles/s^2.
+# Final Force = clamp(Operator Force Level + tile_bigforce + race_bonus - max(0, Weight - weightless), -3, 3)
+# Final Force <= -3 -> immune (0 movement, no unbalance).
+SHIFT_FRICTION_ACCEL: float = 4.905
+SHIFT_DIR_VECTORS: tuple[tuple[float, float], ...] = (
+    (1.0, 0.0),   # 0: RIGHT (+col)
+    (0.0, 1.0),   # 1: DOWN  (+row)
+    (-1.0, 0.0),  # 2: LEFT  (-col)
+    (0.0, -1.0),  # 3: UP    (-row)
+)
+# Final Force (-2..+3) -> (push_dist_tiles, push_v0_tiles_per_sec, push_duration_sec)
+SHIFT_PUSH_TABLE: dict[int, tuple[float, float, float]] = {
+    -2: (0.102, 1.00, 0.20),
+    -1: (0.406, 2.00, 0.41),
+    0: (1.633, 4.00, 0.82),
+    1: (2.066, 4.50, 0.92),
+    2: (2.866, 5.30, 1.08),
+    3: (3.433, 5.80, 1.18),
+}
+# Final Force (-2..+3) -> (pull_max_dist_or_inf, pull_speed_tiles_per_sec, min_dur_sec)
+SHIFT_PULL_TABLE: dict[int, tuple[float, float, float]] = {
+    -2: (0.03, 0.30, 0.20),
+    -1: (0.35, 1.00, 0.40),
+    0: (99.0, 2.60, 0.25),
+    1: (99.0, 3.40, 0.25),
+    2: (99.0, 4.40, 0.25),
+    3: (99.0, 5.40, 0.25),
+}
+
 RETREAT_POLICY_OPTIONS: tuple[tuple[str, str], ...] = (
     ("auto", "자동"),
     ("keep", "유지"),
@@ -1144,6 +1174,17 @@ class _AllyUnit:
     frontswing_sec: float = 0.0
     was_engaging: bool = False
     unlock_at_sec: float = 0.0
+    # Authentic Arknights Shift (Forced Movement) mechanics
+    shift_mode: str = ""  # "" | "PUSH" | "PUSH_RADIAL" | "PULL"
+    shift_force_level: int = -99  # Exact Force Level from skill_table blackboard (0..3)
+    shift_on_cast_instant: bool = False  # Instant AoE/multi-target shift on skill cast (Shaw S2, Weedy S3, Rope S2...)
+    shift_on_deploy: bool = False  # On-deploy radial shift (Phantom S3)
+    shift_wall_stun_sec: float = 0.0  # Wall/highland collision stun (Enforcer S1/S2)
+    shift_move_true_dmg_per_tile: float = 0.0  # Distance-moved True DMG (Weedy S3: 1200 True / tile)
+    shift_move_true_dmg_dur: float = 0.0
+    shift_global_weightless: bool = False  # Global -1 enemy weight during skill (Angelina S3)
+    tile_force_bonus: int = 0  # +1 Force on `tile_bigforce`
+    shift_race_force_bonus: int = 0  # +1 Force vs Infected Creatures (Snowsant T1)
 
     def current_deploy_cost(self) -> float:
         """Authentic Arknights redeploy cost scaling: 1.0x -> 1.5x -> 2.0x (tokens & no-inflation talents stay flat)."""
@@ -1194,6 +1235,16 @@ class _EnemyUnit:
     levitate_left: float = 0.0
     sleep_left: float = 0.0  # Stopped + cannot attack + wakes on damage (unless sleep_immune)
     fear_left: float = 0.0  # Unblockable retreat/halt (unless feared_immune)
+    # Authentic Shift / Unbalance 2D sliding kinematics & Weedy S3 distance-moved True DMG
+    unbalance_left: float = 0.0
+    shift_vx: float = 0.0
+    shift_vy: float = 0.0
+    shift_is_pull: bool = False
+    shift_rem_dist: float = 0.0
+    shift_wall_stun_sec: float = 0.0
+    shift_source_label: str = ""
+    move_true_dmg_per_tile: float = 0.0
+    move_true_dmg_left: float = 0.0
     def_shred_flat: float = 0.0
     def_shred_pct: float = 0.0
     res_shred_flat: float = 0.0
@@ -2432,6 +2483,54 @@ def _build_ally_unit(
         if ("은신 효과 획득" in sdesc or "위장 효과 획득" in sdesc) and "무효화" not in sdesc:
             sk_stealth = True
 
+        # Authentic Arknights Shift (Forced Movement) skill parameters from exact skill-level blackboard
+        shift_mode_val = ""
+        shift_force_lv = -99
+        shift_instant_cast = False
+        shift_on_dep = False
+        shift_wall_stun = 0.0
+        shift_move_tdmg = 0.0
+        shift_move_tdur = 0.0
+        shift_weightless = "무중력" in sdesc
+        for fk in ("force", "attack@force", "base_force_level", "e_force", "p_force", "force_level"):
+            if fk in sbb:
+                try:
+                    shift_force_lv = int(round(float(sbb[fk])))
+                    break
+                except (TypeError, ValueError):
+                    pass
+        if shift_force_lv > -99 and any(w in sdesc for w in ("밀어", "밀쳐", "튕겨", "끌어당", "강제 이동")):
+            if "끌어당" in sdesc or subp == "hookmaster":
+                shift_mode_val = "PULL"
+            elif (
+                any(k in sdesc for k in ("주변의 적", "주변의 모든 적", "범위 내 목표 외", "튕겨낸"))
+                and subp != "pusher"
+            ):
+                shift_mode_val = "PUSH_RADIAL"
+            else:
+                shift_mode_val = "PUSH"
+            if "배치 즉시" in sdesc:
+                shift_on_dep = True
+            elif (
+                "즉시 " in sdesc
+                or "즉시 전방" in sdesc
+                or "즉시 범위" in sdesc
+                or "즉시 압축" in sdesc
+                or "즉시 견인" in sdesc
+                or (dur <= 0.0 and eff_skill_type == "MANUAL" and not is_inf and not is_ammo_sk)
+                or (dur <= 0.0 and not is_ps and not is_inf and not is_ammo_sk)
+            ):
+                shift_instant_cast = True
+                is_ps = False
+            if "고지대에 부딪힐 경우" in sdesc and float(sbb.get("stun", 0.0)) > 0.0:
+                shift_wall_stun = float(sbb["stun"])
+            if "이동 거리에 비례" in sdesc and float(sbb.get("value", 0.0)) > 0.0:
+                shift_move_tdmg = float(sbb["value"]) / max(0.25, float(sbb.get("dist", 1.0)))
+                shift_move_tdur = float(sbb.get("duration", 8.0))
+                if shift_instant_cast:
+                    # Weedy S3 `duration` in JSON is the 8s movement-damage debuff, not an 8s active stance!
+                    dur = 0.0
+
         # On-deploy passive bursts (Texas Alt S2/S3, Gravel S1/S2, Ines S3!)
         if "최초 배치 시 배치 코스트를 소모하지 않" in sdesc:
             free_first_dep = True
@@ -2447,6 +2546,22 @@ def _build_ally_unit(
             if "방어력" in sdesc and float(sbb.get("def", 0.0)) >= 1.0:
                 dep_def_p = max(dep_def_p, float(sbb["def"]))
                 dep_buff_dur = max(dep_buff_dur, float(sbb.get("duration", 12.0)))
+    else:
+        shift_mode_val = ""
+        shift_force_lv = -99
+        shift_instant_cast = False
+        shift_on_dep = False
+        shift_wall_stun = 0.0
+        shift_move_tdmg = 0.0
+        shift_move_tdur = 0.0
+        shift_weightless = False
+
+    tile_force_b = int(round(float(tbb_cell.get("base_force_level", 1.0)))) if tk == "tile_bigforce" else 0
+    shift_race_fb = 0
+    for tal_sf in active_talents:
+        tbb_sf = tal_sf.blackboard or {}
+        if float(tbb_sf.get("skill@delta_force", 0.0)) > 0.0:
+            shift_race_fb = max(shift_race_fb, int(round(float(tbb_sf["skill@delta_force"]))))
 
     blk_delta = (
         0
@@ -2676,30 +2791,63 @@ def _build_ally_unit(
         tile_atk_mult=tile_atk_m,
         tile_regen_pct_per_sec=tile_regen_pct,
         frontswing_sec=frontswing_s,
+        shift_mode=shift_mode_val,
+        shift_force_level=shift_force_lv,
+        shift_on_cast_instant=shift_instant_cast,
+        shift_on_deploy=shift_on_dep,
+        shift_wall_stun_sec=shift_wall_stun,
+        shift_move_true_dmg_per_tile=shift_move_tdmg,
+        shift_move_true_dmg_dur=shift_move_tdur,
+        shift_global_weightless=shift_weightless,
+        tile_force_bonus=tile_force_b,
+        shift_race_force_bonus=shift_race_fb,
     )
 
 
 def _relocate_ally_to_hint(a: _AllyUnit, new_hint: TilePlacementHint, stage: StageProfile) -> None:
-    """Re-target a retreated operator onto its Phase-2 tile/direction & refresh tile buffs."""
+    """Re-target a retreated/redeploying operator onto a new tile/direction & refresh exact tile blackboard effects."""
     grid = stage.tile_grid
     cell = grid[new_hint.row][new_hint.col]
     tk = cell.tile_key
+    tbb = cell.blackboard or {}
     a.hint = new_hint
     a.base_cells = frozenset(new_hint.base_range_cells or ((new_hint.row, new_hint.col),))
     a.skill_cells = frozenset(new_hint.skill_range_cells or new_hint.base_range_cells or ((new_hint.row, new_hint.col),))
-    a.tile_def_mult = (
-        1.25
-        if tk == "tile_defup"
-        else (0.75 if tk in ("tile_corrosion", "tile_corrosion_2", "tile_defbreak") else 1.0)
+    if tk == "tile_defup":
+        a.tile_def_mult = 1.0 + float(tbb.get("def", 0.25))
+    elif tk in ("tile_corrosion", "tile_corrosion_2", "tile_defbreak"):
+        corr_v = abs(float(tbb.get("def", 0.25)))
+        a.tile_def_mult = max(0.20, 1.0 - corr_v) if corr_v <= 1.0 else max(0.20, 1.0 - corr_v / max(100.0, a.base_def))
+    else:
+        a.tile_def_mult = 1.0
+    if tk == "tile_healing":
+        hv = float(tbb.get("value", 0.0))
+        a.tile_regen_hps = (a.max_hp * hv) if (0.0 < hv <= 0.50) else (hv if hv > 1.0 else max(45.0, a.max_hp * 0.03))
+    else:
+        a.tile_regen_hps = 0.0
+    a.tile_volcano_dmg = 0.0
+    a.tile_volcano_cd = 0.0
+    a.tile_volcano_timer = 0.0
+    if tk in ("tile_volcano", "tile_volspread"):
+        a.tile_volcano_dmg = float(tbb.get("damage", 800.0))
+        cd_lo = float(tbb.get("cd_min", tbb.get("interval", 8.0)))
+        cd_hi = float(tbb.get("cd_max", cd_lo))
+        a.tile_volcano_cd = max(2.0, 0.5 * (cd_lo + cd_hi))
+        a.tile_volcano_timer = a.tile_volcano_cd * 0.5
+        a.tile_hazard_dps = 0.0
+    elif tk in HAZARD_TILE_KEYS and tk not in ("tile_corrosion", "tile_corrosion_2", "tile_defbreak", "tile_mire", "tile_quicksand", "tile_icestr", "tile_deepsea"):
+        dmg_bb = float(tbb.get("damage", 0.0))
+        int_bb = max(0.1, float(tbb.get("interval", 1.0)))
+        a.tile_hazard_dps = (dmg_bb / int_bb) if dmg_bb > 0.0 else 35.0
+    else:
+        a.tile_hazard_dps = 0.0
+    a.tile_air_atk_mult = float(tbb.get("atk_scale", 1.20)) if tk == "tile_gazebo" else 1.0
+    a.tile_aspd_bonus = (
+        float(tbb.get("attack_speed", 30.0))
+        if tk == "tile_gazebo"
+        else (-abs(float(tbb.get("attack_speed", 30.0))) if tk == "tile_deepsea" else 0.0)
     )
-    a.tile_regen_hps = 45.0 if tk == "tile_healing" else 0.0
-    a.tile_hazard_dps = (
-        35.0
-        if tk in HAZARD_TILE_KEYS
-        and tk not in ("tile_corrosion", "tile_corrosion_2", "tile_defbreak", "tile_mire", "tile_quicksand")
-        else 0.0
-    )
-    a.tile_air_atk_mult = 1.20 if tk == "tile_gazebo" else 1.0
+    a.tile_force_bonus = int(round(float(tbb.get("base_force_level", 1.0)))) if tk == "tile_bigforce" else 0
     a.tile_camouflage = tk in CAMOUFLAGE_TILE_KEYS
 
 
@@ -3055,6 +3203,19 @@ def simulate_stage_battle(
         for c in range(cols)
         if grid[r][c].tile_key == "tile_hole"
     }
+    legal_melee_tiles: list[tuple[int, int]] = [
+        (r, c)
+        for r in range(rows)
+        for c in range(cols)
+        if grid[r][c].buildable_type in ("MELEE", "ALL") and (r, c) not in runes.forbid_locations
+    ]
+    legal_ranged_tiles: list[tuple[int, int]] = [
+        (r, c)
+        for r in range(rows)
+        for c in range(cols)
+        if grid[r][c].buildable_type in ("RANGED", "ALL") and (r, c) not in runes.forbid_locations
+    ]
+    legal_flex_tiles: list[tuple[int, int]] = list(dict.fromkeys([*legal_melee_tiles, *legal_ranged_tiles]))
 
     # Build ally entities & strictly link every summon/trap to its owning operator
     allies: list[_AllyUnit] = []
@@ -3296,18 +3457,297 @@ def simulate_stage_battle(
                 return True
         return False
 
+    # Cache per-unit range offsets once so dynamic multi-tile redeployment is microsecond-fast
+    from src.active_learner import get_loadout_range_offsets, project_range_to_grid
+
+    unit_range_offsets: dict[int, tuple[list[tuple[int, int]], list[tuple[int, int]], str, str]] = {}
+    for u_ro in allies:
+        if u_ro.is_token or u_ro.is_trap:
+            continue
+        eff_ph_ro = u_ro.hint.loadout.operator.max_phase
+        if roster is not None:
+            sp_ro = resolve_operator_spec(u_ro.hint.loadout.operator, roster)
+            if sp_ro.available:
+                eff_ph_ro = sp_ro.phase
+        unit_range_offsets[u_ro.uid] = get_loadout_range_offsets(u_ro.hint.loadout, phase=eff_ph_ro)
+
+    def _select_dynamic_redeploy_hint(
+        u: _AllyUnit,
+        occupied_set: set[tuple[int, int]],
+        cur_live_enemies: Sequence[_EnemyUnit],
+        deployed_list: Sequence[_AllyUnit],
+        cur_t: float,
+    ) -> TilePlacementHint | None:
+        """Pick the highest-value unoccupied tile & facing direction for a redeploying or blocked bench unit.
+
+        Returns `None` when a Fast-Redeploy / Helidrop has no active target worth dropping on yet
+        or when zero legal unoccupied tiles exist on the map.
+        """
+        if u.is_token or u.is_trap or u.hint.pre_deployed:
+            return u.hint
+        ro_info = unit_range_offsets.get(u.uid)
+        if ro_info is None:
+            return u.hint
+        b_offs, s_offs, b_rid, s_lbl = ro_info
+        has_dist_sk = set(s_offs) != set(b_offs)
+
+        can_high_m = u.hint.loadout.features.get("high_ground_melee", 0.0) >= 0.5
+        cand_pool = (
+            legal_ranged_tiles
+            if u.is_ranged
+            else (legal_flex_tiles if can_high_m else legal_melee_tiles)
+        )
+        avail_tiles = [rc for rc in cand_pool if rc not in occupied_set]
+        if not avail_tiles:
+            return None
+
+        # Fast-redeploy / helidrop units wait in hand until a live or imminent (<=3s) threat exists
+        is_helidrop = u.is_fast_redeploy or u.on_deploy_aoe_atk_scale > 0.0
+        if is_helidrop and u.deploy_count >= 1 and not cur_live_enemies:
+            imminent = any(
+                schedule.spawns[si].spawn_time <= cur_t + 3.0
+                for si in range(next_spawn_idx, min(total_enemies, next_spawn_idx + 4))
+            )
+            if not imminent:
+                return None
+
+        # Build live ground & aerial threat heatmaps (heavily prioritizing unblocked & near-goal enemies)
+        g_heat: dict[tuple[int, int], float] = {}
+        a_heat: dict[tuple[int, int], float] = {}
+        for en_h in cur_live_enemies:
+            if not en_h.alive or en_h.invisible:
+                continue
+            base_w = 11.0 if en_h.spec.level_type == "BOSS" else (6.0 if en_h.spec.level_type == "ELITE" else 2.5)
+            if en_h.blocked_by_uid < 0:
+                base_w *= 2.8
+            base_w *= 1.0 + 3.0 / max(1.0, float(en_h.remaining_steps))
+            tgt_map = a_heat if en_h.spec.motion == "FLY" else g_heat
+            erc_h = _enemy_tile_rc(en_h)
+            tgt_map[erc_h] = tgt_map.get(erc_h, 0.0) + base_w
+            stps_h = en_h.route.steps
+            for off_i, decay in ((0, 0.85), (1, 0.65), (2, 0.45)):
+                si_h = en_h.step_idx + off_i
+                if si_h < len(stps_h):
+                    pt_h = (int(round(stps_h[si_h].row)), int(round(stps_h[si_h].col)))
+                    tgt_map[pt_h] = max(tgt_map.get(pt_h, 0.0), base_w * decay)
+
+        # Light upcoming-wave heat if board is quiet
+        f_heat: dict[tuple[int, int], float] = {}
+        if len(g_heat) + len(a_heat) < 3:
+            for si_f in range(next_spawn_idx, min(total_enemies, next_spawn_idx + 12)):
+                sp_f = schedule.spawns[si_f]
+                if sp_f.spawn_time > cur_t + 20.0:
+                    break
+                rc_f = route_cells_set.get(sp_f.route_index)
+                if rc_f:
+                    wf = 1.6 if sp_f.enemy.level_type in ("BOSS", "ELITE") else 0.7
+                    for pt_f in rc_f:
+                        f_heat[pt_f] = f_heat.get(pt_f, 0.0) + wf
+
+        orig_rc = (u.hint.row, u.hint.col)
+        orig_dir = u.hint.direction % 4
+        deployed_by_rc = {(al.hint.row, al.hint.col): al for al in deployed_list if not al.is_trap}
+
+        best_choice: tuple[float, int, int, int, list[tuple[int, int]], list[tuple[int, int]]] | None = None
+        for r_c, c_c in avail_tiles:
+            tk_c = grid[r_c][c_c].tile_key
+            base_sc = 0.0
+            if tk_c in HAZARD_TILE_KEYS and tk_c not in ("tile_mire", "tile_quicksand", "tile_icestr"):
+                base_sc -= 3.2
+            elif tk_c == "tile_defup" and not u.is_ranged:
+                base_sc += 1.4
+            elif tk_c == "tile_healing":
+                base_sc += 1.1
+            elif tk_c == "tile_gazebo" and u.air_priority:
+                base_sc += 1.8
+
+            for d_c in range(4):
+                b_cells = project_range_to_grid(r_c, c_c, d_c, b_offs, rows, cols)
+                s_cells = project_range_to_grid(r_c, c_c, d_c, s_offs, rows, cols) if has_dist_sk else b_cells
+                sc = base_sc
+                if u.is_pure_heal:
+                    for pt_c in b_cells:
+                        al_c = deployed_by_rc.get(pt_c)
+                        if al_c is not None and not al_c.cannot_be_healed_by_allies:
+                            hp_r = al_c.hp / max(1.0, al_c.max_hp)
+                            sc += (7.5 if hp_r < 0.75 else (4.0 if hp_r < 0.95 else 2.0))
+                            if not al_c.is_ranged:
+                                sc += 1.8
+                elif not u.is_ranged:
+                    # Melee / blocker / helidrop: strong reward for dropping directly onto an active ground threat!
+                    here_g = g_heat.get((r_c, c_c), 0.0)
+                    here_f = f_heat.get((r_c, c_c), 0.0)
+                    sc += here_g * 4.5 + here_f * 1.4
+                    for pt_c in b_cells:
+                        sc += g_heat.get(pt_c, 0.0) * 0.9 + (0.0 if u.ground_only else a_heat.get(pt_c, 0.0) * 0.6)
+                        sc += f_heat.get(pt_c, 0.0) * 0.25
+                    if is_helidrop and has_dist_sk:
+                        for pt_c in s_cells:
+                            sc += g_heat.get(pt_c, 0.0) * 0.55 + a_heat.get(pt_c, 0.0) * 0.45
+                else:
+                    air_w = 2.6 if u.air_priority else 1.25
+                    for pt_c in b_cells:
+                        sc += g_heat.get(pt_c, 0.0) * 1.4 + a_heat.get(pt_c, 0.0) * air_w + f_heat.get(pt_c, 0.0) * 0.30
+                    if has_dist_sk:
+                        for pt_c in s_cells:
+                            sc += g_heat.get(pt_c, 0.0) * 0.45 + a_heat.get(pt_c, 0.0) * (air_w * 0.4)
+
+                # Mild stability preference for previous tile ONLY when it still has active value
+                if (r_c, c_c) == orig_rc and sc > 0.8:
+                    sc += 1.5 + (0.3 if d_c == orig_dir else 0.0)
+
+                if best_choice is None or sc > best_choice[0]:
+                    best_choice = (sc, r_c, c_c, d_c, b_cells, s_cells)
+
+        if best_choice is None:
+            return None
+        best_sc, br_c, bc_c, bd_c, bb_cells, bs_cells = best_choice
+        # For helidrops on redeploy, don't waste a drop if no meaningful threat exists anywhere
+        if is_helidrop and u.deploy_count >= 1 and best_sc < 1.5:
+            return None
+        if (br_c, bc_c) == orig_rc and bd_c == orig_dir:
+            return u.hint
+        return TilePlacementHint(
+            row=br_c,
+            col=bc_c,
+            direction=bd_c,
+            loadout=u.hint.loadout,
+            role_tag=u.hint.role_tag,
+            reason="동적 전술 재배치",
+            base_range_cells=tuple(bb_cells),
+            skill_range_cells=tuple(bs_cells),
+            base_range_id=b_rid,
+            skill_range_label=s_lbl,
+            is_token=False,
+            uses_deploy_limit=u.hint.uses_deploy_limit,
+            pre_deployed=False,
+        )
+
+    def _is_shift_wall_cell(rr: int, cc: int) -> bool:
+        """True if `(rr, cc)` is an impassable wall/highland obstacle (NOT a passable road and NOT a pit hole)."""
+        if not (0 <= rr < rows and 0 <= cc < cols):
+            return True
+        if (rr, cc) in hole_set:
+            return False
+        cell_w = grid[rr][cc]
+        return (
+            cell_w.height_type == "HIGHLAND"
+            or cell_w.passable_mask == "FLY_ONLY"
+            or cell_w.tile_key in ("tile_wall", "tile_forbidden")
+        )
+
+    def _apply_shift_impulse(
+        caster: _AllyUnit,
+        en_s: _EnemyUnit,
+        *,
+        weight_reduction: int = 0,
+        cur_t: float = 0.0,
+    ) -> None:
+        """Apply authentic Arknights Push / Pull kinematics (Force - Weight, 2D vector, friction, Unbalance)."""
+        if not en_s.alive or en_s.spec.motion == "FLY" or en_s.revive_invuln > 0.0:
+            return
+        if not caster.shift_mode or caster.shift_force_level <= -90:
+            return
+
+        force_lv = int(caster.shift_force_level) + int(caster.tile_force_bonus)
+        if caster.shift_race_force_bonus > 0 and "감염" in (en_s.spec.race or ""):
+            force_lv += int(caster.shift_race_force_bonus)
+        eff_weight = max(0, int(en_s.spec.mass_level) - max(0, int(weight_reduction)))
+        final_force = force_lv - eff_weight
+
+        # Weedy S3 distance-moved True Damage debuff applies on hit even before displacement
+        if caster.shift_move_true_dmg_per_tile > 0.0 and caster.shift_move_true_dmg_dur > 0.0:
+            en_s.move_true_dmg_per_tile = max(en_s.move_true_dmg_per_tile, caster.shift_move_true_dmg_per_tile)
+            en_s.move_true_dmg_left = max(en_s.move_true_dmg_left, caster.shift_move_true_dmg_dur)
+
+        # Final Force <= -3 -> completely immune to forced movement & unbalance!
+        if final_force <= -3:
+            return
+        ff = min(3, final_force)
+
+        # Enter Unbalance State: releases blocker, breaks charge & interrupts attack wind-up
+        if en_s.blocked_by_uid >= 0:
+            blk_u = allies[en_s.blocked_by_uid]
+            if en_s.eid in blk_u.blocked_enemy_ids:
+                blk_u.blocked_enemy_ids.remove(en_s.eid)
+            en_s.blocked_by_uid = -1
+        en_s.charge_time = 0.0
+        en_s.atk_cd = max(en_s.atk_cd, 0.35)
+        en_s.shift_source_label = caster.label
+        en_s.shift_wall_stun_sec = max(en_s.shift_wall_stun_sec, caster.shift_wall_stun_sec)
+
+        if caster.shift_mode == "PULL":
+            dx_p = float(caster.hint.col) - en_s.col
+            dy_p = float(caster.hint.row) - en_s.row
+            dist_p = math.hypot(dx_p, dy_p)
+            if dist_p <= 0.06:
+                return
+            ux, uy = dx_p / dist_p, dy_p / dist_p
+            max_pull_d, pull_spd, min_dur = SHIFT_PULL_TABLE[ff]
+            rem_d = min(max_pull_d, max(0.0, dist_p - 0.05))
+            if rem_d <= 1e-4:
+                return
+            en_s.shift_is_pull = True
+            en_s.shift_vx = ux * pull_spd
+            en_s.shift_vy = uy * pull_spd
+            en_s.shift_rem_dist = rem_d
+            en_s.unbalance_left = max(en_s.unbalance_left, max(min_dur, rem_d / max(0.2, pull_spd)))
+        else:
+            if caster.shift_mode == "PUSH_RADIAL":
+                dx_r = en_s.col - float(caster.hint.col)
+                dy_r = en_s.row - float(caster.hint.row)
+                d_r = math.hypot(dx_r, dy_r)
+                if d_r > 1e-4:
+                    ux, uy = dx_r / d_r, dy_r / d_r
+                else:
+                    ux, uy = SHIFT_DIR_VECTORS[caster.hint.direction % 4]
+            else:
+                ux, uy = SHIFT_DIR_VECTORS[caster.hint.direction % 4]
+            _p_dist, p_v0, p_dur = SHIFT_PUSH_TABLE[ff]
+            en_s.shift_is_pull = False
+            en_s.shift_vx = ux * p_v0
+            en_s.shift_vy = uy * p_v0
+            en_s.shift_rem_dist = 0.0
+            en_s.unbalance_left = max(en_s.unbalance_left, p_dur)
+
+    def _reanchor_enemy_route_step(en_a: _EnemyUnit) -> None:
+        """Smoothly re-anchor `step_idx` to the closest non-teleport waypoint after a 2D shift slide."""
+        stps = en_a.route.steps
+        if len(stps) < 2:
+            return
+        best_i = en_a.step_idx
+        best_d = 1e9
+        for idx_s in range(len(stps) - 1):
+            if stps[idx_s].teleport_jump:
+                continue
+            d_s = math.hypot(stps[idx_s].col - en_a.col, stps[idx_s].row - en_a.row)
+            if d_s < best_d:
+                best_d = d_s
+                best_i = idx_s
+        en_a.step_idx = best_i
+
     def _next_waiting_unit() -> _AllyUnit | None:
+        # Prioritize fresh bench/queue operators first, then ready redeployable operators
+        redeploy_cand: _AllyUnit | None = None
         for u in deploy_queue:
-            if u.deployed or u.permanently_retired:
+            if u.deployed or u.permanently_retired or u.cooldown_left > 0.0:
+                continue
+            if u.unlock_at_sec > 0.0 and t < u.unlock_at_sec - 1e-6:
+                continue
+            if (not u.is_token) and (
+                u.hint.loadout.operator.char_id in runes.excluded_char_ids
+                or u.profession in runes.excluded_professions
+            ):
                 continue
             if u.is_trap and u.trap_stock <= 0:
                 continue
             if u.is_token and (u.owner_uid < 0 or not allies[u.owner_uid].deployed):
                 continue
-            if u.cooldown_left > 0.0:
-                continue
-            return u
-        return None
+            if u.deploy_count == 0:
+                return u
+            if redeploy_cand is None:
+                redeploy_cand = u
+        return redeploy_cand
 
     def _dismiss_unit(
         a: _AllyUnit,
@@ -3823,7 +4263,108 @@ def simulate_stage_battle(
                         _finish_tactical_retreat(a, "위기 회피 교대", allow_retire=(a.redeploy_hint is None))
                         continue
 
-        # (D) Lane-finished DP-funding & Vanguard swap-out retreat when queued operator needs deploy slot or DP
+        # (D) Smart Deploy-Cap & DP-Funding Tactical Retreat:
+        # When deploy cap is full (`_active_deploy_used() >= char_limit`) and a new/redeploying operator
+        # needs to enter the field, evaluate every deployed operator's live necessity and retreat the
+        # LEAST NEEDED unit so the incoming operator can deploy!
+        def _unit_power_proxy(u_p: _AllyUnit) -> float:
+            if u_p.is_pure_heal:
+                return u_p.base_atk * 2.1 + u_p.max_hp * 0.2
+            return u_p.base_atk * (1.0 + 0.35 * max(0, u_p.base_block)) + u_p.max_hp * 0.25
+
+        def _deployed_necessity_score(
+            a_u: _AllyUnit,
+            w_u: _AllyUnit,
+            dep_now: Sequence[_AllyUnit],
+        ) -> float:
+            on_f = t - a_u.deployed_at_sec
+            nec = 0.0
+            # Blocking enemies (especially Elites/Bosses or sole blocker on route) = highest necessity
+            if a_u.blocked_enemy_ids:
+                nec += 65.0 + 25.0 * len(a_u.blocked_enemy_ids)
+                for b_id in a_u.blocked_enemy_ids:
+                    b_en = enemy_by_eid.get(b_id)
+                    if b_en is not None and b_en.spec.level_type in ("BOSS", "ELITE"):
+                        nec += 50.0
+            # Active burst skill running
+            if a_u.skill_left > 0.0 or a_u.ammo_left > 0:
+                nec += 35.0
+            # Live enemies currently inside attack range
+            if not a_u.is_pure_heal:
+                in_rng_l = [
+                    en_r for en_r in live_enemies
+                    if en_r.alive and (not en_r.invisible) and _enemy_in_ally_cells(en_r, a_u, a_u.base_cells)
+                ]
+                nec += 20.0 * min(3, len(in_rng_l))
+                if any(en_r.spec.level_type in ("BOSS", "ELITE") for en_r in in_rng_l):
+                    nec += 28.0
+                # Upcoming live enemies heading into this unit's range
+                if not in_rng_l:
+                    approaching_here = False
+                    for en_ap in live_enemies:
+                        if not en_ap.alive:
+                            continue
+                        for s_ap in en_ap.route.steps[en_ap.step_idx : en_ap.step_idx + 6]:
+                            if (int(round(s_ap.row)), int(round(s_ap.col))) in a_u.base_cells:
+                                approaching_here = True
+                                break
+                        if approaching_here:
+                            break
+                    if approaching_here:
+                        nec += 14.0
+            else:
+                # Healer necessity: allies & injured allies covered in range
+                cov_allies = [
+                    al_c for al_c in dep_now
+                    if (not al_c.is_trap) and (not al_c.cannot_be_healed_by_allies) and (al_c.hint.row, al_c.hint.col) in a_u.base_cells
+                ]
+                inj_allies = [al_c for al_c in cov_allies if al_c.hp < al_c.max_hp * 0.80]
+                nec += 10.0 * min(4, len(cov_allies)) + 32.0 * len(inj_allies)
+                other_healers = sum(1 for al_c in dep_now if al_c.uid != a_u.uid and al_c.is_pure_heal)
+                if other_healers == 0 and any(not al_c.is_ranged for al_c in cov_allies):
+                    nec += 35.0
+            # Early-game Vanguard obsolescence once DP/board is established
+            if a_u.hint.role_tag == "뱅가드" and (not a_u.blocked_enemy_ids) and on_f >= 16.0 and (t >= 25.0 or dp >= 24.0):
+                nec -= 35.0
+            # Duplicate role redundancy on field
+            same_role_others = sum(
+                1 for al_c in dep_now if al_c.uid != a_u.uid and (not al_c.is_token) and al_c.hint.role_tag == a_u.hint.role_tag
+            )
+            if same_role_others >= 1:
+                nec -= 10.0 * min(2, same_role_others)
+            # Power comparison against incoming operator
+            a_pw = _unit_power_proxy(a_u)
+            w_pw = _unit_power_proxy(w_u)
+            if w_pw > a_pw:
+                nec -= min(22.0, 18.0 * (w_pw - a_pw) / max(1.0, w_pw))
+            # Mild preference to rotate out older idle units first
+            nec -= min(8.0, on_f * 0.06)
+            return nec
+
+        def _incoming_urgency_score(w_u: _AllyUnit, dep_now: Sequence[_AllyUnit]) -> float:
+            urg = 45.0 if w_u.deploy_count == 0 else 15.0
+            unblocked_urgent = any(
+                en_u.alive and (not en_u.invisible) and en_u.blocked_by_uid < 0 and en_u.remaining_steps <= 6.5
+                for en_u in live_enemies
+            )
+            boss_or_elite_live = any(
+                en_u.alive and (not en_u.invisible) and en_u.spec.level_type in ("BOSS", "ELITE")
+                for en_u in live_enemies
+            )
+            if unblocked_urgent and not w_u.is_pure_heal:
+                urg += 42.0 if w_u.deploy_count >= 1 else 28.0
+            if boss_or_elite_live and (w_u.is_fast_redeploy or w_u.on_deploy_aoe_atk_scale > 0.0 or w_u.base_atk >= 650.0):
+                urg += 32.0
+            if w_u.is_pure_heal:
+                unhealed_inj = any(
+                    (not al_c.is_trap) and (not al_c.cannot_be_healed_by_allies) and al_c.hp < al_c.max_hp * 0.72
+                    and not any(h_c.is_pure_heal and (al_c.hint.row, al_c.hint.col) in h_c.base_cells for h_c in dep_now)
+                    for al_c in dep_now
+                )
+                if unhealed_inj:
+                    urg += 45.0
+            return urg
+
         for _ret_iter in range(len(allies)):
             waiting_op = _next_waiting_unit()
             if waiting_op is None or waiting_op.is_token:
@@ -3833,26 +4374,25 @@ def simulate_stage_battle(
             need_dp = dp < w_cost
             if not (need_slot or need_dp):
                 break
-            swap_cands: list[tuple[int, float, _AllyUnit, str]] = []
+            dep_now_snap = [al_s for al_s in allies if al_s.deployed and not al_s.is_trap]
+            inc_urg = _incoming_urgency_score(waiting_op, dep_now_snap) if need_slot else 0.0
+            swap_cands: list[tuple[int, float, _AllyUnit, str, bool]] = []
             for a in allies:
-                if not a.deployed or a.is_trap or a.is_token or a.retreat_policy == "keep":
+                if not a.deployed or a.is_trap or a.is_token or a.retreat_policy == "keep" or a.hint.pre_deployed:
                     continue
                 on_field = t - a.deployed_at_sec
                 lane_done = (on_field >= 4.0) and (not a.blocked_enemy_ids) and _is_unit_lane_finished(a, live_enemies, t)
                 if lane_done:
                     # Prefer refunding highest-refund units first (e.g., 100%-refund Charger Vanguards!)
-                    swap_cands.append((0, -a.retreat_refund_dp(), a, "담당 라인 종료 · DP 환급"))
+                    swap_cands.append((0, -a.retreat_refund_dp(), a, "담당 라인 종료 · DP 환급", True))
                 elif a.retreat_policy == "swap_out" and on_field >= 10.0:
                     if need_slot or (not a.blocked_enemy_ids and (dp + a.retreat_refund_dp() >= w_cost or a.retreat_refund_dp() >= 5.0)):
-                        swap_cands.append((1, a.deployed_at_sec, a, "배치상한 교대" if need_slot else "코스트 확보 교대"))
-                elif (
-                    need_slot
-                    and a.retreat_policy == "auto"
-                    and a.hint.role_tag == "뱅가드"
-                    and on_field >= 20.0
-                    and not a.blocked_enemy_ids
-                ):
-                    swap_cands.append((2, a.deployed_at_sec, a, "배치상한 교대"))
+                        swap_cands.append((1, a.deployed_at_sec, a, f"배치상한 교대 ({waiting_op.label} 투입)" if need_slot else "코스트 확보 교대", False))
+                elif need_slot and on_field >= 8.0 and (dp + a.retreat_refund_dp() >= w_cost):
+                    # General least-needed evaluation across ALL deployed units when deploy cap is full!
+                    nec_sc = _deployed_necessity_score(a, waiting_op, dep_now_snap)
+                    if inc_urg > nec_sc + 18.0:
+                        swap_cands.append((2, nec_sc, a, f"배치상한 교대 · 최소 필요도 ({waiting_op.label} 투입)", False))
                 elif (
                     need_dp
                     and a.retreat_policy == "auto"
@@ -3869,12 +4409,12 @@ def simulate_stage_battle(
                         if en_l.alive and not en_l.invisible
                     )
                     if not near_threat:
-                        swap_cands.append((3, a.deployed_at_sec, a, "킬뱅 DP 전액 환급"))
+                        swap_cands.append((3, a.deployed_at_sec, a, "킬뱅 DP 전액 환급", False))
             if not swap_cands:
                 break
             swap_cands.sort(key=lambda item: (item[0], item[1]))
-            _, _, chosen, r_why = swap_cands[0]
-            _finish_tactical_retreat(chosen, r_why, allow_retire=True)
+            _, _, chosen, r_why, retire_flag = swap_cands[0]
+            _finish_tactical_retreat(chosen, r_why, allow_retire=retire_flag)
 
         # 3) Deployment Loop (strictly honors DP cost, redeploy inflation, deploy order, owner presence & char_limit)
         any_injured = any(a.deployed and (not a.is_trap) and a.hp < a.max_hp * 0.72 for a in allies)
@@ -3887,6 +4427,7 @@ def simulate_stage_battle(
             )
 
         occupied_now = {(a.hint.row, a.hint.col) for a in allies if a.deployed and not a.is_trap}
+        deployed_snapshot_3 = [a for a in allies if a.deployed and not a.is_trap]
         for u in cur_order:
             if u.deployed or u.permanently_retired or u.cooldown_left > 0.0:
                 continue
@@ -3895,25 +4436,65 @@ def simulate_stage_battle(
             if (not u.is_token) and (
                 u.hint.loadout.operator.char_id in runes.excluded_char_ids
                 or u.profession in runes.excluded_professions
-                or (u.hint.row, u.hint.col) in runes.forbid_locations
             ):
                 continue
             if u.is_trap and u.trap_stock <= 0:
                 continue
             if u.is_token and (u.owner_uid < 0 or not allies[u.owner_uid].deployed):
                 continue
-            if (not u.is_trap) and (u.hint.row, u.hint.col) in occupied_now:
-                continue
             if u.uses_deploy_limit and _active_deploy_used() >= char_limit:
                 if not u.is_token:
                     break
                 continue
             req_cost = u.current_deploy_cost()
-            if dp >= req_cost:
+            if dp < req_cost:
+                # Wait for DP for the next queued operator before spending DP on later units
+                if not u.is_token:
+                    break
+                continue
+
+            # Dynamic Multi-Tile Redeployment (for ALL redeploys OR when planned tile is occupied/forbidden!)
+            # Honor an explicit caller-provided `redeploy_hint` on its first execution if that tile is free.
+            prev_rc_before_dep = (u.hint.row, u.hint.col)
+            explicit_planned_ok = (
+                u.redeploy_hint is not None
+                and u.relocated_once
+                and u.deploy_count == 1
+                and prev_rc_before_dep not in occupied_now
+                and prev_rc_before_dep not in runes.forbid_locations
+            )
+            # Honor `global_forbid_location` strictly on initial placement (`deploy_count == 0`)
+            if (not u.is_token) and u.deploy_count == 0 and prev_rc_before_dep in runes.forbid_locations:
+                continue
+            need_dyn_tile = (
+                (not u.is_token)
+                and (not u.is_trap)
+                and (not u.hint.pre_deployed)
+                and (not explicit_planned_ok)
+                and (
+                    u.deploy_count >= 1
+                    or prev_rc_before_dep in occupied_now
+                )
+            )
+            if need_dyn_tile:
+                dyn_hint = _select_dynamic_redeploy_hint(u, occupied_now, live_enemies, deployed_snapshot_3, t)
+                if dyn_hint is None:
+                    continue
+                if dyn_hint is not u.hint:
+                    _relocate_ally_to_hint(u, dyn_hint, stage)
+                    if (u.hint.row, u.hint.col) != prev_rc_before_dep:
+                        u.relocated_once = True
+            elif (not u.is_token) and prev_rc_before_dep in runes.forbid_locations:
+                continue
+            elif (not u.is_trap) and (u.hint.row, u.hint.col) in occupied_now:
+                continue
+
+            if True:
                 dp -= req_cost
                 u.deployed = True
                 if not u.is_trap:
                     occupied_now.add((u.hint.row, u.hint.col))
+                    deployed_snapshot_3.append(u)
                 u.last_paid_cost = req_cost
                 u.deploy_count += 1
                 u.deployed_at_sec = t
@@ -3993,6 +4574,9 @@ def simulate_stage_battle(
                                 en_d.hp -= hit_d * max(1, int(u.on_deploy_aoe_hits))
                                 if u.on_deploy_stun_sec > 0.0 and not en_d.spec.stun_immune:
                                     en_d.stun_left = max(en_d.stun_left, u.on_deploy_stun_sec)
+                                if u.shift_on_deploy and en_d.hp > 0.0:
+                                    w_red_dep = 1 if any(al_w.deployed and al_w.shift_global_weightless and (al_w.skill_left > 0.0 or al_w.infinite_on) for al_w in allies) else 0
+                                    _apply_shift_impulse(u, en_d, weight_reduction=w_red_dep, cur_t=t)
                 u.atk_cd = 0.0
                 u.blocked_enemy_ids.clear()
                 deploy_counter += 1
@@ -4004,7 +4588,9 @@ def simulate_stage_battle(
                 if len(events) < 80 and not u.is_trap:
                     if u.deploy_count > 1 and not u.is_token:
                         ev_kind = "REDEPLOY"
-                        if u.relocated_once and u.original_rc != (u.hint.row, u.hint.col):
+                        if prev_rc_before_dep != (u.hint.row, u.hint.col):
+                            tag = f"이동 재배치 ({prev_rc_before_dep[1]},{prev_rc_before_dep[0]})→({u.hint.col},{u.hint.row})"
+                        elif u.relocated_once and u.original_rc != (u.hint.row, u.hint.col):
                             tag = f"이동 재배치 ({u.original_rc[1]},{u.original_rc[0]})→({u.hint.col},{u.hint.row})"
                         else:
                             tag = f"재배치 ({u.deploy_count}회)"
@@ -4021,10 +4607,6 @@ def simulate_stage_battle(
                             f"{tag} ({cost_txt})",
                         )
                     )
-            else:
-                # Wait for DP for the next queued operator before spending DP on later units
-                if not u.is_token:
-                    break
 
         # 4) Ally tile effects, team/range buff auras (Shining/Nightingale/Skadi Alt/Suzuran/Horn), shields & skills
         stealth_reveal_cells: set[tuple[int, int]] = set()
@@ -4563,7 +5145,7 @@ def simulate_stage_battle(
                     timing = a.skill_timing
                     if a.dp_gen_amount > 0.0 or a.is_infinite:
                         should_cast = True
-                    elif a.skill_type == "AUTO" and (not a.is_power_strike) and (not a.is_pure_heal) and (not a.is_hybrid_heal):
+                    elif a.skill_type == "AUTO" and (not a.is_power_strike) and (not a.shift_on_cast_instant) and (not a.is_pure_heal) and (not a.is_hybrid_heal):
                         should_cast = True
                     elif a.is_pure_heal or (a.is_hybrid_heal and a.active_damage_type == "HEAL"):
                         healables = [
@@ -4719,6 +5301,34 @@ def simulate_stage_battle(
                             a.skill_left = a.duration
                         elif a.dp_gen_amount > 0.0:
                             dp = min(max_dp, dp + a.dp_gen_amount)
+                        # Instant-cast Shift skills (Shaw S2, Rope S2, Cliffheart S2, FEater S2, Enforcer S2, Weedy S3, Croissant S2, Ash S3)
+                        if a.shift_on_cast_instant and a.shift_mode:
+                            w_red_inst = 1 if any(
+                                al_w.deployed and al_w.shift_global_weightless and (al_w.skill_left > 0.0 or al_w.infinite_on)
+                                for al_w in deployed_allies
+                            ) else 0
+                            sk_en_cands = [
+                                en_s for en_s in live_enemies
+                                if en_s.alive and (not en_s.invisible) and en_s.revive_invuln <= 0.0
+                                and _enemy_in_ally_cells(en_s, a, a.skill_cells)
+                            ]
+                            if a.shift_mode == "PULL":
+                                # Hookmasters (e.g. Rope S2, Cliffheart S2) prioritize farthest enemies in range!
+                                sk_en_cands.sort(key=lambda en_s: -math.hypot(en_s.col - a.hint.col, en_s.row - a.hint.row))
+                            else:
+                                sk_en_cands.sort(key=lambda en_s: en_s.remaining_steps)
+                            hit_cap_s = max(1, int(a.active_targets))
+                            for en_s in sk_en_cands[:hit_cap_s]:
+                                _ea_s, e_def_s, e_res_s, _eb_s, _es_s = _enemy_eff_stats(en_s)
+                                dmg_t_s = a.active_damage_type if a.active_damage_type != "HEAL" else a.damage_type
+                                dmg_s = _calc_damage(a.active_atk, dmg_t_s, e_def_s, e_res_s)
+                                en_s.hp -= dmg_s
+                                if a.skill_stun_sec > 0.0 and a.shift_wall_stun_sec <= 0.0 and not en_s.spec.stun_immune:
+                                    en_s.stun_left = max(en_s.stun_left, a.skill_stun_sec)
+                                if a.skill_sluggish_sec > 0.0:
+                                    en_s.sluggish_left = max(en_s.sluggish_left, a.skill_sluggish_sec)
+                                if en_s.hp > 0.0:
+                                    _apply_shift_impulse(a, en_s, weight_reduction=w_red_inst, cur_t=t)
 
         def _damage_enemy(
             en: _EnemyUnit,
@@ -4930,6 +5540,10 @@ def simulate_stage_battle(
                 if e.shield_refresh_cd <= 0.0:
                     e.shield_stacks = int(e.spec.enemy_shield_stacks)
                     e.shield_refresh_cd = float(e.spec.enemy_shield_cooldown)
+            if e.move_true_dmg_left > 0.0:
+                e.move_true_dmg_left = max(0.0, e.move_true_dmg_left - dt)
+                if e.move_true_dmg_left <= 0.0:
+                    e.move_true_dmg_per_tile = 0.0
             if e.revive_invuln > 0.0:
                 e.revive_invuln = max(0.0, e.revive_invuln - dt)
                 # Smoothly refill Boss HP 0% -> 100% during immobile invulnerable Phase 2 transition
@@ -4977,6 +5591,100 @@ def simulate_stage_battle(
                         a.deployed = False
                         a.cooldown_left = max(1.0, a.respawn_time)
                         break
+
+            # Authentic Arknights Unbalance / Shift 2D Sliding Physics (friction, wall collision, pit instant-kill!)
+            if e.unbalance_left > 0.0:
+                spd_sh = math.hypot(e.shift_vx, e.shift_vy)
+                n_sub = max(1, int(math.ceil(max(0.01, spd_sh * dt) / 0.12)))
+                sub_dt = dt / float(n_sub)
+                fell_in_pit = False
+                for _sub in range(n_sub):
+                    cur_spd = math.hypot(e.shift_vx, e.shift_vy)
+                    if cur_spd <= 1e-4:
+                        e.unbalance_left = 0.0
+                        break
+                    step_len = cur_spd * sub_dt
+                    if e.shift_is_pull:
+                        if e.shift_rem_dist <= 1e-4:
+                            e.shift_vx = 0.0
+                            e.shift_vy = 0.0
+                            e.unbalance_left = 0.0
+                            break
+                        step_len = min(step_len, e.shift_rem_dist)
+                        e.shift_rem_dist = max(0.0, e.shift_rem_dist - step_len)
+                    ux_s = e.shift_vx / cur_spd
+                    uy_s = e.shift_vy / cur_spd
+                    nx_s = e.col + ux_s * step_len
+                    ny_s = e.row + uy_s * step_len
+
+                    # Check map bounds
+                    if nx_s < -0.45 or nx_s > cols - 0.55 or ny_s < -0.45 or ny_s > rows - 0.55:
+                        e.shift_vx = 0.0
+                        e.shift_vy = 0.0
+                        e.unbalance_left = 0.0
+                        break
+
+                    nr_s, nc_s = int(round(ny_s)), int(round(nx_s))
+                    # 1) Pit / Hole instant-kill check (`tile_hole`!)
+                    if hole_set and (nr_s, nc_s) in hole_set:
+                        e.col, e.row = nx_s, ny_s
+                        e.hp = 0.0
+                        e.unbalance_left = 0.0
+                        e.shift_vx = 0.0
+                        e.shift_vy = 0.0
+                        fell_in_pit = True
+                        mode_kr = "끌어당기기" if e.shift_is_pull else "밀치기"
+                        if len(events) < 80:
+                            events.append(
+                                SimEvent(
+                                    round(t, 1),
+                                    "PIT_KILL",
+                                    e.shift_source_label or e.spec.name,
+                                    (nc_s, nr_s),
+                                    f"{e.spec.name} 강제이동 구멍 낙사 ({mode_kr})",
+                                )
+                            )
+                        break
+
+                    # 2) Wall / Highland collision check: ground units stop at wall edge (+ wall stun e.g. Enforcer!)
+                    if _is_shift_wall_cell(nr_s, nc_s):
+                        e.shift_vx = 0.0
+                        e.shift_vy = 0.0
+                        e.unbalance_left = 0.0
+                        if e.shift_wall_stun_sec > 0.0 and not e.spec.stun_immune:
+                            e.stun_left = max(e.stun_left, e.shift_wall_stun_sec)
+                            e.shift_wall_stun_sec = 0.0
+                        break
+
+                    # 3) Commit passable 2D displacement + Weedy S3 distance-moved True Damage!
+                    e.col = nx_s
+                    e.row = ny_s
+                    if e.move_true_dmg_left > 0.0 and e.move_true_dmg_per_tile > 0.0 and e.revive_invuln <= 0.0:
+                        e.hp -= step_len * e.move_true_dmg_per_tile
+                        if e.hp <= 0.0:
+                            e.unbalance_left = 0.0
+                            break
+
+                    # Apply constant tile friction deceleration on Push impulses (a = 4.905 tiles/s^2)
+                    if not e.shift_is_pull:
+                        new_spd = max(0.0, cur_spd - SHIFT_FRICTION_ACCEL * sub_dt)
+                        if new_spd <= 0.10:
+                            e.shift_vx = 0.0
+                            e.shift_vy = 0.0
+                            e.unbalance_left = 0.0
+                            break
+                        scale_v = new_spd / cur_spd
+                        e.shift_vx *= scale_v
+                        e.shift_vy *= scale_v
+
+                if not fell_in_pit:
+                    e.unbalance_left = max(0.0, e.unbalance_left - dt)
+                    if e.unbalance_left <= 1e-6:
+                        e.shift_vx = 0.0
+                        e.shift_vy = 0.0
+                        e.shift_wall_stun_sec = 0.0
+                        _reanchor_enemy_route_step(e)
+                continue
 
             # If blocked, stay halted at the blocker's hitbox offset position
             if e.blocked_by_uid >= 0:
@@ -5150,6 +5858,8 @@ def simulate_stage_battle(
 
                 e.col = cand_c
                 e.row = cand_r
+                if e.move_true_dmg_left > 0.0 and e.move_true_dmg_per_tile > 0.0 and e.revive_invuln <= 0.0:
+                    e.hp -= consumed * e.move_true_dmg_per_tile
                 move_rem = max(0.0, move_rem - consumed)
                 if reached_nxt:
                     e.step_idx += 1
@@ -5553,20 +6263,13 @@ def simulate_stage_battle(
                         a.kill_aspd_stacks += 1
                 if a.can_silence and tgt.spec.has_silenceable_ability and not tgt.spec.silence_immune:
                     tgt.silenced_left = max(tgt.silenced_left, 5.0)
-                # Shift specialist: pit-kill next to hole OR physical route pushback stall!
-                if a.can_shift and tgt.spec.motion != "FLY":
-                    pit_killed = False
-                    if tgt.spec.mass_level <= 2 and hole_set:
-                        tr_i, tc_i = int(round(tgt.row)), int(round(tgt.col))
-                        if any(abs(tr_i - hr) + abs(tc_i - hc) <= 1 for hr, hc in hole_set):
-                            tgt.hp = 0.0
-                            pit_killed = True
-                            if len(events) < 40:
-                                events.append(
-                                    SimEvent(round(t, 1), "PIT_KILL", a.label, (tc_i, tr_i), f"{tgt.spec.name} 구멍 낙사")
-                                )
-                    if (not pit_killed) and use_active and a.shift_push_dist > 0.0 and tgt.hp > 0.0:
-                        _push_enemy_back_along_route(tgt, a.shift_push_dist)
+                # Authentic Arknights Shift (Push / Pull) on active / Power-Strike skill hits!
+                if use_active and a.shift_mode and (not a.shift_on_cast_instant) and (not a.shift_on_deploy) and tgt.hp > 0.0:
+                    w_red_hit = 1 if any(
+                        al_w.deployed and al_w.shift_global_weightless and (al_w.skill_left > 0.0 or al_w.infinite_on)
+                        for al_w in deployed_allies
+                    ) else 0
+                    _apply_shift_impulse(a, tgt, weight_reduction=w_red_hit, cur_t=t)
 
             # Trait flat lifesteal on attack (Musha +70 HP/attack, Reaper +50 HP per enemy hit up to block_cnt)
             if a.lifesteal_flat_per_hit > 0.0 and hit_targets:
@@ -5724,6 +6427,7 @@ def simulate_stage_battle(
                 not e.alive
                 or e.invisible
                 or e.revive_invuln > 0.0
+                or e.unbalance_left > 0.0
                 or e.stun_left > 0.0
                 or e.frozen_left > 0.0
                 or e.levitate_left > 0.0
@@ -6384,7 +7088,7 @@ def optimize_placements_with_simulator(
         return _sim_objective(res, last_spawn_t)
 
     def _rebuilt_hint(old_h: TilePlacementHint, nr: int, nc: int, ndir: int, reason: str) -> TilePlacementHint:
-        return create_manual_placement_hint(
+        h_new = create_manual_placement_hint(
             stage,
             old_h.loadout,
             nr,
@@ -6392,6 +7096,27 @@ def optimize_placements_with_simulator(
             ndir,
             roster=eff_roster,
             reason=reason,
+        )
+        if not old_h.is_token and not old_h.pre_deployed and old_h.uses_deploy_limit:
+            return h_new
+        return TilePlacementHint(
+            row=h_new.row,
+            col=h_new.col,
+            direction=h_new.direction,
+            loadout=h_new.loadout,
+            role_tag=old_h.role_tag or h_new.role_tag,
+            reason=h_new.reason,
+            base_range_cells=h_new.base_range_cells,
+            skill_range_cells=h_new.skill_range_cells,
+            base_range_id=h_new.base_range_id,
+            skill_range_label=h_new.skill_range_label,
+            is_token=old_h.is_token,
+            token_name=old_h.token_name,
+            token_index=old_h.token_index,
+            token_total=old_h.token_total,
+            uses_deploy_limit=old_h.uses_deploy_limit,
+            owner_rc=old_h.owner_rc,
+            pre_deployed=old_h.pre_deployed,
         )
 
     def _best_dir_for_tile(
@@ -7010,6 +7735,8 @@ def optimize_placements_with_simulator(
                 if evals >= max_evals:
                     break
                 h_op = cur_best[oi]
+                if h_op.is_token or (h_op.row, h_op.col) in locked:
+                    continue
                 is_rng = h_op.loadout.features.get("is_ranged", 0.0) >= 0.5
                 if is_rng and first_down is None:
                     continue
@@ -7027,6 +7754,9 @@ def optimize_placements_with_simulator(
                         break
             if best_res.cleared and best_res.stars >= 3:
                 break
+            op_indices = [
+                i for i, h in enumerate(cur_best) if (not h.is_token) and ((h.row, h.col) not in locked)
+            ]
 
         # (2) If an ally died, try promoting, rotating & relocating healers to cover the downed ally!
         if first_down is not None and evals < max_evals:
@@ -7111,6 +7841,8 @@ def optimize_placements_with_simulator(
             if evals >= max_evals or (best_res.cleared and best_res.stars >= 3):
                 break
             h_op = cur_best[oi]
+            if h_op.is_token or (h_op.row, h_op.col) in locked:
+                continue
             is_rng = h_op.loadout.features.get("is_ranged", 0.0) >= 0.5
             cand_pool = free_ranged[:4] if is_rng else free_melee[:4]
             # Also try rotating on current tile for ranged/healers
@@ -7363,7 +8095,7 @@ def optimize_placements_with_simulator(
                 if evals >= phase2_cap:
                     break
                 h_op = cur_best[oi]
-                if h_op.role_tag == "힐러":
+                if h_op.is_token or (h_op.row, h_op.col) in locked or h_op.role_tag == "힐러":
                     continue
                 is_rng = h_op.loadout.features.get("is_ranged", 0.0) >= 0.5
 
