@@ -279,6 +279,100 @@ def _cmd_detail(args: argparse.Namespace) -> int:
     return 0
 
 
+def _model_manager(args: argparse.Namespace):
+    from src.config import SIMPLEX_MODEL_FILE
+    from src.squad_transformer import SimplexModelManager
+
+    return SimplexModelManager(Path(args.model_file) if args.model_file else SIMPLEX_MODEL_FILE)
+
+
+def _cmd_model_info(args: argparse.Namespace) -> int:
+    mgr = _model_manager(args)
+    print("=== Simplex 모델 체크포인트 ===")
+    print(f"  경로: {mgr.model_path}")
+    if not mgr.model_path.exists():
+        print("  상태: 체크포인트 없음 (물리 사전분포 초기 상태)")
+        return 0
+    print(f"  학습 기록 수: {mgr.trained_record_count}")
+    print(f"  마지막 손실: {mgr.last_loss:.4f}")
+    print(f"  마지막 정확도: {mgr.last_accuracy:.3f}")
+    return 0
+
+
+def _cmd_model_train(args: argparse.Namespace) -> int:
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    records, weights = store.load_for_training()
+    if not records:
+        print("오류: 학습할 클리어 기록이 없습니다. 체크포인트는 변경되지 않았습니다.", file=sys.stderr)
+        return 1
+    from src.active_learner import ActiveLearningController, build_stage_lookup
+
+    loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    stage_repo = StageRepository()
+    ctrl = ActiveLearningController(loadout_engine, stage_repo, _model_manager(args))
+    summary = ctrl.model_manager.train_from_records(
+        records,
+        build_stage_lookup(records, stage_repo),
+        ctrl.loadout_by_id,
+        contributor_weights=weights,
+        epochs=args.epochs,
+    )
+    ctrl.model_manager.save()
+    print(
+        f"[학습 완료] 에폭 {summary.epochs} | 기록 {summary.real_record_count}건 "
+        f"(클리어 {summary.clear_count} / 실패 {summary.fail_count}) | "
+        f"손실 {summary.final_loss:.4f} | 정확도 {summary.real_accuracy:.3f}"
+    )
+    print(f"  저장: {summary.model_path}")
+    return 0
+
+
+def _parse_model_squad(text: str) -> list[ClearSquadMember]:
+    """Parse 'id_or_name#S2:phase:level,...' (phase default 2, level default 90)."""
+    from src.operator_names import OperatorNameIndex
+
+    names = OperatorNameIndex.load()
+    squad: list[ClearSquadMember] = []
+    for token in (t.strip() for t in text.split(",") if t.strip()):
+        head, _, slot_part = token.partition("#S")
+        parts = slot_part.split(":") if slot_part else []
+        slot = int(parts[0]) if parts and parts[0] else 1
+        phase = int(parts[1]) if len(parts) > 1 and parts[1] else 2
+        level = int(parts[2]) if len(parts) > 2 and parts[2] else 90
+        cid = head if head.startswith("char_") else names.resolve(head)
+        squad.append(ClearSquadMember(char_id=cid, skill_slot=slot, phase=phase, level=level))
+    return squad
+
+
+def _cmd_model_eval(args: argparse.Namespace) -> int:
+    from src.active_learner import ActiveLearningController
+
+    try:
+        squad = _parse_model_squad(args.squad)
+        stage = StageRepository().load_stage(args.stage)
+    except (ValueError, LookupError, RuntimeError) as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    ctrl = ActiveLearningController(loadout_engine, StageRepository(), _model_manager(args))
+    evaluation, _rec, _placements = ctrl.evaluate_custom_squad(stage, squad)
+    print(f"스테이지: {stage.code} ({stage.stage_id}) | 편성 {len(squad)}명")
+    print(f"  클리어 확률: {evaluation.clear_prob:.1%}")
+    print(f"  불확실성: {evaluation.uncertainty:.3f}")
+    print(f"  병목 게이트: {evaluation.bottleneck_gate_name} (마진 {evaluation.bottleneck_margin:+.3f})")
+    print(f"  {'게이트':<20} {'비율':>7} {'마진':>8}  활성")
+    for g in evaluation.gates:
+        print(f"  {g.gate_name:<20} {g.ratio:>7.3f} {g.margin:>+8.3f}  {'O' if g.active else '-'}")
+    return 0
+
+
+def _cmd_model_reset(args: argparse.Namespace) -> int:
+    mgr = _model_manager(args)
+    mgr.reset_to_physics_prior()
+    print(f"모델을 물리 사전분포로 초기화했습니다 (체크포인트 삭제: {mgr.model_path})")
+    return 0
+
+
 def _cmd_info(_args: argparse.Namespace) -> int:
     lock_data = load_lock(LOCK_FILE)
     print("=== Lock 정보 (gamedata.lock.json) ===")
@@ -1194,6 +1288,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--k", type=int, default=10, help="recall@k 의 k (기본 10)")
     p_eval.add_argument("--json", default=None, help="결과를 JSON 파일로 저장할 경로")
     p_eval.set_defaults(func=_cmd_eval)
+
+    mf_help = "모델 체크포인트 경로 (기본 records/simplex_transformer.pt)"
+    p_mi = sub.add_parser("model-info", help="Simplex 모델 체크포인트 상태 조회")
+    p_mi.add_argument("--model-file", default=None, help=mf_help)
+    p_mi.set_defaults(func=_cmd_model_info)
+
+    p_mt = sub.add_parser("model-train", help="저장된 클리어 기록으로 Simplex 모델 학습 후 체크포인트 저장")
+    p_mt.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_mt.add_argument("--epochs", type=int, default=80, help="학습 에폭 수 (기본 80)")
+    p_mt.add_argument("--model-file", default=None, help=mf_help)
+    p_mt.set_defaults(func=_cmd_model_train)
+
+    p_me = sub.add_parser("model-eval", help="편성 하나의 클리어 확률·불확실성·게이트별 비율/마진 평가")
+    p_me.add_argument("stage", help="스테이지 코드(예: 1-7) 또는 stageId")
+    p_me.add_argument(
+        "--squad", required=True,
+        help="편성 목록 id#S슬롯[:정예화:레벨],... (예: char_501_durin#S1,켈시#S2:2:90; 이름은 한/영/중 가능)",
+    )
+    p_me.add_argument("--model-file", default=None, help=mf_help)
+    p_me.set_defaults(func=_cmd_model_eval)
+
+    p_mr = sub.add_parser("model-reset", help="Simplex 모델 체크포인트를 삭제하고 물리 사전분포로 초기화")
+    p_mr.add_argument("--model-file", default=None, help=mf_help)
+    p_mr.set_defaults(func=_cmd_model_reset)
 
     p_info = sub.add_parser("info", help="현재 Lock 파일 및 벡터 아티팩트 상태 확인")
     p_info.set_defaults(func=_cmd_info)

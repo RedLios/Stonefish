@@ -44,6 +44,7 @@ from src.active_learner import (
     PatternInferredRecommendation,
     RecommendedSquadMember,
     TilePlacementHint,
+    build_stage_lookup,
     can_place_loadout_on_cell,
     create_manual_placement_hint,
     infer_squad_from_patterns,
@@ -405,19 +406,7 @@ class _TrainWorker(QThread):
 
     def run(self) -> None:
         try:
-            stage_lookup: dict[str, StageProfile] = {}
-            for rec in self.records:
-                if rec.stage_id in stage_lookup:
-                    continue
-                try:
-                    st = self.ctrl.stage_repo.load_stage(rec.stage_id)
-                except Exception:
-                    try:
-                        st = self.ctrl.stage_repo.load_stage(rec.stage_code)
-                    except Exception:
-                        continue
-                stage_lookup[st.stage_id] = st
-                stage_lookup[st.code.lower()] = st
+            stage_lookup = build_stage_lookup(self.records, self.ctrl.stage_repo)
             summary = self.ctrl.model_manager.train_from_records(
                 self.records,
                 stage_lookup,
