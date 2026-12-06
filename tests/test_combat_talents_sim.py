@@ -1405,6 +1405,32 @@ def test_authentic_shift_push_pull_physics_weight_walls_holes_and_weedy_s3() -> 
                 f"Enemy clipped through HIGHLAND wall at col={anchor_c - 2}: got col={en_f.col} at t={fr.time_sec}"
             )
 
+    # 8) Authentic Pit-Kill bypasses Phase 2 Revive, Death Explosion, and Death Split!
+    boss_rev_boom = tanky_w1.model_copy(
+        update={
+            "enemy_id": "t_rev_boom",
+            "name": "테스트 부활자폭보스",
+            "level_type": "BOSS",
+            "mass_level": 1,
+            "has_phase_revive": True,
+            "phase_revive_duration": 3.0,
+            "death_boom_atk_scale": 50.0,  # Would instantly 1-shot Shaw if it exploded!
+            "death_spawn_count": 2,  # Would spawn 2 children if not pit-killed!
+        }
+    )
+    sched_pit_bypass = StageBattleSchedule(
+        routes={0: rt_lr}, spawns=[SimSpawnEvent(6.0, boss_rev_boom, 0, 0, 6.0)], waves=(SimWaveSpec(0),)
+    )
+    res_pit_bp = simulate_stage_battle(
+        st_hole_left, [create_manual_placement_hint(st_hole_left, lo_shaw1, anchor_r, anchor_c, 2)],
+        _schedule=sched_pit_bypass, respect_input_order=True,
+    )
+    assert res_pit_bp.cleared is True
+    assert res_pit_bp.total_enemies == 1 and res_pit_bp.enemies_killed == 1  # ZERO split spawns!
+    assert res_pit_bp.ally_deaths == 0  # ZERO death-boom damage!
+    assert any(ev.kind == "PIT_KILL" for ev in res_pit_bp.events)
+    assert not any(ev.kind == "REVIVE" for ev in res_pit_bp.events)  # ZERO Phase 2 revive!
+
 
 
 

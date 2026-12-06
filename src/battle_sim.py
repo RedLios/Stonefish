@@ -1243,6 +1243,7 @@ class _EnemyUnit:
     shift_rem_dist: float = 0.0
     shift_wall_stun_sec: float = 0.0
     shift_source_label: str = ""
+    pit_killed: bool = False
     move_true_dmg_per_tile: float = 0.0
     move_true_dmg_left: float = 0.0
     def_shred_flat: float = 0.0
@@ -2505,11 +2506,16 @@ def _build_ally_unit(
             elif (
                 any(k in sdesc for k in ("주변의 적", "주변의 모든 적", "범위 내 목표 외", "튕겨낸"))
                 and subp != "pusher"
+                and "직선" not in sdesc
             ):
                 shift_mode_val = "PUSH_RADIAL"
             else:
                 shift_mode_val = "PUSH"
-            if "배치 즉시" in sdesc:
+            if "함정 발동" in sdesc:
+                # Trapmaster shift (e.g. Robin S2): triggered by deployed traps, NOT by caster's own attack!
+                shift_instant_cast = False
+                shift_on_dep = False
+            elif "배치 즉시" in sdesc:
                 shift_on_dep = True
             elif (
                 "즉시 " in sdesc
@@ -3704,11 +3710,24 @@ def simulate_stage_battle(
             else:
                 ux, uy = SHIFT_DIR_VECTORS[caster.hint.direction % 4]
             _p_dist, p_v0, p_dur = SHIFT_PUSH_TABLE[ff]
-            en_s.shift_is_pull = False
-            en_s.shift_vx = ux * p_v0
-            en_s.shift_vy = uy * p_v0
-            en_s.shift_rem_dist = 0.0
-            en_s.unbalance_left = max(en_s.unbalance_left, p_dur)
+            if en_s.unbalance_left > 0.0 and not en_s.shift_is_pull:
+                # Stack vector velocity when hit by a combo shift mid-slide (clamped to authentic max slide speed)
+                nvx = en_s.shift_vx + ux * p_v0
+                nvy = en_s.shift_vy + uy * p_v0
+                nspd = math.hypot(nvx, nvy)
+                if nspd > 7.5:
+                    nvx = (nvx / nspd) * 7.5
+                    nvy = (nvy / nspd) * 7.5
+                    nspd = 7.5
+                en_s.shift_vx = nvx
+                en_s.shift_vy = nvy
+                en_s.unbalance_left = max(en_s.unbalance_left, nspd / SHIFT_FRICTION_ACCEL)
+            else:
+                en_s.shift_is_pull = False
+                en_s.shift_vx = ux * p_v0
+                en_s.shift_vy = uy * p_v0
+                en_s.shift_rem_dist = 0.0
+                en_s.unbalance_left = max(en_s.unbalance_left, p_dur)
 
     def _reanchor_enemy_route_step(en_a: _EnemyUnit) -> None:
         """Smoothly re-anchor `step_idx` to the closest non-teleport waypoint after a 2D shift slide."""
@@ -5603,8 +5622,8 @@ def simulate_stage_battle(
                     if cur_spd <= 1e-4:
                         e.unbalance_left = 0.0
                         break
-                    step_len = cur_spd * sub_dt
                     if e.shift_is_pull:
+                        step_len = cur_spd * sub_dt
                         if e.shift_rem_dist <= 1e-4:
                             e.shift_vx = 0.0
                             e.shift_vy = 0.0
@@ -5612,6 +5631,11 @@ def simulate_stage_battle(
                             break
                         step_len = min(step_len, e.shift_rem_dist)
                         e.shift_rem_dist = max(0.0, e.shift_rem_dist - step_len)
+                        new_spd = cur_spd
+                    else:
+                        # Exact midpoint-velocity integration under constant friction a = 4.905 tiles/s^2
+                        new_spd = max(0.0, cur_spd - SHIFT_FRICTION_ACCEL * sub_dt)
+                        step_len = 0.5 * (cur_spd + new_spd) * sub_dt
                     ux_s = e.shift_vx / cur_spd
                     uy_s = e.shift_vy / cur_spd
                     nx_s = e.col + ux_s * step_len
@@ -5625,10 +5649,11 @@ def simulate_stage_battle(
                         break
 
                     nr_s, nc_s = int(round(ny_s)), int(round(nx_s))
-                    # 1) Pit / Hole instant-kill check (`tile_hole`!)
+                    # 1) Pit / Hole instant-kill check (`tile_hole`! Bypasses Phase 2 revive & death effects!)
                     if hole_set and (nr_s, nc_s) in hole_set:
                         e.col, e.row = nx_s, ny_s
                         e.hp = 0.0
+                        e.pit_killed = True
                         e.unbalance_left = 0.0
                         e.shift_vx = 0.0
                         e.shift_vy = 0.0
@@ -5665,9 +5690,8 @@ def simulate_stage_battle(
                             e.unbalance_left = 0.0
                             break
 
-                    # Apply constant tile friction deceleration on Push impulses (a = 4.905 tiles/s^2)
+                    # Commit decelerated Push velocity
                     if not e.shift_is_pull:
-                        new_spd = max(0.0, cur_spd - SHIFT_FRICTION_ACCEL * sub_dt)
                         if new_spd <= 0.10:
                             e.shift_vx = 0.0
                             e.shift_vy = 0.0
@@ -5896,42 +5920,6 @@ def simulate_stage_battle(
                 en_c.cold_left = 0.0
             else:
                 en_c.cold_left = max(en_c.cold_left, dur)
-
-        def _push_enemy_back_along_route(en_p: _EnemyUnit, push_tiles: float) -> None:
-            if push_tiles <= 0.0 or en_p.spec.motion == "FLY":
-                return
-            # Authentic mass attenuation: heavier enemies resist knockback
-            mass_scale = max(0.0, 1.0 - max(0, en_p.spec.mass_level - 1) * 0.28)
-            rem = push_tiles * mass_scale
-            if rem <= 0.15:
-                return
-            if en_p.blocked_by_uid >= 0:
-                blk_u = allies[en_p.blocked_by_uid]
-                if en_p.eid in blk_u.blocked_enemy_ids:
-                    blk_u.blocked_enemy_ids.remove(en_p.eid)
-                en_p.blocked_by_uid = -1
-            while rem > 1e-4 and en_p.step_idx > 0:
-                prev_st = en_p.route.steps[en_p.step_idx]
-                if prev_st.teleport_jump:
-                    break
-                dx_b = prev_st.col - en_p.col
-                dy_b = prev_st.row - en_p.row
-                seg_b = math.hypot(dx_b, dy_b)
-                if seg_b <= rem + 1e-6:
-                    en_p.col, en_p.row = prev_st.col, prev_st.row
-                    en_p.step_idx -= 1
-                    rem -= seg_b
-                else:
-                    en_p.col += (dx_b / seg_b) * rem
-                    en_p.row += (dy_b / seg_b) * rem
-                    rem = 0.0
-                if hole_set and (int(round(en_p.row)), int(round(en_p.col))) in hole_set:
-                    en_p.hp = 0.0
-                    if len(events) < 60:
-                        events.append(
-                            SimEvent(round(t, 1), "PIT_KILL", en_p.spec.name, (int(round(en_p.col)), int(round(en_p.row))), f"{en_p.spec.name} 강제이동 구멍 낙사")
-                        )
-                    break
 
         for a in deployed_allies:
             if a.is_trap or a.is_bard or a.doll_left > 0.0:
@@ -6330,7 +6318,7 @@ def simulate_stage_battle(
         for e in live_enemies:
             if not e.alive or e.hp > 0.0:
                 continue
-            if e.spec.has_phase_revive and not e.revived_once:
+            if e.spec.has_phase_revive and not e.revived_once and not e.pit_killed:
                 e.revived_once = True
                 # Release blocker during invulnerable Phase 2 transition (authentic Arknights)
                 if e.blocked_by_uid >= 0:
@@ -6378,7 +6366,7 @@ def simulate_stage_battle(
             boom_scale = float(e.spec.death_boom_atk_scale)
             if boom_scale <= 0.0 and "사망효과" in e.spec.gimmick_tags:
                 boom_scale = 2.2
-            if (boom_scale > 0.0 or e.spec.freeze_on_death_sec > 0.0) and e.silenced_left <= 0.0:
+            if (boom_scale > 0.0 or e.spec.freeze_on_death_sec > 0.0) and e.silenced_left <= 0.0 and not e.pit_killed:
                 b_rad = max(1.0, float(e.spec.death_boom_radius or 1.45)) + 0.1
                 for al in deployed_allies:
                     if (not al.is_trap) and math.hypot(al.hint.col - e.col, al.hint.row - e.row) <= b_rad:
@@ -6388,7 +6376,7 @@ def simulate_stage_battle(
                             _apply_cold_to_ally(al, float(e.spec.freeze_on_death_sec))
 
             # Death-split / summon on death: use EXACT `enemy_database.json` child from `spawn_pool` when available!
-            if e.spec.death_spawn_count > 0 and not e.is_spawned_child and e.silenced_left <= 0.0:
+            if e.spec.death_spawn_count > 0 and not e.is_spawned_child and e.silenced_left <= 0.0 and not e.pit_killed:
                 real_child = spawn_pool_runed.get(e.spec.death_spawn_enemy_id) if e.spec.death_spawn_enemy_id else None
                 if real_child is not None:
                     child_spec = real_child.model_copy(
