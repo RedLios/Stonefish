@@ -225,6 +225,7 @@ class ScoreboardReport:
     n_folds: int
     k: int
     insufficient_data: bool
+    reason: str = ""
     results: list[EntryResult] = field(default_factory=list)
 
 
@@ -245,6 +246,11 @@ def run_scoreboard(
         n_records=len(records), n_stages=n_stages, n_folds=len(folds), k=k, insufficient_data=n_stages < 2
     )
     if report.insufficient_data:
+        report.reason = "서로 다른 스테이지가 2개 이상 필요합니다."
+        return report
+    if not any(r.cleared for r in records):
+        report.insufficient_data = True
+        report.reason = "클리어 기록이 없습니다 (모두 실패 기록)."
         return report
 
     for model in outcome_models:
@@ -259,7 +265,10 @@ def run_scoreboard(
                     brs.append(brier(p, y))
                     lls.append(log_loss(p, y))
             res.n = len(brs)
-            res.metrics = {"brier": _mean(brs), "log_loss": _mean(lls)}
+            if brs:
+                res.metrics = {"brier": _mean(brs), "log_loss": _mean(lls)}
+            else:
+                res.error = "데이터 부족"
         except Exception as exc:  # one broken entry must not sink the scoreboard
             res.error = f"{type(exc).__name__}: {exc}"
         report.results.append(res)
@@ -280,8 +289,27 @@ def run_scoreboard(
                         recall_at_k(ranked_by_stage[r.stage_id], [m.char_id for m in r.squad], k)
                     )
             res.n = len(recs)
-            res.metrics = {f"recall@{k}": _mean(recs)}
+            if recs:
+                res.metrics = {f"recall@{k}": _mean(recs)}
+            else:
+                res.error = "데이터 부족"
         except Exception as exc:
             res.error = f"{type(exc).__name__}: {exc}"
         report.results.append(res)
     return report
+
+
+def report_to_jsonable(report: ScoreboardReport) -> dict:
+    """asdict(report) with NaN/inf mapped to None so json.dumps(allow_nan=False) never fails."""
+    from dataclasses import asdict
+
+    def clean(x):
+        if isinstance(x, float) and not math.isfinite(x):
+            return None
+        if isinstance(x, dict):
+            return {k: clean(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [clean(v) for v in x]
+        return x
+
+    return clean(asdict(report))

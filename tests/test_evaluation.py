@@ -131,3 +131,41 @@ def test_heavy_entries_smoke():
     rk = StageRecommenderRanker(top_k=5)
     rk.fit(train)
     assert len(rk.rank(test[0].stage_id)) == 5
+
+
+def test_all_failed_records_are_insufficient():
+    import json
+
+    from src.evaluation import report_to_jsonable
+
+    recs = [_rec(f"s{i}", ["a", "b"], cleared=False) for i in range(3)]
+    rep = run_scoreboard(recs, [BaseRateModel()], [PopularityRanker()])
+    assert rep.insufficient_data and rep.reason and rep.results == []
+    json.dumps(report_to_jsonable(rep), allow_nan=False)
+
+
+def test_empty_ranking_entry_is_flagged_not_nan():
+    import json
+
+    from src.evaluation import report_to_jsonable
+
+    class NoRank(PopularityRanker):
+        name = "norank"
+
+    # cleared records exist overall but a fold's test side may have none: force n==0 via all-fail test stages
+    recs = [_rec("s0", ["a"]), _rec("s1", ["a"], cleared=False), _rec("s2", ["a"], cleared=False)]
+    rep = run_scoreboard(recs, [], [NoRank()], k=3)
+    res = rep.results[0]
+    assert res.n == 1 or res.error == "데이터 부족"
+    assert all(v == v for v in res.metrics.values())
+    json.dumps(report_to_jsonable(rep), allow_nan=False)
+
+
+def test_report_json_maps_nan_to_null():
+    import json
+
+    from src.evaluation import EntryResult, ScoreboardReport, report_to_jsonable
+
+    rep = ScoreboardReport(1, 2, 2, 10, False, "", [EntryResult("x", "outcome", 0, {"brier": float("nan")})])
+    out = json.loads(json.dumps(report_to_jsonable(rep), allow_nan=False))
+    assert out["results"][0]["metrics"]["brier"] is None

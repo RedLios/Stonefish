@@ -933,13 +933,12 @@ def _cmd_clear_rollback_batch(args: argparse.Namespace) -> int:
 
 def _cmd_eval(args: argparse.Namespace) -> int:
     import json
-    from dataclasses import asdict
-
     from src.evaluation import (
         BaseRateModel,
         PopularityRanker,
         SimplexOutcomeModel,
         StageRecommenderRanker,
+        report_to_jsonable,
         run_scoreboard,
     )
 
@@ -957,7 +956,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     print("=== 스코어보드 (스테이지 단위 교차검증) ===")
     print(f"  기록 {report.n_records}건 / 스테이지 {report.n_stages}개 / 폴드 {report.n_folds}개 / k={report.k}")
     if report.insufficient_data:
-        print("  데이터 부족: 서로 다른 스테이지가 2개 이상 필요합니다. 평가를 건너뜁니다.")
+        print(f"  데이터 부족: {report.reason} 평가를 건너뜁니다.")
     else:
         if report.n_records < 50:
             print("  주의: 기록이 적어 수치는 참고용입니다.")
@@ -965,7 +964,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
             rows = [r for r in report.results if r.task == task]
             print(f"\n{title}")
             for r in rows:
-                if r.error:
+                if r.error == "데이터 부족":
+                    print(f"  {r.name:<20} 데이터 부족")
+                elif r.error:
                     print(f"  {r.name:<20} 오류: {r.error}")
                 else:
                     vals = "  ".join(f"{m}={v:.4f}" for m, v in r.metrics.items())
@@ -973,7 +974,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     if args.json:
         out = Path(args.json)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(asdict(report), ensure_ascii=False, indent=2), encoding="utf-8")
+        out.write_text(json.dumps(report_to_jsonable(report), ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
         print(f"\nJSON 저장: {out}")
     return 0
 
