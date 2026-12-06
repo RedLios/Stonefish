@@ -317,6 +317,13 @@ def _cmd_model_train(args: argparse.Namespace) -> int:
         contributor_weights=weights,
         epochs=args.epochs,
     )
+    if summary.real_record_count == 0:
+        print(
+            "오류: 학습에 사용할 수 있는 기록이 없습니다 (스테이지 데이터 또는 편성 로드아웃을 찾지 못함). "
+            "`python -m src.main sync`로 게임 데이터를 받은 뒤 다시 시도하세요. 체크포인트는 변경되지 않았습니다.",
+            file=sys.stderr,
+        )
+        return 1
     ctrl.model_manager.save()
     print(
         f"[학습 완료] 에폭 {summary.epochs} | 기록 {summary.real_record_count}건 "

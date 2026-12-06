@@ -106,3 +106,21 @@ def test_eval_rejects_members_without_loadout(tmp_path, capsys, squad):
     assert "클리어 확률" not in captured.out
     if "durin" in squad:
         assert "S0" in captured.err
+
+
+def test_train_with_no_usable_records_fails_and_leaves_checkpoint(tmp_path, capsys):
+    rec_dir = tmp_path / "records"
+    ClearRecordStore(rec_dir).add(
+        ClearRecord(
+            stage_id="nonexistent_stage_zz",
+            stage_code="ZZ-99",
+            squad=[ClearSquadMember(char_id="char_501_durin", skill_slot=0)],
+        )
+    )
+    model = tmp_path / "m.pt"
+    model.write_bytes(b"sentinel")
+    rc = main(["model-train", "--records-file", str(rec_dir), "--epochs", "2", "--model-file", str(model)])
+    assert rc == 1
+    assert model.read_bytes() == b"sentinel"
+    err = capsys.readouterr().err
+    assert "오류" in err and "sync" in err
