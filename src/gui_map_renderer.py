@@ -202,6 +202,42 @@ def format_enemy_detail_html(ent: StageEnemyEntry) -> str:
     if badges:
         parts.append(f"<div style='margin-top:5px;line-height:1.7;'>{''.join(badges)}</div>")
 
+    # Concrete simulated enemy parameters extracted from enemy_database.json
+    sim_notes: list[str] = []
+    if ent.phase1_def_bonus > 0.0 or ent.phase1_res_bonus > 0.0:
+        sim_notes.append(f"1P 강화(DEF+{int(ent.phase1_def_bonus*100)}%/RES+{int(ent.phase1_res_bonus*100)}%)")
+    if ent.halfhp_def_bonus > 0.0 or ent.halfhp_res_bonus > 0.0:
+        sim_notes.append(f"HP50%이하(DEF+{int(ent.halfhp_def_bonus*100)}%/RES+{int(ent.halfhp_res_bonus*100)}%)")
+    if ent.ep_damage_ratio > 0.0 and ent.elemental_type:
+        sim_notes.append(f"{ent.elemental_type} {int(ent.ep_damage_ratio*100)}%")
+    if ent.cold_duration > 0.0:
+        sim_notes.append(f"냉기 {ent.cold_duration:g}s")
+    if ent.freeze_on_death_sec > 0.0:
+        sim_notes.append(f"사망냉기 {ent.freeze_on_death_sec:g}s")
+    if ent.skill_aspd_debuff < 0.0:
+        sim_notes.append(f"공속{ent.skill_aspd_debuff:g}")
+    if ent.enemy_shield_stacks > 0:
+        sim_notes.append(f"피격실드 ×{ent.enemy_shield_stacks}")
+    if ent.reflect_damage_scale > 0.0:
+        sim_notes.append(f"반사 {int(ent.reflect_damage_scale*100)}%")
+    if ent.is_enemy_healer:
+        sim_notes.append(f"적치유 ×{ent.heal_scale:g}")
+    if ent.power_skill_atk_scale > 0.0:
+        sim_notes.append(f"강공격 ×{ent.power_skill_atk_scale:g}/{ent.power_skill_cooldown:g}s")
+    if ent.dot_skill_dps > 0.0:
+        sim_notes.append(f"화상DoT {ent.dot_skill_dps:g}/s")
+    if ent.bind_duration > 0.0:
+        sim_notes.append(f"속박 {ent.bind_duration:g}s")
+    if ent.def_down_flat > 0.0:
+        sim_notes.append(f"영구방깎 -{ent.def_down_flat:g}")
+    if ent.summon_enemy_id:
+        sim_notes.append(f"소환 ×{ent.summon_count}/{ent.summon_cooldown:g}s")
+    if sim_notes:
+        parts.append(
+            f"<div style='color:#a7f3d0;font-size:10px;margin-top:4px;'>"
+            f"⚙ 시뮬 반영: {esc(' · '.join(sim_notes))}</div>"
+        )
+
     # Official structured abilityList
     if ent.abilities:
         parts.append("<div style='color:#38bdf8;font-weight:700;font-size:11px;margin-top:6px;'>특수 기믹 / 능력</div>")

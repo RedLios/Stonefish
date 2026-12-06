@@ -373,6 +373,10 @@ class ActiveLearningController:
         for pu in src_units:
             lo = lo_by_cs.get((pu.char_id, pu.skill_slot)) or lo_by_c.get(pu.char_id)
             if lo is None:
+                from src.loadout import resolve_story_operator_loadout
+
+                lo = resolve_story_operator_loadout(pu.char_id, pu.skill_slot)
+            if lo is None:
                 continue
             spec = resolve_operator_spec(lo.operator, pre_roster)
             cap = compute_loadout_stage_capabilities(lo, stage, spec)
@@ -935,13 +939,18 @@ def create_manual_placement_hint(
         raise ValueError(f"타일 좌표 범위 초과: ({row}, {col})")
 
     eff_phase = loadout.operator.max_phase
+    no_skill = False
     if roster is not None:
         spec = resolve_operator_spec(loadout.operator, roster)
         if spec.available:
             eff_phase = spec.phase
+            no_skill = (spec.skill_slot_override == 0)
 
     d_idx = int(direction) % 4
     base_offs, skill_offs, base_rid, skill_lbl = get_loadout_range_offsets(loadout, phase=eff_phase)
+    if no_skill:
+        skill_offs = base_offs
+        skill_lbl = "평타"
     has_distinct_skill = set(skill_offs) != set(base_offs)
     b_cells = project_range_to_grid(row, col, d_idx, base_offs, rows, cols)
     s_cells = (

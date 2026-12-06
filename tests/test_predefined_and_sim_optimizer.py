@@ -341,18 +341,19 @@ def test_blocking_hitbox_offset_prevents_out_of_range_allies_from_hitting() -> N
     pre_r = build_predefined_roster(st)
 
     # Beagle (0-tile range, base_cells={(2,5)} only) blocks on (row=2, col=5)
+    # Use a non-predefined Sniper (Exusiai) so the hitbox-offset DPS delta is clean & unmistakable
     _, lo_beagle = engine.resolve_loadout("비글", skill_slot=1)
-    _, lo_jessica = engine.resolve_loadout("제시카", skill_slot=1)
+    _, lo_snip = engine.resolve_loadout("엑시아", skill_slot=1)
     h_beagle = create_manual_placement_hint(st, lo_beagle, 2, 5, 2, roster=pre_r)
     assert set(h_beagle.base_range_cells) == {(2, 5)}
 
     # Case A: Sniper on (row=1, col=5) facing RIGHT (dir=0): covers (2,5) ONLY, does NOT cover (2,4)!
-    h_snip_right = create_manual_placement_hint(st, lo_jessica, 1, 5, 0, roster=UserRoster())
+    h_snip_right = create_manual_placement_hint(st, lo_snip, 1, 5, 0, roster=UserRoster())
     assert (2, 5) in h_snip_right.base_range_cells
     assert (2, 4) not in h_snip_right.base_range_cells
 
     # Case B: Same Sniper on (row=1, col=5) facing LEFT (dir=2): covers BOTH (2,5) AND (2,4)!
-    h_snip_left = create_manual_placement_hint(st, lo_jessica, 1, 5, 2, roster=UserRoster())
+    h_snip_left = create_manual_placement_hint(st, lo_snip, 1, 5, 2, roster=UserRoster())
     assert (2, 4) in h_snip_left.base_range_cells
 
     sim_right = simulate_stage_battle(
@@ -385,7 +386,9 @@ def test_blocking_hitbox_offset_prevents_out_of_range_allies_from_hitting() -> N
     assert all(x < 4.50 for x in blocked_xs)
 
     # Verify Beagle herself STILL kills enemies she blocks (0-tile melee always hits blocked targets!)
-    assert sim_right.enemies_killed >= 2
+    # Note: Beagle is enforced to TR-15's authentic E0 Lv30 spec (so solo she kills >=1 before falling, while LEFT sniper kills more)
+    assert sim_right.enemies_killed >= 1
+    assert sim_left.enemies_killed > sim_right.enemies_killed
 
     # Facing LEFT (covering (2,4)) kills 부랑자 dramatically faster than facing RIGHT (missing (2,4))!
     def _vagrant_last_t(res) -> float:
@@ -470,9 +473,9 @@ def test_per_operator_redeploy_cooldowns_talents_and_hud_countdown() -> None:
     assert 0.85 <= u_sa.squad_respawn_mult <= 0.92  # SilverAsh T2 squad-wide -10%/-12%
 
     # 2) Strict redeploy cooldown enforcement + SilverAsh squad-wide reduction + live SimFrameSnapshot.cooldowns
-    _, lo_jess = engine.resolve_loadout("제시카", skill_slot=1)
+    _, lo_exu = engine.resolve_loadout("엑시아", skill_slot=1)
     _, lo_amiya = engine.resolve_loadout("아미야", skill_slot=1)
-    h_dps = create_manual_placement_hint(st, lo_jess, 1, 4, 2)
+    h_dps = create_manual_placement_hint(st, lo_exu, 1, 4, 2)
     h_top = create_manual_placement_hint(st, lo_gravel, 2, 6, 2)
     h_bot = create_manual_placement_hint(st, lo_gravel, 4, 4, 2)
     h_arts = create_manual_placement_hint(st, lo_amiya, 4, 6, 2)
@@ -512,3 +515,100 @@ def test_per_operator_redeploy_cooldowns_talents_and_hud_countdown() -> None:
     redep_s = next(ev for ev in sim_sa.events if ev.kind == "REDEPLOY" and "그라벨" in ev.actor)
     gap_sa = redep_s.time_sec - ret_s.time_sec
     assert 15.0 <= gap_sa < gap_base - 1.5, f"Expected SilverAsh T2 to reduce Gravel cooldown: base={gap_base:.1f}s vs sa={gap_sa:.1f}s"
+
+
+def test_predefined_stage_exact_specs_and_tr15_plume_benchmark() -> None:
+    """Verify fixed-squad exact specs (E0/E1/Lv/skillLv/no-skill/trust/pot/module/talents) & TR-15 Plume benchmark."""
+    from src.active_learner import create_manual_placement_hint
+    from src.battle_sim import _build_ally_unit, apply_predefined_roster_overlay, build_predefined_roster
+    from src.roster import RosterEntry, UserRoster
+
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    repo = StageRepository()
+    lo_by_cs = {(lo.operator.char_id, lo.skill_slot): lo for lo in engine.bundle.loadouts}
+    lo_by_c = {}
+    for lo in engine.bundle.loadouts:
+        lo_by_c.setdefault(lo.operator.char_id, lo)
+
+    # 1) TR-15 Plume benchmark: even when caller passes a MAXED UserRoster(), Plume is locked to E0 Lv30 (ATK 306, DP 8)
+    #    and CANNOT kill Enemy #1 (병사, 1650 HP, 100 DEF, t=3s) before Enemy #2 (병사, t=7s) slips past on ANY top-lane tile!
+    st_tr15 = repo.load_stage("TR-15")
+    lvl_tr15 = repo.load_level_json_for_stage("TR-15")
+    _, lo_pl = engine.resolve_loadout("플룸", skill_slot=1)
+    max_user_roster = UserRoster(default_max_level=True)
+    ov_tr15 = apply_predefined_roster_overlay(st_tr15, max_user_roster)
+    u_pl = _build_ally_unit(0, create_manual_placement_hint(st_tr15, lo_pl, 1, 2, 2, roster=ov_tr15), st_tr15, ov_tr15)
+    assert u_pl.base_atk == 306.0
+    assert u_pl.deploy_cost == 8.0
+    assert u_pl.sp_cost == 55.0
+
+    for (r, c, d) in [(1, 1, 2), (1, 2, 2), (1, 3, 2), (2, 3, 3), (2, 4, 2), (2, 5, 2), (2, 6, 2)]:
+        if st_tr15.tile_grid[r][c].buildable_type != "MELEE":
+            continue
+        h_pl = create_manual_placement_hint(st_tr15, lo_pl, r, c, d, roster=max_user_roster)
+        res = simulate_stage_battle(st_tr15, [h_pl], level_json=lvl_tr15, roster=max_user_roster, respect_input_order=True)
+        leaks = [(e.time_sec, e.actor) for e in res.events if e.kind == "LEAK"]
+        assert any(t < 30.0 and act == "병사" for t, act in leaks), (
+            f"TR-15 Plume E0 Lv30 should NOT solo-kill Enemy #1 before Enemy #2 passes at ({r},{c}); leaks={leaks}"
+        )
+
+    # 2) TR-1 code resolution (tr_01, not lt_tr01) + TR-5 skillIndex=-1 (no skill) & hidden Durin (E0 Lv10)
+    st_tr1 = repo.load_stage("TR-1")
+    assert st_tr1.stage_id == "tr_01"
+    st_tr5 = repo.load_stage("TR-5")
+    ov_tr5 = build_predefined_roster(st_tr5)
+    assert ov_tr5 is not None and len(ov_tr5.entries) == 4
+    mc5 = next(c for row in st_tr5.tile_grid for c in row if c.buildable_type == "MELEE")
+    rc5 = next(c for row in st_tr5.tile_grid for c in row if c.buildable_type == "RANGED")
+    _, lo_kroos = engine.resolve_loadout("크루스", skill_slot=1)
+    u_kroos = _build_ally_unit(0, create_manual_placement_hint(st_tr5, lo_kroos, rc5.row, rc5.col, 0, roster=ov_tr5), st_tr5, ov_tr5)
+    assert u_kroos.sp_cost == 0.0 and u_kroos.is_power_strike is False and u_kroos.label == "크루스"
+    _, lo_durin = engine.resolve_loadout("두린", skill_slot=0)
+    u_durin = _build_ally_unit(1, create_manual_placement_hint(st_tr5, lo_durin, rc5.row, rc5.col, 0, roster=ov_tr5), st_tr5, ov_tr5)
+    assert u_durin.max_hp < 750.0 and u_durin.base_atk < 290.0  # E0 Lv10, NOT E0 Lv30 MAX (952/370)!
+
+    # 3) Trust (favorPoint), PotentialRank, Module (uniEquipIds), and Gavial S1 HoT fix
+    st_67 = repo.load_stage("6-7")
+    ov_67 = build_predefined_roster(st_67)
+    assert ov_67 is not None
+    assert ov_67.entries["char_002_amiya"].favor_percent == 50
+    mc67 = next(c for row in st_67.tile_grid for c in row if c.buildable_type == "MELEE")
+    rc67 = next(c for row in st_67.tile_grid for c in row if c.buildable_type == "RANGED")
+    u_ami = _build_ally_unit(0, create_manual_placement_hint(st_67, lo_by_cs[("char_002_amiya", 3)], rc67.row, rc67.col, 0, roster=ov_67), st_67, ov_67)
+    assert u_ami.deploy_cost == 19.0  # Pot 4 -> -1 DP!
+    u_gav = _build_ally_unit(1, create_manual_placement_hint(st_67, lo_by_cs[("char_187_ccheal", 1)], rc67.row, rc67.col, 0, roster=ov_67), st_67, ov_67)
+    assert u_gav.active_atk >= u_gav.base_atk  # Gavial S1 HoT does NOT halve heal!
+
+    st_tr19 = repo.load_stage("TR-19")
+    ov_19 = build_predefined_roster(st_tr19)
+    assert ov_19 is not None and ov_19.entries["char_208_melan"].favor_percent == 100
+    mc19 = next(c for row in st_tr19.tile_grid for c in row if c.buildable_type == "MELEE")
+    u_mel = _build_ally_unit(0, create_manual_placement_hint(st_tr19, lo_by_cs[("char_208_melan", 1)], mc19.row, mc19.col, 0, roster=ov_19), st_tr19, ov_19)
+    assert u_mel.deploy_cost == 13.0 and u_mel.base_atk >= 820.0  # E1 Lv55 + 100% trust + Pot 6!
+
+    st_tr21 = repo.load_stage("TR-21")
+    ov_21 = build_predefined_roster(st_tr21)
+    assert ov_21 is not None and ov_21.entries["char_128_plosis"].equip_level == 1
+    rc21 = next(c for row in st_tr21.tile_grid for c in row if c.buildable_type == "RANGED")
+    u_plo = _build_ally_unit(0, create_manual_placement_hint(st_tr21, lo_by_cs[("char_128_plosis", 2)], rc21.row, rc21.col, 0, roster=ov_21), st_tr21, ov_21)
+    assert u_plo.max_hp >= 1540.0 and u_plo.base_atk >= 365.0  # Includes uniequip_002_plosis Lv1 (+60 HP, +30 ATK)
+
+    # 4) Event fixed-squad stages (SE-S-1, TW-S-1) & normal stage story guest overlay (14-20 Logos Module Lv3)
+    st_se1 = repo.load_stage("SE-S-1")
+    assert st_se1.is_predefined is True
+    ov_se1 = apply_predefined_roster_overlay(st_se1, max_user_roster)
+    assert ov_se1 is not None and ov_se1.entries["char_328_cammou"].phase == 1 and ov_se1.entries["char_328_cammou"].level == 60
+
+    st_1420 = repo.load_stage("14-20")
+    assert st_1420.is_predefined is False
+    ov_1420 = apply_predefined_roster_overlay(st_1420, max_user_roster)
+    assert ov_1420 is not None and ov_1420.entries["char_4133_logos"].equip_level == 3
+    rc14 = next(c for row in st_1420.tile_grid for c in row if c.buildable_type == "RANGED")
+    u_log = _build_ally_unit(0, create_manual_placement_hint(st_1420, lo_by_cs[("char_4133_logos", 3)], rc14.row, rc14.col, 0, roster=ov_1420), st_1420, ov_1420)
+    assert u_log.max_hp == 1833.0 and u_log.base_atk == 783.0  # E2 Lv90 + 50% trust + Module Lv3!
+
+    # 5) Phase-exact talents: E1 Ptilopsis gives +0.15 SP/s (NOT E2's +0.30 SP/s!)
+    e1_plo_r = UserRoster(entries={"char_128_plosis": RosterEntry(char_id="char_128_plosis", phase=1, level=50, favor_percent=0)})
+    u_plo_e1 = _build_ally_unit(0, create_manual_placement_hint(st_tr21, lo_by_cs[("char_128_plosis", 2)], rc21.row, rc21.col, 0, roster=e1_plo_r), st_tr21, e1_plo_r)
+    assert abs(u_plo_e1.sp_aura_bonus - 0.15) < 1e-4
+

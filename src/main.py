@@ -889,6 +889,41 @@ def _cmd_map(args: argparse.Namespace) -> int:
     return launch_map_viewer([], initial_stage=args.stage)
 
 
+def _cmd_monitor(args: argparse.Namespace) -> int:
+    try:
+        from src.live_monitor_app import launch_live_monitor_app
+    except ImportError as exc:
+        print(
+            f"오류: 실시간 모니터 GUI를 불러올 수 없습니다 ({exc}). `pip install PyQt5`로 설치하세요.",
+            file=sys.stderr,
+        )
+        return 1
+    return launch_live_monitor_app()
+
+
+def _cmd_sync_portraits(args: argparse.Namespace) -> int:
+    from src.portrait_matcher import sync_portrait_index
+
+    bundle, _ = load_artifacts(ARTIFACTS_DIR)
+    ops = list(bundle.operators)
+    print(f"ArknightsGameResource/portrait 동기화 시작 (대상 오퍼레이터 {len(ops)}명)...")
+
+    def _prog(cur: int, tot: int, msg: str) -> None:
+        print(f"  [{cur}/{tot}] {msg}")
+
+    summary = sync_portrait_index(
+        ops,
+        keep_png=bool(args.keep_png),
+        progress_cb=_prog,
+    )
+    print(
+        f"[PORTRAIT INDEX BUILT] total={summary.indexed_count}/{summary.total_available} "
+        f"(new={summary.newly_downloaded}, reused={summary.reused_count}, failed={summary.failed_count}) "
+        f"-> {summary.index_path}"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="stonefish",
@@ -1065,6 +1100,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_map = sub.add_parser("map", help="스테이지 맵 뷰어 GUI 바로 열기 (ArknightsGameResource 맵 + 타일 격자)")
     p_map.add_argument("stage", nargs="?", default=None, help="바로 열 스테이지 코드 또는 ID (예: 7-18, 1-7)")
     p_map.set_defaults(func=_cmd_map)
+
+    p_mon = sub.add_parser("monitor", help="실시간 명일방주 화면 모니터 전용 PyQt5 데스크톱 GUI 실행")
+    p_mon.set_defaults(func=_cmd_monitor)
+
+    p_port = sub.add_parser(
+        "sync-portraits",
+        help="ArknightsGameResource/portrait 초상화(기본/2정/스킨) 시각 매칭 인덱스 생성·갱신",
+    )
+    p_port.add_argument("--keep-png", action="store_true", help="원본 초상화 PNG를 data/portraits/에 함께 캐시")
+    p_port.set_defaults(func=_cmd_sync_portraits)
 
     return parser
 

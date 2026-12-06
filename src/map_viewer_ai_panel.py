@@ -7,13 +7,18 @@ and Active Learning Engine (`src/active_learner.py`) directly into `src/map_view
 from __future__ import annotations
 
 import html
+import os
+import tempfile
+import threading
+import time
 from pathlib import Path
 
 from PyQt5.QtCore import QMimeData, QPoint, Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QDrag, QIcon, QPainter, QPixmap
+from PyQt5.QtGui import QColor, QDrag, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -25,8 +30,11 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QPushButton,
+    QRadioButton,
     QScrollArea,
+    QShortcut,
     QSlider,
     QSpinBox,
     QTableWidget,
@@ -55,6 +63,7 @@ from src.battle_sim import (
     SKILL_TIMING_OPTIONS,
     BattleSimResult,
     PlacementOptimizationResult,
+    apply_predefined_roster_overlay,
     build_predefined_roster,
     compute_default_deploy_order,
     optimize_placements_with_simulator,
@@ -69,6 +78,15 @@ from src.clear_records import (
     sanitize_contributor_id,
 )
 from src.gui_map_renderer import DIR_LABELS, LOADOUT_MIME_TYPE, AiPlacementOverlay
+from src.live_monitor import (
+    LiveMonitorEvent,
+    LiveMonitorSession,
+    LiveRecordDraft,
+    ProcessCaptureResult,
+    WindowInfo,
+    capture_process_window,
+    list_visible_windows,
+)
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.map_patterns import (
     MapPatternCodebook,
@@ -77,7 +95,17 @@ from src.map_patterns import (
     get_or_build_pattern_codebook,
 )
 from src.models import OperatorStats
-from src.roster import RosterEntry, UserRoster, UserRosterStore
+from src.portrait_matcher import PortraitSyncSummary, get_default_portrait_matcher, sync_portrait_index
+from src.roster import RosterEntry, UserRoster, UserRosterStore, resolve_operator_spec
+from src.roster_scanner import (
+    IMAGE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    RosterScanResult,
+    ScannedRosterItem,
+    apply_scanned_roster,
+    list_unscanned_operators,
+    scan_roster_media,
+)
 from src.squad_transformer import (
     SquadSimplexEvaluation,
     TrainingSummary,
@@ -431,6 +459,728 @@ class _TrainWorker(QThread):
             self.failed.emit(str(exc))
 
 
+# ------------------------------------------------------------------ Roster Media Scanner Worker & Dialog
+class _PortraitSyncWorker(QThread):
+    progress = pyqtSignal(int, int, str)
+    finished_sync = pyqtSignal(object)  # PortraitSyncSummary
+    failed = pyqtSignal(str)
+
+    def __init__(self, operators: list[OperatorStats]):
+        super().__init__()
+        self._operators = list(operators)
+
+    def run(self) -> None:
+        try:
+            summary = sync_portrait_index(
+                self._operators,
+                progress_cb=lambda c, t, m: self.progress.emit(int(c), int(t), str(m)),
+            )
+            self.finished_sync.emit(summary)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class _RosterScanWorker(QThread):
+    progress = pyqtSignal(int, int, str)
+    finished_scan = pyqtSignal(object)  # RosterScanResult
+    failed = pyqtSignal(str)
+
+    def __init__(self, paths: list[str], operators: list[OperatorStats]):
+        super().__init__()
+        self._paths = list(paths)
+        self._operators = list(operators)
+
+    def run(self) -> None:
+        try:
+            res = scan_roster_media(
+                self._paths,
+                self._operators,
+                progress_cb=lambda cur, tot, lbl: self.progress.emit(int(cur), int(tot), str(lbl)),
+            )
+            self.finished_scan.emit(res)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class RosterScanReviewDialog(QDialog):
+    """Scan Arknights roster screenshots/videos, review/edit detections, and inspect unscanned operators."""
+
+    def __init__(
+        self,
+        operators: list[OperatorStats],
+        roster: UserRoster,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("스크린샷 / 영상으로 로컬 로스터 스캔 등록")
+        self.resize(900, 650)
+        self.setAcceptDrops(True)
+
+        self._operators = sorted(operators, key=lambda o: (-o.rarity, o.profession, o.name))
+        self._op_by_id: dict[str, OperatorStats] = {o.char_id: o for o in self._operators}
+        self._op_search_index: list[tuple[OperatorStats, str, str, str]] = [
+            (o, o.name.lower(), extract_chosung(o.name), (o.appellation or "").lower())
+            for o in self._operators
+        ]
+        self._roster = roster.model_copy(deep=True)
+        # Accumulated scanned/manually-added items keyed by char_id -> (checked, ScannedRosterItem)
+        self._scanned: dict[str, tuple[bool, ScannedRosterItem]] = {}
+        self._worker: _RosterScanWorker | None = None
+        self._temp_dir = tempfile.TemporaryDirectory(prefix="sf_clip_")
+        self._clip_seq = 0
+        self._total_frames_scanned = 0
+        self._total_cards_detected = 0
+        self._last_engine = ""
+        self._building_tables = False
+
+        self._build_ui()
+        self._refresh_all_views()
+
+        # Bind Ctrl+V for fast clipboard screenshot pasting
+        paste_sc = QShortcut(QKeySequence.Paste, self)
+        paste_sc.activated.connect(self._scan_from_clipboard)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.wait(1500)
+        try:
+            self._temp_dir.cleanup()
+        except Exception:
+            pass
+        super().closeEvent(event)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            for u in event.mimeData().urls():
+                p = Path(u.toLocalFile())
+                if p.suffix.lower() in (IMAGE_EXTENSIONS | VIDEO_EXTENSIONS):
+                    event.acceptProposedAction()
+                    return
+        event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths: list[str] = []
+        for u in event.mimeData().urls():
+            lp = u.toLocalFile()
+            if lp and Path(lp).suffix.lower() in (IMAGE_EXTENSIONS | VIDEO_EXTENSIONS):
+                paths.append(lp)
+        if paths:
+            self.start_scan_paths(paths)
+            event.acceptProposedAction()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setSpacing(8)
+
+        intro = QLabel(
+            "명일방주 오퍼레이터 목록 <b>스크린샷(PNG/JPG 등 다중 선택)</b> 또는 "
+            "<b>스크롤 녹화 영상(MP4/MKV/MOV/WEBM)</b>을 선택·드래그하거나 <b>Ctrl+V</b>로 붙여넣으세요.<br/>"
+            "<span style='color:#94a3b8;'>※ 추출된 로스터 정보는 이 기기의 로컬 파일(<code>records/user_roster.json</code>)에만 저장되며 Git 레포지토리에 반영되지 않습니다.</span>"
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+        root.addWidget(intro)
+
+        # Top action row
+        top_row = QHBoxLayout()
+        top_row.setSpacing(6)
+
+        self.btn_pick_files = QPushButton("📁 스크린샷 / 영상 선택 (다중 가능)")
+        self.btn_pick_files.setObjectName("PrimaryBtn")
+        self.btn_pick_files.setStyleSheet(
+            "QPushButton { background:#0c4a6e; color:#e0f2fe; border:1px solid #38bdf8; border-radius:5px; font-weight:700; padding:6px 12px; } "
+            "QPushButton:hover { background:#0369a1; }"
+        )
+        self.btn_pick_files.clicked.connect(self._pick_media_files)
+        top_row.addWidget(self.btn_pick_files)
+
+        self.btn_paste_clip = QPushButton("📋 클립보드 이미지 스캔 (Ctrl+V)")
+        self.btn_paste_clip.clicked.connect(self._scan_from_clipboard)
+        top_row.addWidget(self.btn_paste_clip)
+
+        self.btn_clear_scan = QPushButton("스캔 목록 초기화")
+        self.btn_clear_scan.clicked.connect(self._clear_scanned)
+        top_row.addWidget(self.btn_clear_scan)
+        top_row.addStretch(1)
+
+        self.btn_sync_portraits = QPushButton("🖼 초상화 DB 동기화")
+        self.btn_sync_portraits.setToolTip(
+            "ArknightsGameResource/portrait(기본·2정·스킨) 초상화 인덱스를 로컬(data/)에 구축해 OCR 누락 카드를 시각 매칭으로 보강합니다"
+        )
+        self.btn_sync_portraits.clicked.connect(self._start_portrait_sync)
+        top_row.addWidget(self.btn_sync_portraits)
+        self._portrait_sync_worker: _PortraitSyncWorker | None = None
+        self._refresh_portrait_btn_label()
+        root.addLayout(top_row)
+
+        # Progress & status bar
+        stat_row = QHBoxLayout()
+        self.status_lbl = QLabel("대기 중 — 스크린샷이나 영상을 선택하거나 창 위로 드래그해 주세요.")
+        self.status_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:600;")
+        stat_row.addWidget(self.status_lbl, stretch=1)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setFixedWidth(180)
+        self.progress_bar.setFixedHeight(14)
+        self.progress_bar.setVisible(False)
+        stat_row.addWidget(self.progress_bar)
+        root.addLayout(stat_row)
+
+        # Two main tabs: (1) Scanned Results, (2) Unscanned Operators
+        self.tabs = QTabWidget()
+
+        # --- Tab 1: Scanned Results ---
+        tab_scanned = QWidget()
+        tsl = QVBoxLayout(tab_scanned)
+        tsl.setContentsMargins(6, 6, 6, 6)
+        tsl.setSpacing(6)
+
+        bulk_row = QHBoxLayout()
+        bulk_row.setSpacing(5)
+        self.chk_only_warn = QCheckBox("확인 필요 항목만 보기")
+        self.chk_only_warn.toggled.connect(self._refresh_scanned_table)
+        bulk_row.addWidget(self.chk_only_warn)
+
+        btn_sel_all = QPushButton("전체 선택")
+        btn_sel_all.clicked.connect(lambda: self._set_all_checked(True))
+        bulk_row.addWidget(btn_sel_all)
+
+        btn_sel_none = QPushButton("전체 해제")
+        btn_sel_none.clicked.connect(lambda: self._set_all_checked(False))
+        bulk_row.addWidget(btn_sel_none)
+
+        bulk_row.addStretch(1)
+        bulk_row.addWidget(QLabel("선택 일괄 정예화:"))
+        for p_val in (2, 1, 0):
+            b_p = QPushButton(f"E{p_val}")
+            b_p.setFixedWidth(36)
+            b_p.clicked.connect(lambda _b, pv=p_val: self._bulk_set_phase(pv))
+            bulk_row.addWidget(b_p)
+        tsl.addLayout(bulk_row)
+
+        self.scan_table = QTableWidget(0, 7)
+        self.scan_table.setHorizontalHeaderLabels(
+            ["적용", "성급", "오퍼레이터", "정예화", "레벨", "인식/신뢰도", "출처"]
+        )
+        self.scan_table.verticalHeader().setVisible(False)
+        self.scan_table.setAlternatingRowColors(True)
+        self.scan_table.setSelectionMode(QAbstractItemView.NoSelection)
+        shdr = self.scan_table.horizontalHeader()
+        shdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        shdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        shdr.setSectionResizeMode(2, QHeaderView.Stretch)
+        shdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        shdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        shdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        shdr.setSectionResizeMode(6, QHeaderView.ResizeToContents)
+        tsl.addWidget(self.scan_table, stretch=1)
+        self.tabs.addTab(tab_scanned, "스캔 인식 결과 (0명)")
+
+        # --- Tab 2: Unscanned Operators ---
+        tab_unscanned = QWidget()
+        tul = QVBoxLayout(tab_unscanned)
+        tul.setContentsMargins(6, 6, 6, 6)
+        tul.setSpacing(6)
+
+        u_hint = QLabel(
+            "아직 스캔되지 않았거나 누락·신규 출시된 오퍼레이터 목록입니다. "
+            "보유 중인 오퍼레이터의 정예화·레벨을 선택해 <b>[+ 스캔 목록에 추가]</b>하면 바로 반영됩니다."
+        )
+        u_hint.setWordWrap(True)
+        u_hint.setStyleSheet("color:#94a3b8; font-size:11px;")
+        tul.addWidget(u_hint)
+
+        u_flt = QHBoxLayout()
+        self.unscanned_search = QLineEdit()
+        self.unscanned_search.setPlaceholderText("미스캔 오퍼 검색 (이름/초성/영문, 예: ㅅㄹㅌ, 수르트, 첸)...")
+        self.unscanned_search.setClearButtonEnabled(True)
+        self.unscanned_search.textChanged.connect(self._refresh_unscanned_table)
+        u_flt.addWidget(self.unscanned_search, stretch=2)
+
+        self.unscanned_rarity = QComboBox()
+        self.unscanned_rarity.addItem("전체 성급", 0)
+        for r in (6, 5, 4, 3, 2, 1):
+            self.unscanned_rarity.addItem(f"{r}★", r)
+        self.unscanned_rarity.currentIndexChanged.connect(self._refresh_unscanned_table)
+        u_flt.addWidget(self.unscanned_rarity)
+
+        self.chk_hide_existing = QCheckBox("이미 로컬 로스터에 등록된 오퍼 제외")
+        self.chk_hide_existing.setChecked(True)
+        self.chk_hide_existing.toggled.connect(self._refresh_unscanned_table)
+        u_flt.addWidget(self.chk_hide_existing)
+        tul.addLayout(u_flt)
+
+        self.unscanned_table = QTableWidget(0, 6)
+        self.unscanned_table.setHorizontalHeaderLabels(
+            ["성급", "직군", "오퍼레이터", "정예화", "레벨", "빠른 추가"]
+        )
+        self.unscanned_table.verticalHeader().setVisible(False)
+        self.unscanned_table.setAlternatingRowColors(True)
+        self.unscanned_table.setSelectionMode(QAbstractItemView.NoSelection)
+        uhdr = self.unscanned_table.horizontalHeader()
+        uhdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        uhdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        uhdr.setSectionResizeMode(2, QHeaderView.Stretch)
+        uhdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        uhdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        uhdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        tul.addWidget(self.unscanned_table, stretch=1)
+        self.tabs.addTab(tab_unscanned, "미스캔 오퍼레이터 (0명)")
+
+        root.addWidget(self.tabs, stretch=1)
+
+        # Apply mode options
+        mode_box = QFrame()
+        mode_box.setStyleSheet("QFrame { background:#151c27; border:1px solid #263244; border-radius:6px; }")
+        mbl = QHBoxLayout(mode_box)
+        mbl.setContentsMargins(10, 6, 10, 6)
+        self.rb_merge = QRadioButton("기존 로컬 로스터에 병합 추가 (보유로 등록)")
+        self.rb_merge.setChecked(True)
+        self.rb_replace = QRadioButton("스캔 결과로 보유 목록 교체 (미스캔 미보유 처리)")
+        self._mode_grp = QButtonGroup(self)
+        self._mode_grp.addButton(self.rb_merge)
+        self._mode_grp.addButton(self.rb_replace)
+        mbl.addWidget(self.rb_merge)
+        mbl.addWidget(self.rb_replace)
+        mbl.addStretch(1)
+        self.chk_enable_restrict = QCheckBox("보유 오퍼만 사용(제한 켜기)")
+        self.chk_enable_restrict.setChecked(True)
+        mbl.addWidget(self.chk_enable_restrict)
+        root.addWidget(mode_box)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Apply | QDialogButtonBox.Cancel)
+        apply_btn = btns.button(QDialogButtonBox.Apply)
+        if apply_btn is not None:
+            apply_btn.setText("로컬 로스터에 적용")
+            apply_btn.clicked.connect(self._on_apply_clicked)
+        btns.rejected.connect(self.reject)
+        root.addWidget(btns)
+
+    def _pick_media_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "명일방주 로스터 스크린샷 또는 녹화 영상 선택",
+            "",
+            "이미지·영상 (*.png *.jpg *.jpeg *.bmp *.webp *.mp4 *.mkv *.avi *.mov *.webm *.wmv *.m4v);;"
+            "이미지 (*.png *.jpg *.jpeg *.bmp *.webp);;"
+            "영상 (*.mp4 *.mkv *.avi *.mov *.webm *.wmv *.m4v);;"
+            "모든 파일 (*.*)",
+        )
+        if paths:
+            self.start_scan_paths(paths)
+
+    def _scan_from_clipboard(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is None:
+            return
+        qimg = cb.image()
+        if qimg.isNull():
+            QMessageBox.information(
+                self,
+                "클립보드 이미지 없음",
+                "클립보드에 복사된 이미지가 없습니다.\nWin+Shift+S 또는 화면 캡처 후 다시 시도해 주세요.",
+            )
+            return
+        self._clip_seq += 1
+        p = str(Path(self._temp_dir.name) / f"clipboard_{self._clip_seq:02d}.png")
+        qimg.save(p, "PNG")
+        self.start_scan_paths([p])
+
+    def start_scan_paths(self, paths: list[str]) -> None:
+        if not paths:
+            return
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self.btn_pick_files.setEnabled(False)
+        self.btn_paste_clip.setEnabled(False)
+        self.progress_bar.setVisible(True)
+        self.progress_bar.setRange(0, 0)
+        self.status_lbl.setText(f"{len(paths)}개 파일 스캔 중... (OCR / 프레임 추출)")
+
+        worker = _RosterScanWorker(paths, self._operators)
+        worker.progress.connect(self._on_scan_progress)
+        worker.finished_scan.connect(self._on_scan_finished)
+        worker.failed.connect(self._on_scan_failed)
+        self._worker = worker
+        worker.start()
+
+    def _on_scan_progress(self, cur: int, total: int, label: str) -> None:
+        if total > 0:
+            self.progress_bar.setRange(0, total)
+            self.progress_bar.setValue(min(cur, total))
+        self.status_lbl.setText(f"스캔 중 ({cur}/{total}): {label}")
+
+    def _on_scan_finished(self, result: RosterScanResult) -> None:
+        self.btn_pick_files.setEnabled(True)
+        self.btn_paste_clip.setEnabled(True)
+        self.progress_bar.setVisible(False)
+        self._total_frames_scanned += result.image_count
+        self._total_cards_detected += result.cards_detected
+        if result.engine_used:
+            self._last_engine = result.engine_used
+        self.merge_scan_result(result)
+
+    def merge_scan_result(self, result: RosterScanResult) -> None:
+        """Merge a `RosterScanResult` into the current review session and refresh tables."""
+        new_cnt = 0
+        for item in result.items:
+            prev = self._scanned.get(item.char_id)
+            if prev is None:
+                self._scanned[item.char_id] = (True, item)
+                new_cnt += 1
+            else:
+                prev_chk, prev_it = prev
+                if (item.confidence, 0 if item.phase_uncertain else 1, item.phase, item.level) >= (
+                    prev_it.confidence,
+                    0 if prev_it.phase_uncertain else 1,
+                    prev_it.phase,
+                    prev_it.level,
+                ):
+                    self._scanned[item.char_id] = (prev_chk, item)
+
+        warn_tail = f" · 주의: {'; '.join(result.warnings[:2])}" if result.warnings else ""
+        self.status_lbl.setText(
+            f"스캔 완료 ({result.engine_used or self._last_engine}) — "
+            f"이번 {len(result.items)}명 인식 (신규 +{new_cnt}명) / 누적 {len(self._scanned)}명 · "
+            f"카드 {self._total_cards_detected}장 분석{warn_tail}"
+        )
+        self._refresh_all_views()
+
+    def _on_scan_failed(self, err: str) -> None:
+        self.btn_pick_files.setEnabled(True)
+        self.btn_paste_clip.setEnabled(True)
+        self.progress_bar.setVisible(False)
+        self.status_lbl.setText(f"스캔 실패: {err}")
+
+    def _clear_scanned(self) -> None:
+        self._scanned.clear()
+        self._total_frames_scanned = 0
+        self._total_cards_detected = 0
+        self.status_lbl.setText("스캔 목록을 초기화했습니다.")
+        self._refresh_all_views()
+
+    def _refresh_portrait_btn_label(self) -> None:
+        pm = get_default_portrait_matcher()
+        if pm is not None and pm.count > 0:
+            self.btn_sync_portraits.setText(f"🖼 초상화 DB ({pm.count}종)")
+            self.btn_sync_portraits.setStyleSheet(
+                "QPushButton { background:#14532d; color:#bbf7d0; border:1px solid #22c55e; border-radius:4px; padding:5px 9px; }"
+            )
+        else:
+            self.btn_sync_portraits.setText("🖼 초상화 DB 동기화")
+            self.btn_sync_portraits.setStyleSheet("")
+
+    def _start_portrait_sync(self) -> None:
+        if self._portrait_sync_worker is not None and self._portrait_sync_worker.isRunning():
+            return
+        self.btn_sync_portraits.setEnabled(False)
+        self.progress_bar.setVisible(True)
+        self.progress_bar.setRange(0, 0)
+        self.status_lbl.setText("ArknightsGameResource/portrait 초상화 목록 조회 중...")
+        worker = _PortraitSyncWorker(self._operators)
+        worker.progress.connect(self._on_scan_progress)
+        worker.finished_sync.connect(self._on_portrait_sync_finished)
+        worker.failed.connect(self._on_portrait_sync_failed)
+        self._portrait_sync_worker = worker
+        worker.start()
+
+    def _on_portrait_sync_finished(self, summary: PortraitSyncSummary) -> None:
+        self.btn_sync_portraits.setEnabled(True)
+        self.progress_bar.setVisible(False)
+        self._refresh_portrait_btn_label()
+        self.status_lbl.setText(
+            f"초상화 DB 동기화 완료: 총 {summary.indexed_count}종 (신규 {summary.newly_downloaded}종 · 재사용 {summary.reused_count}종)"
+        )
+
+    def _on_portrait_sync_failed(self, err: str) -> None:
+        self.btn_sync_portraits.setEnabled(True)
+        self.progress_bar.setVisible(False)
+        self.status_lbl.setText(f"초상화 DB 동기화 실패: {err}")
+
+    def _set_all_checked(self, checked: bool) -> None:
+        for cid, (_c, item) in list(self._scanned.items()):
+            self._scanned[cid] = (checked, item)
+        self._refresh_scanned_table()
+
+    def _bulk_set_phase(self, phase_val: int) -> None:
+        for cid, (chk, item) in list(self._scanned.items()):
+            if not chk:
+                continue
+            op = self._op_by_id.get(cid)
+            if op is None:
+                continue
+            p = max(0, min(op.max_phase, phase_val))
+            try:
+                cap = op.get_phase_spec(p).max_level
+            except ValueError:
+                cap = op.max_level
+            item.phase = p
+            item.level = max(1, min(cap, item.level))
+            item.phase_uncertain = False
+            item.warnings = [w for w in item.warnings if "정예화" not in w]
+        self._refresh_scanned_table()
+
+    def _refresh_all_views(self) -> None:
+        self._refresh_scanned_table()
+        self._refresh_unscanned_table()
+
+    def _refresh_scanned_table(self) -> None:
+        only_warn = self.chk_only_warn.isChecked()
+        rows = sorted(
+            self._scanned.values(),
+            key=lambda pair: (
+                -pair[1].rarity,
+                -pair[1].phase,
+                -pair[1].level,
+                pair[1].name,
+            ),
+        )
+        visible = [
+            (chk, it)
+            for (chk, it) in rows
+            if (not only_warn) or it.phase_uncertain or it.confidence < 0.80 or bool(it.warnings)
+        ]
+
+        checked_cnt = sum(1 for chk, _it in self._scanned.values() if chk)
+        self.tabs.setTabText(0, f"스캔 인식 결과 ({checked_cnt}/{len(self._scanned)}명)")
+
+        self._building_tables = True
+        self.scan_table.setRowCount(len(visible))
+        warn_bg = QColor("#3b2f16")
+        for r_idx, (chk_val, item) in enumerate(visible):
+            op = self._op_by_id.get(item.char_id)
+            max_p = op.max_phase if op is not None else 2
+            needs_check = item.phase_uncertain or item.confidence < 0.80 or bool(item.warnings)
+
+            chk = QCheckBox()
+            chk.setChecked(chk_val)
+            chk.toggled.connect(lambda b, cid=item.char_id: self._on_scan_checked(cid, b))
+            cw = QWidget()
+            cl = QHBoxLayout(cw)
+            cl.setContentsMargins(6, 0, 6, 0)
+            cl.setAlignment(Qt.AlignCenter)
+            cl.addWidget(chk)
+            self.scan_table.setCellWidget(r_idx, 0, cw)
+
+            it_r = QTableWidgetItem(f"{item.rarity}★")
+            it_r.setTextAlignment(Qt.AlignCenter)
+            it_r.setFlags(Qt.ItemIsEnabled)
+            if needs_check:
+                it_r.setBackground(warn_bg)
+            self.scan_table.setItem(r_idx, 1, it_r)
+
+            it_n = QTableWidgetItem(item.name)
+            it_n.setFlags(Qt.ItemIsEnabled)
+            if needs_check:
+                it_n.setBackground(warn_bg)
+                it_n.setToolTip("\n".join(item.warnings) if item.warnings else "인식 확인 권장")
+            self.scan_table.setItem(r_idx, 2, it_n)
+
+            p_combo = QComboBox()
+            for pi in range(max_p + 1):
+                p_combo.addItem(f"E{pi}", pi)
+            p_combo.setCurrentIndex(min(item.phase, max_p))
+            self.scan_table.setCellWidget(r_idx, 3, p_combo)
+
+            lv_spin = QSpinBox()
+            try:
+                max_lv = op.get_phase_spec(item.phase).max_level if op is not None else 90
+            except ValueError:
+                max_lv = op.max_level if op is not None else 90
+            lv_spin.setRange(1, max(1, max_lv))
+            lv_spin.setValue(max(1, min(max_lv, item.level)))
+            self.scan_table.setCellWidget(r_idx, 4, lv_spin)
+
+            def _on_phase_chg(_i: int, cid=item.char_id, o=op, pc=p_combo, ls=lv_spin) -> None:
+                if self._building_tables:
+                    return
+                np_val = int(pc.currentData() or 0)
+                if o is not None:
+                    try:
+                        n_max = o.get_phase_spec(np_val).max_level
+                    except ValueError:
+                        n_max = o.max_level
+                else:
+                    n_max = 90
+                ls.blockSignals(True)
+                ls.setRange(1, max(1, n_max))
+                new_lv = max(1, min(n_max, ls.value()))
+                ls.setValue(new_lv)
+                ls.blockSignals(False)
+                pair = self._scanned.get(cid)
+                if pair is not None:
+                    pair[1].phase = np_val
+                    pair[1].level = new_lv
+                    pair[1].phase_uncertain = False
+
+            p_combo.currentIndexChanged.connect(_on_phase_chg)
+            lv_spin.valueChanged.connect(lambda val, cid=item.char_id: self._on_scan_level_chg(cid, int(val)))
+
+            conf_txt = f"{int(round(item.confidence * 100))}%"
+            if item.raw_name and item.raw_name != item.name:
+                conf_txt = f"{conf_txt} ({item.raw_name})"
+            if item.warnings:
+                conf_txt += " ⚠"
+            it_c = QTableWidgetItem(conf_txt)
+            it_c.setFlags(Qt.ItemIsEnabled)
+            if needs_check:
+                it_c.setBackground(warn_bg)
+                it_c.setToolTip("\n".join(item.warnings))
+            self.scan_table.setItem(r_idx, 5, it_c)
+
+            it_s = QTableWidgetItem(item.source_file or "-")
+            it_s.setFlags(Qt.ItemIsEnabled)
+            if needs_check:
+                it_s.setBackground(warn_bg)
+            self.scan_table.setItem(r_idx, 6, it_s)
+        self._building_tables = False
+
+    def _on_scan_checked(self, char_id: str, checked: bool) -> None:
+        if self._building_tables:
+            return
+        pair = self._scanned.get(char_id)
+        if pair is not None:
+            self._scanned[char_id] = (bool(checked), pair[1])
+            checked_cnt = sum(1 for chk, _it in self._scanned.values() if chk)
+            self.tabs.setTabText(0, f"스캔 인식 결과 ({checked_cnt}/{len(self._scanned)}명)")
+
+    def _on_scan_level_chg(self, char_id: str, level: int) -> None:
+        if self._building_tables:
+            return
+        pair = self._scanned.get(char_id)
+        if pair is not None:
+            pair[1].level = level
+
+    def _refresh_unscanned_table(self) -> None:
+        hide_existing = self.chk_hide_existing.isChecked()
+        unscanned_all = list_unscanned_operators(
+            self._operators,
+            self._scanned.keys(),
+            roster=self._roster,
+            exclude_already_in_roster=hide_existing,
+        )
+        self.tabs.setTabText(1, f"미스캔 오퍼레이터 ({len(unscanned_all)}명)")
+
+        q = self.unscanned_search.text().strip().lower()
+        q_cho = is_chosung_query(q)
+        rar = int(self.unscanned_rarity.currentData() or 0)
+        allowed_ids = {op.char_id for op in unscanned_all}
+
+        filtered: list[OperatorStats] = []
+        for op, name_l, cho, en_l in self._op_search_index:
+            if op.char_id not in allowed_ids:
+                continue
+            if rar != 0 and op.rarity != rar:
+                continue
+            if q:
+                if q_cho:
+                    if q not in cho:
+                        continue
+                elif q not in name_l and q not in en_l and q not in cho:
+                    continue
+            filtered.append(op)
+            if len(filtered) >= 200:
+                break
+
+        self.unscanned_table.setRowCount(len(filtered))
+        for r_idx, op in enumerate(filtered):
+            it_r = QTableWidgetItem(f"{op.rarity}★")
+            it_r.setTextAlignment(Qt.AlignCenter)
+            it_r.setFlags(Qt.ItemIsEnabled)
+            self.unscanned_table.setItem(r_idx, 0, it_r)
+
+            it_p = QTableWidgetItem(PROF_KR.get(op.profession, op.profession))
+            it_p.setTextAlignment(Qt.AlignCenter)
+            it_p.setFlags(Qt.ItemIsEnabled)
+            self.unscanned_table.setItem(r_idx, 1, it_p)
+
+            it_n = QTableWidgetItem(op.name)
+            it_n.setFlags(Qt.ItemIsEnabled)
+            self.unscanned_table.setItem(r_idx, 2, it_n)
+
+            def_p, def_lv = self._roster.effective_phase_level(op)
+            p_combo = QComboBox()
+            for pi in range(op.max_phase + 1):
+                p_combo.addItem(f"E{pi}", pi)
+            p_combo.setCurrentIndex(min(def_p, op.max_phase))
+            self.unscanned_table.setCellWidget(r_idx, 3, p_combo)
+
+            lv_spin = QSpinBox()
+            try:
+                max_lv = op.get_phase_spec(def_p).max_level
+            except ValueError:
+                max_lv = op.max_level
+            lv_spin.setRange(1, max(1, max_lv))
+            lv_spin.setValue(max(1, min(max_lv, def_lv)))
+            self.unscanned_table.setCellWidget(r_idx, 4, lv_spin)
+
+            def _on_u_phase(_i: int, o=op, pc=p_combo, ls=lv_spin) -> None:
+                np_v = int(pc.currentData() or 0)
+                try:
+                    n_max = o.get_phase_spec(np_v).max_level
+                except ValueError:
+                    n_max = o.max_level
+                ls.setRange(1, max(1, n_max))
+                ls.setValue(n_max)
+
+            p_combo.currentIndexChanged.connect(_on_u_phase)
+
+            btn_add = QPushButton("+ 추가")
+            btn_add.setStyleSheet(
+                "QPushButton { background:#14532d; color:#bbf7d0; border:1px solid #22c55e; border-radius:4px; padding:2px 8px; } "
+                "QPushButton:hover { background:#166534; }"
+            )
+            btn_add.clicked.connect(
+                lambda _b, o=op, pc=p_combo, ls=lv_spin: self._add_unscanned_operator(
+                    o, int(pc.currentData() or 0), int(ls.value())
+                )
+            )
+            self.unscanned_table.setCellWidget(r_idx, 5, btn_add)
+
+    def _add_unscanned_operator(self, op: OperatorStats, phase: int, level: int) -> None:
+        self._scanned[op.char_id] = (
+            True,
+            ScannedRosterItem(
+                char_id=op.char_id,
+                name=op.name,
+                rarity=op.rarity,
+                profession=op.profession,
+                phase=phase,
+                level=level,
+                confidence=1.0,
+                raw_name="수동 입력",
+                raw_level=str(level),
+                source_file="미스캔 목록 추가",
+                phase_uncertain=False,
+                warnings=[],
+            ),
+        )
+        self.status_lbl.setText(f"[{op.name}] E{phase} Lv{level} 항목을 스캔 목록에 추가했습니다.")
+        self._refresh_all_views()
+
+    def selected_items(self) -> list[ScannedRosterItem]:
+        return [item for chk, item in self._scanned.values() if chk]
+
+    def _on_apply_clicked(self) -> None:
+        if not self.selected_items():
+            QMessageBox.information(
+                self,
+                "적용할 항목 없음",
+                "스캔되거나 추가된 오퍼레이터가 없습니다.\n스크린샷/영상을 스캔하거나 [미스캔 오퍼레이터] 탭에서 추가해 주세요.",
+            )
+            return
+        self.accept()
+
+    def build_updated_roster(self) -> UserRoster:
+        return apply_scanned_roster(
+            self._roster,
+            self.selected_items(),
+            operators=self._operators,
+            replace_owned=self.rb_replace.isChecked(),
+            enable_restrict=self.chk_enable_restrict.isChecked(),
+        )
+
+
 # ------------------------------------------------------------------ Roster Config Dialog
 class RosterConfigDialog(QDialog):
     """Editable user roster dialog (default: all operators available at max level)."""
@@ -442,9 +1192,13 @@ class RosterConfigDialog(QDialog):
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("보유 오퍼레이터 로스터 설정 (테스트 기본값: 전체 최고레벨)")
-        self.resize(760, 580)
+        self.setWindowTitle("보유 오퍼레이터 로컬 로스터 설정 (Git 미반영)")
+        self.resize(800, 610)
         self._operators = sorted(operators, key=lambda o: (-o.rarity, o.profession, o.name))
+        self._op_search_index: list[tuple[OperatorStats, str, str, str]] = [
+            (o, o.name.lower(), extract_chosung(o.name), (o.appellation or "").lower())
+            for o in self._operators
+        ]
         self._roster = roster.model_copy(deep=True)
         self._filtered: list[OperatorStats] = list(self._operators)
         self._building = False
@@ -455,13 +1209,23 @@ class RosterConfigDialog(QDialog):
         root = QVBoxLayout(self)
         root.setSpacing(8)
 
+        top_bar = QHBoxLayout()
         info = QLabel(
-            "테스트 단계 기본값은 <b>전체 오퍼레이터 최고레벨</b>입니다. "
-            "보유 제한을 켜거나 특정 오퍼레이터의 정예화·레벨을 조정하면 최저 스펙 추천과 실험 요청에 즉시 반영됩니다."
+            "보유 오퍼레이터와 정예화·레벨을 설정하면 시뮬레이션·추천·학습 기록 입력에 즉시 반영됩니다. "
+            "<span style='color:#64748b;'>(로컬 기기 전용 저장 · 레포 미반영)</span>"
         )
         info.setWordWrap(True)
         info.setStyleSheet("color: #94a3b8; font-size: 12px;")
-        root.addWidget(info)
+        top_bar.addWidget(info, stretch=1)
+
+        self.btn_scan_media = QPushButton("📷 스크린샷·영상으로 스캔 등록")
+        self.btn_scan_media.setStyleSheet(
+            "QPushButton { background:#0c4a6e; color:#e0f2fe; border:1px solid #38bdf8; border-radius:5px; font-weight:700; padding:6px 12px; } "
+            "QPushButton:hover { background:#0369a1; }"
+        )
+        self.btn_scan_media.clicked.connect(self._open_scan_dialog)
+        top_bar.addWidget(self.btn_scan_media)
+        root.addLayout(top_bar)
 
         opt_row = QHBoxLayout()
         self.chk_restrict = QCheckBox("체크된 보유 오퍼레이터만 추천에 포함")
@@ -472,15 +1236,27 @@ class RosterConfigDialog(QDialog):
         self.chk_default_max = QCheckBox("미설정 오퍼레이터 최고레벨 기본 적용")
         self.chk_default_max.setChecked(self._roster.default_max_level)
         opt_row.addWidget(self.chk_default_max)
+
         opt_row.addStretch(1)
+        self.owned_summary_lbl = QLabel("")
+        self.owned_summary_lbl.setStyleSheet("color:#38bdf8; font-size:11px; font-weight:700;")
+        opt_row.addWidget(self.owned_summary_lbl)
         root.addLayout(opt_row)
 
         # Search & quick presets
         flt_row = QHBoxLayout()
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("오퍼레이터 이름 검색...")
+        self.search_input.setPlaceholderText("오퍼레이터 검색 (이름/초성/영문)...")
+        self.search_input.setClearButtonEnabled(True)
         self.search_input.textChanged.connect(self._apply_filter)
         flt_row.addWidget(self.search_input, stretch=2)
+
+        self.state_combo = QComboBox()
+        self.state_combo.addItem("전체 상태", "all")
+        self.state_combo.addItem("보유만 보기", "owned")
+        self.state_combo.addItem("미등록/미스캔만 보기", "unregistered")
+        self.state_combo.currentIndexChanged.connect(self._apply_filter)
+        flt_row.addWidget(self.state_combo)
 
         self.rarity_combo = QComboBox()
         self.rarity_combo.addItem("전체 성급", 0)
@@ -517,6 +1293,16 @@ class RosterConfigDialog(QDialog):
         btns.rejected.connect(self.reject)
         root.addWidget(btns)
 
+    def _open_scan_dialog(self) -> None:
+        dlg = RosterScanReviewDialog(self._operators, self._roster, parent=self)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        self._roster = dlg.build_updated_roster()
+        self.chk_restrict.blockSignals(True)
+        self.chk_restrict.setChecked(self._roster.restrict_to_owned)
+        self.chk_restrict.blockSignals(False)
+        self._apply_filter()
+
     def _on_restrict_toggled(self, checked: bool) -> None:
         self._roster.restrict_to_owned = checked
         self._apply_filter()
@@ -541,15 +1327,34 @@ class RosterConfigDialog(QDialog):
         self.chk_restrict.setChecked(True)
         self._apply_filter()
 
+    def _update_owned_summary(self) -> None:
+        owned_cnt = sum(1 for o in self._operators if self._roster.is_available(o.char_id))
+        reg_cnt = sum(1 for e in self._roster.entries.values() if e.owned)
+        self.owned_summary_lbl.setText(f"등록 보유: {reg_cnt}명 · 활성: {owned_cnt}/{len(self._operators)}명")
+
     def _apply_filter(self) -> None:
         q = self.search_input.text().strip().lower()
+        q_cho = is_chosung_query(q)
         rar = int(self.rarity_combo.currentData() or 0)
-        self._filtered = [
-            op
-            for op in self._operators
-            if (rar == 0 or op.rarity == rar)
-            and (not q or q in op.name.lower() or q in op.char_id.lower())
-        ][:120]
+        st_mode = str(self.state_combo.currentData() or "all")
+
+        matched: list[OperatorStats] = []
+        for op, name_l, cho, en_l in self._op_search_index:
+            if rar != 0 and op.rarity != rar:
+                continue
+            if st_mode == "owned" and not self._roster.is_available(op.char_id):
+                continue
+            if st_mode == "unregistered" and op.char_id in self._roster.entries:
+                continue
+            if q:
+                if q_cho:
+                    if q not in cho:
+                        continue
+                elif q not in name_l and q not in en_l and q not in op.char_id.lower() and q not in cho:
+                    continue
+            matched.append(op)
+        self._filtered = matched[:450]
+        self._update_owned_summary()
 
         self._building = True
         self.table.setRowCount(len(self._filtered))
@@ -632,6 +1437,7 @@ class RosterConfigDialog(QDialog):
             phase=cur_p if phase is None else phase,
             level=cur_lv if level is None else level,
         )
+        self._update_owned_summary()
 
     def result_roster(self) -> UserRoster:
         self._roster.restrict_to_owned = self.chk_restrict.isChecked()
@@ -654,6 +1460,7 @@ class RecordLogDialog(QDialog):
         query_id: str = "",
         source: str = "manual",
         existing_record: ClearRecord | None = None,
+        roster: UserRoster | None = None,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -672,6 +1479,11 @@ class RecordLogDialog(QDialog):
         self._loadouts = loadouts
         self._loadout_by_id = {lo.loadout_id: lo for lo in loadouts}
         self._op_by_char: dict[str, OperatorStats] = {lo.operator.char_id: lo.operator for lo in loadouts}
+        self._loadout_search_index: list[tuple[OperatorLoadout, str, str, str]] = [
+            (lo, lo.operator.name.lower(), extract_chosung(lo.operator.name), lo.loadout_id.lower())
+            for lo in loadouts
+        ]
+        self._roster = roster
         self._query_id = query_id
         self._source = source
         self._squad: list[ClearSquadMember] = list(initial_members or [])
@@ -727,9 +1539,16 @@ class RecordLogDialog(QDialog):
         al = QHBoxLayout(add_box)
         al.setContentsMargins(8, 6, 8, 6)
         self.op_search = QLineEdit()
-        self.op_search.setPlaceholderText("편성에 추가할 오퍼레이터 검색 (예: 크루스, 스팟, 수수로)...")
+        self.op_search.setPlaceholderText("편성에 추가할 오퍼 검색 (이름/초성, 예: ㅋㄹㅅ, 크루스)...")
         self.op_search.textChanged.connect(self._filter_op_combo)
         al.addWidget(self.op_search, stretch=2)
+
+        self.chk_owned_only = QCheckBox("보유만")
+        self.chk_owned_only.setToolTip("로컬 로스터에 보유 등록된 오퍼레이터만 표시하고 육성 레벨을 자동 입력합니다")
+        self.chk_owned_only.setChecked(bool(self._roster is not None and self._roster.restrict_to_owned))
+        self.chk_owned_only.setEnabled(self._roster is not None)
+        self.chk_owned_only.toggled.connect(lambda _b: self._filter_op_combo(self.op_search.text()))
+        al.addWidget(self.chk_owned_only)
 
         self.op_combo = QComboBox()
         self._filter_op_combo("")
@@ -776,14 +1595,33 @@ class RecordLogDialog(QDialog):
 
     def _filter_op_combo(self, text: str) -> None:
         q = text.strip().lower()
+        q_cho = is_chosung_query(q)
+        owned_only = bool(
+            hasattr(self, "chk_owned_only")
+            and self.chk_owned_only.isChecked()
+            and self._roster is not None
+        )
         self.op_combo.clear()
         count = 0
-        for lo in self._loadouts:
-            if q and q not in lo.operator.name.lower() and q not in lo.loadout_id.lower():
+        for lo, name_l, cho, lid_l in self._loadout_search_index:
+            if owned_only and self._roster is not None and not self._roster.is_available(lo.operator.char_id):
                 continue
-            self.op_combo.addItem(f"{lo.operator.name} [{lo.skill_short_label}] ({lo.operator.rarity}★)", lo.loadout_id)
+            if q:
+                if q_cho:
+                    if q not in cho:
+                        continue
+                elif q not in name_l and q not in lid_l and q not in cho:
+                    continue
+            lv_suffix = ""
+            if self._roster is not None and lo.operator.char_id in self._roster.entries:
+                ep, elv = self._roster.effective_phase_level(lo.operator)
+                lv_suffix = f" E{ep}Lv{elv}"
+            self.op_combo.addItem(
+                f"{lo.operator.name} [{lo.skill_short_label}] ({lo.operator.rarity}★{lv_suffix})",
+                lo.loadout_id,
+            )
             count += 1
-            if count >= 40:
+            if count >= 60:
                 break
 
     def _add_selected_loadout(self) -> None:
@@ -796,12 +1634,16 @@ class RecordLogDialog(QDialog):
             return
         # Replace if same operator already in squad
         self._squad = [m for m in self._squad if m.char_id != lo.operator.char_id]
+        if self._roster is not None:
+            eff_p, eff_lv = self._roster.effective_phase_level(lo.operator)
+        else:
+            eff_p, eff_lv = lo.operator.max_phase, lo.operator.max_level
         self._squad.append(
             ClearSquadMember(
                 char_id=lo.operator.char_id,
                 skill_slot=lo.skill_slot,
-                phase=lo.operator.max_phase,
-                level=lo.operator.max_level,
+                phase=eff_p,
+                level=eff_lv,
                 is_core=False,
             )
         )
@@ -891,6 +1733,613 @@ class RecordLogDialog(QDialog):
             kwargs["import_batch_id"] = ex.import_batch_id
             kwargs["created_at"] = ex.created_at
         return ClearRecord(**kwargs)
+
+
+# ------------------------------------------------------------------ Stage 1 Live Game Window Monitor
+class _LiveCaptureWorker(QThread):
+    """Background polling thread capturing strictly ONE locked OS process window read-only."""
+
+    preview_ready = pyqtSignal(object)  # QImage
+    events_ready = pyqtSignal(list)     # list[LiveMonitorEvent]
+    roster_updated = pyqtSignal(object) # UserRoster
+    status_changed = pyqtSignal(str)
+
+    def __init__(
+        self,
+        session: LiveMonitorSession,
+        *,
+        hwnd: int,
+        pid: int = 0,
+        process_name: str = "",
+        interval_sec: float = 1.0,
+        prefer_screen_grab: bool = False,
+    ):
+        super().__init__()
+        self._session = session
+        self._hwnd = int(hwnd)
+        self._pid = int(pid)
+        self._process_name = str(process_name or "")
+        self._interval_sec = max(0.35, float(interval_sec))
+        self._prefer_screen_grab = bool(prefer_screen_grab)
+        self._stop_ev = threading.Event()
+        self._force_once = threading.Event()
+
+    def request_stop(self) -> None:
+        self._stop_ev.set()
+
+    def trigger_immediate_scan(self) -> None:
+        self._force_once.set()
+
+    def run(self) -> None:
+        last_err_status = ""
+        while not self._stop_ev.is_set():
+            t0 = time.monotonic()
+            force = self._force_once.is_set()
+            if force:
+                self._force_once.clear()
+            try:
+                cap: ProcessCaptureResult = capture_process_window(
+                    hwnd=self._hwnd,
+                    pid=self._pid,
+                    process_name=self._process_name,
+                    prefer_gpu_compat=self._prefer_screen_grab,
+                )
+            except Exception as exc:
+                self.status_changed.emit(f"캡처 오류: {exc}")
+                cap = ProcessCaptureResult(frame=None, status="blank", message=str(exc))
+
+            if cap.hwnd > 0:
+                self._hwnd = cap.hwnd
+            if cap.pid > 0:
+                self._pid = cap.pid
+            if cap.process_name:
+                self._process_name = cap.process_name
+
+            if cap.status != "ok" or cap.frame is None:
+                if cap.status != last_err_status or force:
+                    last_err_status = cap.status
+                    self.status_changed.emit(cap.message or "대상 프로세스 캡처 대기 중")
+            else:
+                if last_err_status:
+                    last_err_status = ""
+                    proc_lbl = cap.process_name or f"PID {cap.pid}"
+                    self.status_changed.emit(f"프로세스 캡처 정상 복귀 ({proc_lbl} · {cap.method})")
+                bgr = cap.frame
+                try:
+                    import cv2
+
+                    thumb = cv2.resize(bgr, (280, 158), interpolation=cv2.INTER_AREA)
+                    rgb = cv2.cvtColor(thumb, cv2.COLOR_BGR2RGB)
+                    h, w, ch = rgb.shape
+                    qimg = QImage(rgb.data, w, h, ch * w, QImage.Format_RGB888).copy()
+                    self.preview_ready.emit(qimg)
+                except Exception:
+                    pass
+
+                try:
+                    events = self._session.process_frame(bgr, force_analyze=force)
+                    if events:
+                        self.events_ready.emit(events)
+                        if any(ev.kind == "roster_update" for ev in events):
+                            self.roster_updated.emit(self._session.roster.model_copy(deep=True))
+                except Exception as exc:
+                    self.status_changed.emit(f"분석 오류: {exc}")
+
+            elapsed = time.monotonic() - t0
+            wait_s = max(0.08, self._interval_sec - elapsed)
+            self._stop_ev.wait(wait_s)
+
+
+class LiveMonitorDialog(QDialog):
+    """Modeless Stage 1 Live Window Monitor (auto roster sync + squad/outcome record drafts)."""
+
+    roster_committed = pyqtSignal(object, str)  # UserRoster, message
+    record_saved = pyqtSignal(object)           # ClearRecord
+
+    def __init__(
+        self,
+        operators: list[OperatorStats],
+        loadouts: list[OperatorLoadout],
+        roster: UserRoster,
+        *,
+        known_stage_map: dict[str, tuple[str, str]] | None = None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("실시간 명일방주 화면 모니터 (1단계: 로스터 자동 누적 · 편성/승패 기록)")
+        self.resize(860, 620)
+        self.setModal(False)
+
+        self._operators = sorted(operators, key=lambda o: (-o.rarity, o.profession, o.name))
+        self._loadouts = list(loadouts)
+        self._known_stage_map = dict(known_stage_map or {})
+        self._session = LiveMonitorSession(
+            self._operators,
+            roster,
+            known_stage_map=self._known_stage_map,
+        )
+        self._worker: _LiveCaptureWorker | None = None
+        self._windows: list[WindowInfo] = []
+        self._log_lines: list[str] = []
+
+        self._build_ui()
+        self.refresh_window_list()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.stop_monitoring()
+        super().closeEvent(event)
+
+    def sync_external_roster(self, roster: UserRoster) -> None:
+        self._session.roster = roster.model_copy(deep=True)
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setSpacing(8)
+
+        intro = QLabel(
+            "실행 중인 명일방주 창을 <b>읽기 전용 화면 캡처</b>로 감시합니다. "
+            "① 오퍼레이터 목록을 스크롤하면 <b>로컬 로스터</b>에 자동 누적되고, "
+            "② 전투 편성 화면과 클리어/실패 화면이 감지되면 <b>학습 기록 초안</b>을 자동으로 생성합니다.<br/>"
+            "<span style='color:#94a3b8;'>※ 로스터 정보는 로컬 기기(<code>records/user_roster.json</code>)에만 저장되며 Git 레포지토리에 반영되지 않습니다.</span>"
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet("color:#cbd5e1; font-size:12px;")
+        root.addWidget(intro)
+
+        # Target window & start/stop row
+        win_row = QHBoxLayout()
+        win_row.setSpacing(6)
+        win_row.addWidget(QLabel("대상 창:"))
+        self.win_combo = QComboBox()
+        self.win_combo.setMinimumContentsLength(22)
+        win_row.addWidget(self.win_combo, stretch=1)
+
+        self.btn_refresh_win = QPushButton("새로고침")
+        self.btn_refresh_win.clicked.connect(self.refresh_window_list)
+        win_row.addWidget(self.btn_refresh_win)
+
+        win_row.addWidget(QLabel("주기:"))
+        self.interval_combo = QComboBox()
+        for sec, lbl in ((0.7, "0.7초"), (1.0, "1.0초"), (1.5, "1.5초"), (2.0, "2.0초")):
+            self.interval_combo.addItem(lbl, sec)
+        self.interval_combo.setCurrentIndex(1)
+        win_row.addWidget(self.interval_combo)
+
+        self.btn_toggle = QPushButton("▶ 모니터링 시작")
+        self.btn_toggle.setStyleSheet(
+            "QPushButton { background:#14532d; color:#dcfce7; border:1px solid #22c55e; border-radius:5px; font-weight:700; padding:6px 12px; } "
+            "QPushButton:hover { background:#166534; }"
+        )
+        self.btn_toggle.clicked.connect(self._toggle_monitoring)
+        win_row.addWidget(self.btn_toggle)
+
+        self.btn_snap_now = QPushButton("📸 즉시 분석")
+        self.btn_snap_now.setToolTip("현재 선택된 창 화면을 즉시 1회 캡처·분석합니다")
+        self.btn_snap_now.clicked.connect(self._trigger_one_shot)
+        win_row.addWidget(self.btn_snap_now)
+        root.addLayout(win_row)
+
+        # Options row
+        opt_row = QHBoxLayout()
+        opt_row.setSpacing(10)
+        self.chk_watch_roster = QCheckBox("로스터 자동 감지")
+        self.chk_watch_roster.setChecked(True)
+        opt_row.addWidget(self.chk_watch_roster)
+
+        self.chk_watch_battle = QCheckBox("편성·승패 자동 감지")
+        self.chk_watch_battle.setChecked(True)
+        opt_row.addWidget(self.chk_watch_battle)
+
+        self.chk_auto_save_roster = QCheckBox("로스터 감지 시 즉시 로컬 저장")
+        self.chk_auto_save_roster.setChecked(True)
+        opt_row.addWidget(self.chk_auto_save_roster)
+
+        self.chk_screen_grab = QCheckBox("GPU 호환 캡처 (가려지지 않았을 때만)")
+        self.chk_screen_grab.setToolTip(
+            "하드웨어 가속 게임 창에서 미리보기가 검게 나올 때 켜세요. 다른 창이 게임 위를 가리면 자동으로 스캔을 멈춰 혼선을 차단합니다."
+        )
+        opt_row.addWidget(self.chk_screen_grab)
+        opt_row.addStretch(1)
+        root.addLayout(opt_row)
+
+        # Live preview + live state summary card
+        prev_card = QFrame()
+        prev_card.setStyleSheet("QFrame { background:#151c27; border:1px solid #263244; border-radius:6px; }")
+        pcl = QHBoxLayout(prev_card)
+        pcl.setContentsMargins(8, 8, 8, 8)
+        pcl.setSpacing(10)
+
+        self.preview_lbl = QLabel("미리보기 대기 중\n(모니터링 시작 또는 즉시 분석)")
+        self.preview_lbl.setFixedSize(260, 146)
+        self.preview_lbl.setAlignment(Qt.AlignCenter)
+        self.preview_lbl.setStyleSheet(
+            "QLabel { background:#0b1017; color:#64748b; border:1px solid #1e293b; border-radius:4px; font-size:11px; }"
+        )
+        pcl.addWidget(self.preview_lbl)
+
+        st_col = QVBoxLayout()
+        st_col.setSpacing(4)
+        self.state_badge = QLabel("상태: 대기 중")
+        self.state_badge.setStyleSheet("color:#38bdf8; font-size:13px; font-weight:700; border:none;")
+        st_col.addWidget(self.state_badge)
+
+        self.prep_lbl = QLabel("감지된 현재 편성: 없음 (전투 진입 전 편성 화면을 띄우면 자동 포착)")
+        self.prep_lbl.setWordWrap(True)
+        self.prep_lbl.setStyleSheet("color:#cbd5e1; font-size:11px; border:none;")
+        st_col.addWidget(self.prep_lbl)
+
+        self.roster_live_lbl = QLabel(
+            f"로컬 로스터 등록 현황: {sum(1 for e in self._session.roster.entries.values() if e.owned)}명 "
+            f"(이번 세션 신규/갱신 0명)"
+        )
+        self.roster_live_lbl.setStyleSheet("color:#34d399; font-size:11px; font-weight:600; border:none;")
+        st_col.addWidget(self.roster_live_lbl)
+
+        st_btns = QHBoxLayout()
+        btn_apply_roster = QPushButton("로컬 로스터 수동 저장")
+        btn_apply_roster.clicked.connect(self._manual_save_roster)
+        st_btns.addWidget(btn_apply_roster)
+
+        btn_unscanned = QPushButton("미스캔 오퍼레이터 확인 / 수동 추가")
+        btn_unscanned.clicked.connect(self._open_unscanned_review)
+        st_btns.addWidget(btn_unscanned)
+        st_btns.addStretch(1)
+        st_col.addLayout(st_btns)
+        st_col.addStretch(1)
+        pcl.addLayout(st_col, stretch=1)
+        root.addWidget(prev_card)
+
+        # Tabs: Battle Record Drafts + Live Event Log
+        self.tabs = QTabWidget()
+
+        # Tab 1: Battle Record Drafts
+        t_drafts = QWidget()
+        tdl = QVBoxLayout(t_drafts)
+        tdl.setContentsMargins(6, 6, 6, 6)
+        tdl.setSpacing(6)
+
+        self.draft_table = QTableWidget(0, 5)
+        self.draft_table.setHorizontalHeaderLabels(["시각", "스테이지", "결과", "편성 요약", "상태"])
+        self.draft_table.verticalHeader().setVisible(False)
+        self.draft_table.setAlternatingRowColors(True)
+        self.draft_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.draft_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        dhdr = self.draft_table.horizontalHeader()
+        dhdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        dhdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        dhdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        dhdr.setSectionResizeMode(3, QHeaderView.Stretch)
+        dhdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        tdl.addWidget(self.draft_table, stretch=1)
+
+        d_act = QHBoxLayout()
+        self.btn_save_draft = QPushButton("✓ 선택 초안 바로 학습 기록 저장")
+        self.btn_save_draft.setStyleSheet(
+            "QPushButton { background:#14532d; color:#bbf7d0; border:1px solid #22c55e; border-radius:4px; font-weight:700; padding:4px 10px; } "
+            "QPushButton:hover { background:#166534; }"
+        )
+        self.btn_save_draft.clicked.connect(self._save_selected_draft_direct)
+        d_act.addWidget(self.btn_save_draft)
+
+        self.btn_edit_draft = QPushButton("✎ 편집 후 저장")
+        self.btn_edit_draft.clicked.connect(self._edit_and_save_selected_draft)
+        d_act.addWidget(self.btn_edit_draft)
+
+        self.btn_del_draft = QPushButton("✕ 초안 삭제")
+        self.btn_del_draft.clicked.connect(self._delete_selected_draft)
+        d_act.addWidget(self.btn_del_draft)
+        d_act.addStretch(1)
+        tdl.addLayout(d_act)
+        self.tabs.addTab(t_drafts, "전투 기록 초안 (0건)")
+
+        # Tab 2: Event Log
+        t_log = QWidget()
+        tll = QVBoxLayout(t_log)
+        tll.setContentsMargins(6, 6, 6, 6)
+        self.log_browser = QTextBrowser()
+        self.log_browser.setStyleSheet(
+            "QTextBrowser { background:#0d131c; color:#cbd5e1; border:1px solid #1e293b; font-size:11px; }"
+        )
+        tll.addWidget(self.log_browser)
+        self.tabs.addTab(t_log, "실시간 감지 로그")
+
+        root.addWidget(self.tabs, stretch=1)
+
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        btn_close = QPushButton("닫기")
+        btn_close.clicked.connect(self.close)
+        close_row.addWidget(btn_close)
+        root.addLayout(close_row)
+
+    def _selected_window_info(self) -> WindowInfo | None:
+        data = self.win_combo.currentData()
+        return data if isinstance(data, WindowInfo) else None
+
+    def refresh_window_list(self) -> None:
+        prev = self._selected_window_info()
+        prev_hwnd = prev.hwnd if prev is not None else 0
+        self.win_combo.clear()
+        exclude = [int(self.winId())]
+        if self.parentWidget() is not None:
+            try:
+                exclude.append(int(self.parentWidget().window().winId()))
+            except Exception:
+                pass
+        self._windows = list_visible_windows(exclude_hwnds=exclude, exclude_pids=[os.getpid()])
+        if not self._windows:
+            self.win_combo.addItem("(실행 중인 게임 프로세스 창을 찾을 수 없음 — 새로고침)", None)
+        else:
+            for w in self._windows:
+                self.win_combo.addItem(w.display_label, w)
+        if prev_hwnd:
+            for i in range(self.win_combo.count()):
+                w_item = self.win_combo.itemData(i)
+                if isinstance(w_item, WindowInfo) and w_item.hwnd == prev_hwnd:
+                    self.win_combo.setCurrentIndex(i)
+                    break
+
+    def _toggle_monitoring(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self.stop_monitoring()
+        else:
+            self.start_monitoring()
+
+    def start_monitoring(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        target = self._selected_window_info()
+        if target is None:
+            QMessageBox.information(
+                self,
+                "대상 프로세스 선택 필요",
+                "감시할 명일방주 게임 프로세스 창을 먼저 실행하고 [새로고침] 후 선택해 주세요.\n"
+                "(전체 화면 캡처는 오인식 방지를 위해 비활성화되어 있습니다.)",
+            )
+            return
+        self._session.enable_roster_watch = self.chk_watch_roster.isChecked()
+        self._session.enable_battle_watch = self.chk_watch_battle.isChecked()
+        self._session.reset_capture_diff()
+        interval = float(self.interval_combo.currentData() or 1.0)
+        worker = _LiveCaptureWorker(
+            self._session,
+            hwnd=target.hwnd,
+            pid=target.pid,
+            process_name=target.process_name,
+            interval_sec=interval,
+            prefer_screen_grab=self.chk_screen_grab.isChecked(),
+        )
+        worker.preview_ready.connect(self._on_preview_ready)
+        worker.events_ready.connect(self._on_events_ready)
+        worker.roster_updated.connect(self._on_roster_updated)
+        worker.status_changed.connect(self._on_worker_status)
+        self._worker = worker
+        worker.start()
+
+        self.btn_toggle.setText("■ 모니터링 중지")
+        self.btn_toggle.setStyleSheet(
+            "QPushButton { background:#7f1d1d; color:#fee2e2; border:1px solid #ef4444; border-radius:5px; font-weight:700; padding:6px 12px; } "
+            "QPushButton:hover { background:#991b1b; }"
+        )
+        self.win_combo.setEnabled(False)
+        self.interval_combo.setEnabled(False)
+        self.state_badge.setText(f"상태: 프로세스 단독 감시 중 ({target.process_name or target.title})")
+        self._append_log(f"프로세스 단독 모니터링 시작 — 대상: {target.display_label}")
+
+    def stop_monitoring(self) -> None:
+        if self._worker is not None:
+            self._worker.request_stop()
+            self._worker.wait(2000)
+            self._worker = None
+        self.btn_toggle.setText("▶ 모니터링 시작")
+        self.btn_toggle.setStyleSheet(
+            "QPushButton { background:#14532d; color:#dcfce7; border:1px solid #22c55e; border-radius:5px; font-weight:700; padding:6px 12px; } "
+            "QPushButton:hover { background:#166534; }"
+        )
+        self.win_combo.setEnabled(True)
+        self.interval_combo.setEnabled(True)
+        self.state_badge.setText("상태: 중지됨")
+
+    def _trigger_one_shot(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.trigger_immediate_scan()
+            self._append_log("현재 프로세스 화면 즉시 분석 요청")
+            return
+        target = self._selected_window_info()
+        if target is None:
+            self._on_worker_status("감시할 게임 프로세스 창을 먼저 선택해 주세요.")
+            return
+        self._session.enable_roster_watch = self.chk_watch_roster.isChecked()
+        self._session.enable_battle_watch = self.chk_watch_battle.isChecked()
+        cap = capture_process_window(
+            hwnd=target.hwnd,
+            pid=target.pid,
+            process_name=target.process_name,
+            prefer_gpu_compat=self.chk_screen_grab.isChecked(),
+        )
+        if cap.status != "ok" or cap.frame is None:
+            self._on_worker_status(cap.message or "대상 프로세스를 캡처할 수 없습니다.")
+            return
+        bgr = cap.frame
+        import cv2
+
+        thumb = cv2.resize(bgr, (280, 158), interpolation=cv2.INTER_AREA)
+        rgb = cv2.cvtColor(thumb, cv2.COLOR_BGR2RGB)
+        qimg = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.shape[2] * rgb.shape[1], QImage.Format_RGB888).copy()
+        self._on_preview_ready(qimg)
+        events = self._session.process_frame(bgr, force_analyze=True)
+        if events:
+            self._on_events_ready(events)
+            if any(ev.kind == "roster_update" for ev in events):
+                self._on_roster_updated(self._session.roster.model_copy(deep=True))
+        else:
+            self._append_log("즉시 분석 완료: 로스터/편성/전투 결과 화면이 감지되지 않았습니다.")
+
+    def _on_preview_ready(self, qimg: QImage) -> None:
+        pix = QPixmap.fromImage(qimg).scaled(
+            self.preview_lbl.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
+        self.preview_lbl.setPixmap(pix)
+
+    def _on_worker_status(self, msg: str) -> None:
+        self.state_badge.setText(f"상태: {msg}")
+        self._append_log(msg)
+
+    def _on_roster_updated(self, new_roster: UserRoster) -> None:
+        owned_cnt = sum(1 for e in new_roster.entries.values() if e.owned)
+        sess_cnt = len(self._session.scanned_roster_items)
+        self.roster_live_lbl.setText(
+            f"로컬 로스터 등록 현황: {owned_cnt}명 (이번 세션 감지 {sess_cnt}명)"
+        )
+        if self.chk_auto_save_roster.isChecked():
+            self.roster_committed.emit(
+                new_roster,
+                f"실시간 모니터 로컬 로스터 자동 갱신 ({owned_cnt}명 · Git 미반영)",
+            )
+
+    def _on_events_ready(self, events: list[LiveMonitorEvent]) -> None:
+        for ev in events:
+            self._append_log(ev.message)
+            if ev.kind == "roster_update":
+                self.state_badge.setText("상태: 오퍼레이터 목록 감지 · 로스터 갱신")
+            elif ev.kind == "squad_prep" and ev.squad_prep is not None:
+                p = ev.squad_prep
+                nms = ", ".join(p.operator_names[:8]) + ("..." if len(p.operator_names) > 8 else "")
+                self.prep_lbl.setText(
+                    f"감지된 현재 편성: [{p.stage_code or '?'}] {len(p.members)}명 — {nms}"
+                )
+                self.state_badge.setText(f"상태: 전투 편성 감지 ({p.stage_code or '?'}, {len(p.members)}명)")
+            elif ev.kind == "record_draft" and ev.record_draft is not None:
+                d = ev.record_draft
+                res_s = f"성공 {d.stars}★" if d.cleared else "실패"
+                self.state_badge.setText(f"상태: 전투 결과 감지 — [{d.stage_code}] {res_s}")
+                self._refresh_drafts_table()
+
+    def _append_log(self, msg: str) -> None:
+        ts_str = time.strftime("%H:%M:%S")
+        self._log_lines.append(f"<span style='color:#64748b;'>[{ts_str}]</span> {html.escape(msg)}")
+        self._log_lines = self._log_lines[-120:]
+        self.log_browser.setHtml("<br/>".join(reversed(self._log_lines)))
+
+    def _refresh_drafts_table(self) -> None:
+        drafts = self._session.drafts
+        self.tabs.setTabText(0, f"전투 기록 초안 ({len(drafts)}건)")
+        self.draft_table.setRowCount(len(drafts))
+        for r_idx, d in enumerate(drafts):
+            it_t = QTableWidgetItem(d.captured_at)
+            it_t.setTextAlignment(Qt.AlignCenter)
+            it_t.setData(Qt.UserRole, d.draft_id)
+            self.draft_table.setItem(r_idx, 0, it_t)
+
+            st_lbl = f"{d.stage_code} (CM)" if d.challenge_mode else d.stage_code
+            it_s = QTableWidgetItem(st_lbl)
+            it_s.setTextAlignment(Qt.AlignCenter)
+            self.draft_table.setItem(r_idx, 1, it_s)
+
+            res_lbl = f"성공 {d.stars}★" if d.cleared else "실패"
+            it_r = QTableWidgetItem(res_lbl)
+            it_r.setTextAlignment(Qt.AlignCenter)
+            it_r.setForeground(QColor("#34d399" if d.cleared else "#fb7185"))
+            self.draft_table.setItem(r_idx, 2, it_r)
+
+            if d.operator_names:
+                sq_txt = f"({len(d.squad)}명) " + ", ".join(d.operator_names[:6])
+                if len(d.operator_names) > 6:
+                    sq_txt += "..."
+            else:
+                sq_txt = "편성 미감지 — [편집 후 저장]으로 편성 선택"
+            self.draft_table.setItem(r_idx, 3, QTableWidgetItem(sq_txt))
+
+            it_st = QTableWidgetItem("저장 완료" if d.saved else "대기 중")
+            it_st.setTextAlignment(Qt.AlignCenter)
+            it_st.setForeground(QColor("#34d399" if d.saved else "#fbbf24"))
+            self.draft_table.setItem(r_idx, 4, it_st)
+
+    def _selected_draft(self) -> LiveRecordDraft | None:
+        row = self.draft_table.currentRow()
+        if row < 0 and self._session.drafts:
+            row = 0
+        if not (0 <= row < len(self._session.drafts)):
+            return None
+        return self._session.drafts[row]
+
+    def _save_selected_draft_direct(self) -> None:
+        d = self._selected_draft()
+        if d is None:
+            return
+        if not d.squad or not d.stage_code or d.stage_code.startswith("("):
+            self._edit_and_save_selected_draft()
+            return
+        rec = d.to_clear_record()
+        d.saved = True
+        self._refresh_drafts_table()
+        self.record_saved.emit(rec)
+        self._append_log(f"학습 기록 저장 완료: [{rec.stage_code}] {'성공' if rec.cleared else '실패'} ({len(rec.squad)}명)")
+
+    def _edit_and_save_selected_draft(self) -> None:
+        d = self._selected_draft()
+        if d is None:
+            return
+        st_code = "" if d.stage_code.startswith("(") else d.stage_code
+        dlg = RecordLogDialog(
+            self._loadouts,
+            stage_id=d.stage_id,
+            stage_code=st_code,
+            initial_members=[m.model_copy() for m in d.squad],
+            initial_cleared=d.cleared,
+            source="live_monitor",
+            roster=self._session.roster,
+            parent=self,
+        )
+        dlg.stars_spin.setValue(d.stars if d.cleared else 0)
+        dlg.chk_cm.setChecked(d.challenge_mode)
+        dlg.notes_edit.setText(d.notes)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        entered = dlg.stage_edit.text().strip()
+        hit = self._known_stage_map.get(entered.lower())
+        res_id, res_code = hit if hit is not None else (d.stage_id or entered, entered)
+        rec = dlg.build_record(res_id, res_code)
+        d.saved = True
+        d.stage_id = res_id
+        d.stage_code = res_code
+        d.squad = list(rec.squad)
+        self._refresh_drafts_table()
+        self.record_saved.emit(rec)
+        self._append_log(f"편집 후 학습 기록 저장 완료: [{rec.stage_code}] ({len(rec.squad)}명)")
+
+    def _delete_selected_draft(self) -> None:
+        d = self._selected_draft()
+        if d is None:
+            return
+        self._session.drafts = [x for x in self._session.drafts if x.draft_id != d.draft_id]
+        self._refresh_drafts_table()
+
+    def _manual_save_roster(self) -> None:
+        owned_cnt = sum(1 for e in self._session.roster.entries.values() if e.owned)
+        self.roster_committed.emit(
+            self._session.roster.model_copy(deep=True),
+            f"실시간 모니터 로컬 로스터 저장 완료 ({owned_cnt}명 · Git 미반영)",
+        )
+        self._append_log(f"로컬 로스터 수동 저장 ({owned_cnt}명)")
+
+    def _open_unscanned_review(self) -> None:
+        dlg = RosterScanReviewDialog(self._operators, self._session.roster, parent=self)
+        if self._session.scanned_roster_items:
+            dlg.merge_scan_result(
+                RosterScanResult(
+                    items=list(self._session.scanned_roster_items.values()),
+                    engine_used="실시간 모니터",
+                    image_count=1,
+                    cards_detected=len(self._session.scanned_roster_items),
+                )
+            )
+        dlg.tabs.setCurrentIndex(1)  # Jump directly to '미스캔 오퍼레이터' tab
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        updated = dlg.build_updated_roster()
+        self._session.roster = updated
+        self._on_roster_updated(updated)
 
 
 # ------------------------------------------------------------------ Arknights-Style Drag & Drop Squad Dock
@@ -1163,20 +2612,43 @@ class MapAiCoachPanel(QWidget):
         self.model_badge.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:600; border:none;")
         scl.addWidget(self.model_badge)
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(4)
+        btn_row1 = QHBoxLayout()
+        btn_row1.setSpacing(4)
         self.btn_roster = QPushButton("로스터 설정")
         self.btn_roster.clicked.connect(self.open_roster_dialog)
-        btn_row.addWidget(self.btn_roster)
+        btn_row1.addWidget(self.btn_roster)
 
+        self.btn_roster_scan = QPushButton("📷 로스터 스캔")
+        self.btn_roster_scan.setToolTip("스크린샷·영상으로 내 오퍼레이터 보유·레벨을 스캔해 로컬 로스터에 등록합니다")
+        self.btn_roster_scan.setStyleSheet(
+            "QPushButton { background:#0c4a6e; color:#e0f2fe; border:1px solid #38bdf8; border-radius:4px; font-weight:700; padding:3px 7px; } "
+            "QPushButton:hover { background:#0369a1; }"
+        )
+        self.btn_roster_scan.clicked.connect(self.open_roster_scan_dialog)
+        btn_row1.addWidget(self.btn_roster_scan)
+
+        self.btn_live_monitor = QPushButton("🔴 실시간 모니터")
+        self.btn_live_monitor.setToolTip(
+            "실행 중인 명일방주 창을 읽기 전용으로 감시해 로컬 로스터 누적 및 전투 편성·승패 기록 초안을 자동 생성합니다"
+        )
+        self.btn_live_monitor.setStyleSheet(
+            "QPushButton { background:#450a0a; color:#fecaca; border:1px solid #f87171; border-radius:4px; font-weight:700; padding:3px 7px; } "
+            "QPushButton:hover { background:#7f1d1d; }"
+        )
+        self.btn_live_monitor.clicked.connect(self.open_live_monitor_dialog)
+        btn_row1.addWidget(self.btn_live_monitor)
+        scl.addLayout(btn_row1)
+
+        btn_row2 = QHBoxLayout()
+        btn_row2.setSpacing(4)
         self.btn_free_log = QPushButton("+ 자유 기록")
         self.btn_free_log.clicked.connect(self.open_free_record_dialog)
-        btn_row.addWidget(self.btn_free_log)
+        btn_row2.addWidget(self.btn_free_log)
 
         self.btn_retrain = QPushButton("모델 재학습")
         self.btn_retrain.clicked.connect(self.retrain_model)
-        btn_row.addWidget(self.btn_retrain)
-        scl.addLayout(btn_row)
+        btn_row2.addWidget(self.btn_retrain)
+        scl.addLayout(btn_row2)
         root.addWidget(status_card)
 
         if self._init_error:
@@ -1239,6 +2711,12 @@ class MapAiCoachPanel(QWidget):
         self.manual_op_search.setClearButtonEnabled(True)
         self.manual_op_search.textChanged.connect(self._filter_manual_op_combo)
         m_row1.addWidget(self.manual_op_search, stretch=2)
+
+        self.chk_manual_owned = QCheckBox("보유만")
+        self.chk_manual_owned.setToolTip("로컬 로스터에 보유 등록된 오퍼레이터만 표시")
+        self.chk_manual_owned.setChecked(self.roster.restrict_to_owned)
+        self.chk_manual_owned.toggled.connect(lambda _b: self._filter_manual_op_combo(self.manual_op_search.text()))
+        m_row1.addWidget(self.chk_manual_owned)
 
         self.manual_op_combo = QComboBox()
         self.manual_op_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -1794,11 +3272,11 @@ class MapAiCoachPanel(QWidget):
         )
 
     def _effective_sim_roster(self) -> UserRoster:
-        """Return exact predefined `(phase, level)` roster on fixed story stages, else user roster."""
-        if self._current_stage is not None and self._current_stage.is_predefined and self._current_stage.predefined_units:
-            pre_r = build_predefined_roster(self._current_stage)
-            if pre_r is not None:
-                return pre_r
+        """Return exact predefined `(phase, level, skill, pot, module)` roster overlay on fixed/story stages, else user roster."""
+        if self._current_stage is not None and self._current_stage.predefined_units:
+            ov = apply_predefined_roster_overlay(self._current_stage, self.roster)
+            if ov is not None:
+                return ov
         return self.roster
 
     def _sync_action_buttons(self) -> None:
@@ -1813,12 +3291,18 @@ class MapAiCoachPanel(QWidget):
             self.btn_opt_sim.setEnabled(has_stage and (has_placed or has_squad))
 
     def _load_predefined_stage_defaults(self, stage: StageProfile) -> None:
-        """Auto-populate official predefined story operators & pre-deployed units on fixed stages."""
-        if self.loadout_engine is None or not stage.is_predefined or not stage.predefined_units:
+        """Auto-populate official predefined story operators & pre-deployed units on fixed/guest stages."""
+        if self.loadout_engine is None or not stage.predefined_units:
             return
-        pre_roster = build_predefined_roster(stage) or self.roster
+        pre_roster = apply_predefined_roster_overlay(stage, self.roster) or self.roster
         non_hidden = [pu for pu in stage.predefined_units if not pu.hidden]
-        src_units = non_hidden if any(not pu.pre_deployed for pu in non_hidden) else list(stage.predefined_units)
+        if stage.is_predefined:
+            src_units = non_hidden if any(not pu.pre_deployed for pu in non_hidden) else list(stage.predefined_units)
+        else:
+            # Normal stage with pre-deployed story guest(s) (e.g. 14-20 Logos): load only pre-deployed units
+            src_units = [pu for pu in stage.predefined_units if pu.pre_deployed and pu.row >= 0 and pu.col >= 0]
+            if not src_units:
+                return
 
         lo_by_cs = {(lo.operator.char_id, lo.skill_slot): lo for lo in self.loadout_engine.bundle.loadouts}
         lo_by_c: dict[str, OperatorLoadout] = {}
@@ -1833,11 +3317,18 @@ class MapAiCoachPanel(QWidget):
         for pu in src_units:
             lo = lo_by_cs.get((pu.char_id, pu.skill_slot)) or lo_by_c.get(pu.char_id)
             if lo is None:
+                from src.loadout import resolve_story_operator_loadout
+
+                lo = resolve_story_operator_loadout(pu.char_id, pu.skill_slot)
+            if lo is None:
                 continue
             if pu.char_id not in seen_chars:
                 seen_chars.add(pu.char_id)
                 squad_los.append(lo)
-                spec_labels.append(f"{lo.operator.name}(E{pu.phase} Lv{pu.level})")
+                sk_lbl = "평타" if pu.skill_slot == 0 else f"S{pu.skill_slot}Lv{pu.main_skill_lvl}"
+                pot_lbl = f" P{pu.potential_rank + 1}" if pu.potential_rank > 0 else ""
+                mod_lbl = f" M{pu.equip_level}" if pu.equip_level > 0 else ""
+                spec_labels.append(f"{lo.operator.name}(E{pu.phase} Lv{pu.level} {sk_lbl}{pot_lbl}{mod_lbl})")
             if pu.pre_deployed and pu.row >= 0 and pu.col >= 0:
                 h = create_manual_placement_hint(
                     stage,
@@ -1911,7 +3402,7 @@ class MapAiCoachPanel(QWidget):
             return
         self.pattern_highlights_ready.emit([])
         self._refresh_pattern_analysis_for_current()
-        if stage.is_predefined and stage.predefined_units:
+        if stage.predefined_units:
             self._load_predefined_stage_defaults(stage)
         if auto_recommend:
             self.run_min_spec_for_current()
@@ -1969,10 +3460,13 @@ class MapAiCoachPanel(QWidget):
     def _filter_manual_op_combo(self, text: str) -> None:
         q = text.strip().lower()
         q_cho = is_chosung_query(q)
+        owned_only = bool(hasattr(self, "chk_manual_owned") and self.chk_manual_owned.isChecked())
         self.manual_op_combo.blockSignals(True)
         self.manual_op_combo.clear()
         count = 0
         for lo, name_l, cho, lid_l in self._loadout_search_index:
+            if owned_only and not self.roster.is_available(lo.operator.char_id):
+                continue
             if q:
                 if q_cho:
                     if q not in cho:
@@ -2162,7 +3656,7 @@ class MapAiCoachPanel(QWidget):
         ev, members, total_cost, avg_rar = self.controller.evaluate_loadouts(
             self._current_stage,
             self._custom_squad,
-            roster=self.roster,
+            roster=self._effective_sim_roster(),
             cost_mode=str(cost_mode),
             mc_samples=3,
         )
@@ -2204,8 +3698,27 @@ class MapAiCoachPanel(QWidget):
             # If already placed on map, refresh its placement hint with the updated skill loadout
             for i, p in enumerate(self._active_placements):
                 if not p.is_token and p.loadout.operator.char_id == cid:
-                    self._active_placements[i] = create_manual_placement_hint(
-                        self._current_stage, lo, p.row, p.col, p.direction, roster=self.roster
+                    upd = create_manual_placement_hint(
+                        self._current_stage, lo, p.row, p.col, p.direction, roster=self._effective_sim_roster()
+                    )
+                    self._active_placements[i] = (
+                        TilePlacementHint(
+                            row=upd.row,
+                            col=upd.col,
+                            direction=upd.direction,
+                            loadout=upd.loadout,
+                            role_tag=upd.role_tag,
+                            reason=p.reason or upd.reason,
+                            base_range_cells=upd.base_range_cells,
+                            skill_range_cells=upd.skill_range_cells,
+                            base_range_id=upd.base_range_id,
+                            skill_range_label=upd.skill_range_label,
+                            is_token=False,
+                            uses_deploy_limit=True,
+                            pre_deployed=True,
+                        )
+                        if p.pre_deployed
+                        else upd
                     )
                     break
 
@@ -2356,14 +3869,33 @@ class MapAiCoachPanel(QWidget):
         for i, p in enumerate(self._active_placements):
             if not p.is_token and p.loadout.operator.char_id == cid and (p.row, p.col) == rc:
                 new_dir = (p.direction + 1) % 4
-                self._active_placements[i] = create_manual_placement_hint(
+                rot_h = create_manual_placement_hint(
                     self._current_stage,
                     p.loadout,
                     p.row,
                     p.col,
                     new_dir,
-                    roster=self.roster,
+                    roster=self._effective_sim_roster(),
                     reason=p.reason,
+                )
+                self._active_placements[i] = (
+                    TilePlacementHint(
+                        row=rot_h.row,
+                        col=rot_h.col,
+                        direction=rot_h.direction,
+                        loadout=rot_h.loadout,
+                        role_tag=rot_h.role_tag,
+                        reason=rot_h.reason,
+                        base_range_cells=rot_h.base_range_cells,
+                        skill_range_cells=rot_h.skill_range_cells,
+                        base_range_id=rot_h.base_range_id,
+                        skill_range_label=rot_h.skill_range_label,
+                        is_token=False,
+                        uses_deploy_limit=True,
+                        pre_deployed=True,
+                    )
+                    if p.pre_deployed
+                    else rot_h
                 )
                 self._stop_and_clear_sim()
                 self._populate_squad_table(select_char_id=cid)
@@ -2554,13 +4086,20 @@ class MapAiCoachPanel(QWidget):
                     orphan_toks.append(p)
 
         # (cols_5, meta=(kind, char_id, rc_or_none), is_tok, is_unplaced, tooltip)
+        eff_roster = self._effective_sim_roster()
         table_rows: list[tuple[list[str], tuple[str, str, tuple[int, int] | None], bool, bool, str]] = []
         order_num = 0
         for p in ops_in_order:
             order_num += 1
             op = p.loadout.operator
-            sk = f"S{p.loadout.skill_slot}" if p.loadout.skill_slot > 0 else "평타"
-            spec_str = f"{sk} · DP{op.cost}"
+            spec_p = resolve_operator_spec(op, eff_roster)
+            eff_dp = int(round(op.stats_at(spec_p.phase, spec_p.level, spec_p.favor_percent)["cost"])) if op.phases else op.cost
+            sk_slot_eff = 0 if spec_p.skill_slot_override == 0 else p.loadout.skill_slot
+            sk = f"S{sk_slot_eff}" if sk_slot_eff > 0 else "평타"
+            if sk_slot_eff > 0 and spec_p.skill_level is not None:
+                sk = f"{sk}Lv{spec_p.skill_level}"
+            lv_prefix = f"E{spec_p.phase}Lv{spec_p.level} " if (self._current_stage and self._current_stage.predefined_units and op.char_id in eff_roster.entries) else ""
+            spec_str = f"{lv_prefix}{sk} · DP{eff_dp}"
             u_row = max(0, (rows_cnt - 1) - p.row) if rows_cnt else p.row
             pos_txt = f"({p.col},{u_row}) {DIR_LABELS[p.direction % 4].split()[0]}"
             rd_hint = self._redeploy_targets.get((p.row, p.col))
@@ -2575,7 +4114,7 @@ class MapAiCoachPanel(QWidget):
                     ("op", op.char_id, (p.row, p.col)),
                     False,
                     False,
-                    f"{op.name} ({op.rarity}★) {sk} · 재배치 {op.respawn_time}s · 배치 이유: {p.reason}{rd_tip}",
+                    f"{op.name} ({op.rarity}★ E{spec_p.phase} Lv{spec_p.level} 신뢰{spec_p.favor_percent}%) {sk} · 재배치 {op.respawn_time}s · 배치 이유: {p.reason}{rd_tip}",
                 )
             )
             for tp in tok_by_owner.get((p.row, p.col), []):
@@ -2612,16 +4151,22 @@ class MapAiCoachPanel(QWidget):
             if lo.operator.char_id in placed_char_ids:
                 continue
             op = lo.operator
-            sk = f"S{lo.skill_slot}" if lo.skill_slot > 0 else "평타"
+            spec_u = resolve_operator_spec(op, eff_roster)
+            eff_dp_u = int(round(op.stats_at(spec_u.phase, spec_u.level, spec_u.favor_percent)["cost"])) if op.phases else op.cost
+            sk_slot_u = 0 if spec_u.skill_slot_override == 0 else lo.skill_slot
+            sk = f"S{sk_slot_u}" if sk_slot_u > 0 else "평타"
+            if sk_slot_u > 0 and spec_u.skill_level is not None:
+                sk = f"{sk}Lv{spec_u.skill_level}"
+            lv_prefix_u = f"E{spec_u.phase}Lv{spec_u.level} " if (self._current_stage and self._current_stage.predefined_units and op.char_id in eff_roster.entries) else ""
             m = mem_by_lid.get(lo.loadout_id)
             role_txt = m.role_tag if m is not None else PROF_KR.get(op.profession, op.profession)
             table_rows.append(
                 (
-                    ["—", f"{op.name}", f"{sk} · DP{op.cost}", role_txt, "미배치"],
+                    ["—", f"{op.name}", f"{lv_prefix_u}{sk} · DP{eff_dp_u}", role_txt, "미배치"],
                     ("op", op.char_id, None),
                     False,
                     True,
-                    f"{op.name} ({op.rarity}★) {sk} · 타일을 선택해 직접 배치하거나 [내 편성 배치 추천]을 누르세요.",
+                    f"{op.name} ({op.rarity}★ E{spec_u.phase} Lv{spec_u.level}) {sk} · 타일을 선택해 직접 배치하거나 [내 편성 배치 추천]을 누르세요.",
                 )
             )
 
@@ -2875,16 +4420,19 @@ class MapAiCoachPanel(QWidget):
             stage_id = self._current_rec.stage_id
             stage_code = self._current_rec.stage_code
         elif self._custom_squad:
-            members = [
-                ClearSquadMember(
-                    char_id=lo.operator.char_id,
-                    skill_slot=lo.skill_slot,
-                    phase=lo.operator.max_phase,
-                    level=lo.operator.max_level,
-                    is_core=False,
+            members = []
+            eff_r_log = self._effective_sim_roster()
+            for lo in self._custom_squad:
+                eff_p, eff_lv = eff_r_log.effective_phase_level(lo.operator)
+                members.append(
+                    ClearSquadMember(
+                        char_id=lo.operator.char_id,
+                        skill_slot=lo.skill_slot,
+                        phase=eff_p,
+                        level=eff_lv,
+                        is_core=False,
+                    )
                 )
-                for lo in self._custom_squad
-            ]
             stage_id = self._current_stage.stage_id
             stage_code = self._current_stage.code
         else:
@@ -2944,6 +4492,7 @@ class MapAiCoachPanel(QWidget):
             initial_cleared=initial_cleared,
             query_id=query_id,
             source=source,
+            roster=self.roster,
             parent=self,
         )
         if dlg.exec_() != QDialog.Accepted:
@@ -2967,27 +4516,98 @@ class MapAiCoachPanel(QWidget):
         )
         self.retrain_model()
 
+    def _apply_saved_roster(self, new_roster: UserRoster, msg: str) -> None:
+        self.roster = new_roster
+        self.roster_store.save(self.roster)
+        live_dlg = getattr(self, "_live_monitor_dlg", None)
+        if live_dlg is not None:
+            live_dlg.sync_external_roster(self.roster)
+        if self.controller is not None:
+            self.controller.clear_cache()
+        if hasattr(self, "chk_manual_owned"):
+            self.chk_manual_owned.blockSignals(True)
+            self.chk_manual_owned.setChecked(self.roster.restrict_to_owned)
+            self.chk_manual_owned.blockSignals(False)
+            self._filter_manual_op_combo(self.manual_op_search.text())
+        self._refresh_model_badge()
+        self.status_message.emit(msg)
+        if self._current_stage is not None:
+            if self._custom_squad:
+                self._reevaluate_custom_squad()
+            elif self.is_active_learning_mode():
+                self.run_min_spec_for_current()
+
     def open_roster_dialog(self) -> None:
         if self.loadout_engine is None:
             return
-        # Extract unique OperatorStats from loadout bundle
         seen: dict[str, OperatorStats] = {}
         for lo in self.loadout_engine.bundle.loadouts:
             seen[lo.operator.char_id] = lo.operator
         dlg = RosterConfigDialog(list(seen.values()), self.roster, parent=self)
         if dlg.exec_() != QDialog.Accepted:
             return
-        self.roster = dlg.result_roster()
-        self.roster_store.save(self.roster)
-        if self.controller is not None:
-            self.controller.clear_cache()
-        self._refresh_model_badge()
-        self.status_message.emit("보유 오퍼레이터 로스터 저장 완료")
+        self._apply_saved_roster(dlg.result_roster(), "로컬 보유 오퍼레이터 로스터 저장 완료")
+
+    def open_roster_scan_dialog(self) -> None:
+        if self.loadout_engine is None:
+            return
+        seen: dict[str, OperatorStats] = {}
+        for lo in self.loadout_engine.bundle.loadouts:
+            seen[lo.operator.char_id] = lo.operator
+        dlg = RosterScanReviewDialog(list(seen.values()), self.roster, parent=self)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        updated = dlg.build_updated_roster()
+        cnt = len(dlg.selected_items())
+        self._apply_saved_roster(
+            updated,
+            f"스크린샷·영상 스캔 로스터 적용 완료 ({cnt}명 반영 · 로컬 전용 저장)",
+        )
+
+    def _build_known_stage_map(self) -> dict[str, tuple[str, str]]:
+        out: dict[str, tuple[str, str]] = {}
+        try:
+            for meta in self.repo.list_playable_stages():
+                out[meta.code.lower()] = (meta.stage_id, meta.code)
+        except Exception:
+            pass
         if self._current_stage is not None:
-            if self._custom_squad:
-                self._reevaluate_custom_squad()
-            elif self.is_active_learning_mode():
-                self.run_min_spec_for_current()
+            out[self._current_stage.code.lower()] = (
+                self._current_stage.stage_id,
+                self._current_stage.code,
+            )
+        return out
+
+    def open_live_monitor_dialog(self) -> None:
+        if self.loadout_engine is None:
+            return
+        existing = getattr(self, "_live_monitor_dlg", None)
+        if existing is not None and existing.isVisible():
+            existing.raise_()
+            existing.activateWindow()
+            return
+        seen: dict[str, OperatorStats] = {}
+        for lo in self.loadout_engine.bundle.loadouts:
+            seen[lo.operator.char_id] = lo.operator
+        dlg = LiveMonitorDialog(
+            list(seen.values()),
+            self.loadout_engine.bundle.loadouts,
+            self.roster,
+            known_stage_map=self._build_known_stage_map(),
+            parent=self,
+        )
+        dlg.roster_committed.connect(self._apply_saved_roster)
+        dlg.record_saved.connect(self._on_live_monitor_record_saved)
+        self._live_monitor_dlg = dlg
+        dlg.show()
+
+    def _on_live_monitor_record_saved(self, rec: ClearRecord) -> None:
+        self.clear_store.add(rec)
+        self._refresh_records_table()
+        self.status_message.emit(
+            f"[실시간 모니터 · {rec.stage_code}] {'클리어 성공' if rec.cleared else '실패'} 기록 저장 완료 — 모델 재학습 시작"
+        )
+        self.retrain_model()
 
     def retrain_model(self) -> None:
         if self.controller is None:
@@ -3350,6 +4970,7 @@ class MapAiCoachPanel(QWidget):
         dlg = RecordLogDialog(
             self.loadout_engine.bundle.loadouts,
             existing_record=existing,
+            roster=self.roster,
             parent=self,
         )
         if dlg.exec_() != QDialog.Accepted:
