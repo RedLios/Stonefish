@@ -63,6 +63,8 @@ account), a scoreboard every model is measured on, and CLI access to the current
     global-popularity baseline.
   - *Placement* metric (tile within Manhattan ≤1, direction match) implemented and reported only when
     held-out records have placements.
+  - The placement scoreboard entry is deferred to Phase 1, when copilot records with placements exist
+    to evaluate against (only the `placement_hit` metric helper ships in Phase 0).
   - Folds grouped by `stage_id` (leave-one-stage-out when ≤10 stages, else 5 folds).
 - Stage-lookup logic used by the GUI training worker moves into `active_learner.build_stage_lookup`
   and is shared by the GUI and CLI.

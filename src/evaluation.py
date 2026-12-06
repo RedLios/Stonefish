@@ -1,7 +1,7 @@
 """Scoreboard: one evaluation harness every model (CNN, LLM, diffusion, search, Simplex) is measured on.
 
 Two tasks:
-  - outcome:  predict P(cleared) for a record  -> Brier, log-loss
+  - outcome:  predict P(cleared) for a record  -> Brier, log-loss, accuracy@0.5
   - ranking:  rank operators for a stage       -> mean recall@k against the cleared squads
 
 Folds are grouped by stage (leave-one-stage-out when there are <= 10 stages), so a model is
@@ -22,6 +22,7 @@ from src.clear_records import ClearPlacement, ClearRecord
 
 _EPS = 1e-7
 LOSO_MAX_STAGES = 10
+ACCURACY_THRESHOLD = 0.5
 
 
 # --------------------------------------------------------------------------- metrics
@@ -129,8 +130,10 @@ class SimplexOutcomeModel:
 
     name = "simplex"
 
-    def __init__(self, loadout_engine=None, stage_repo=None, *, epochs: int = 80, seed: int = 0) -> None:
+    def __init__(self, loadout_engine=None, stage_repo=None, *, epochs: int = 80, seed: int = 0,
+                 contributor_weights: dict[str, float] | None = None) -> None:
         self._seed = seed
+        self._weights = contributor_weights
         self._engine = loadout_engine
         self._repo = stage_repo
         self._epochs = epochs
@@ -169,7 +172,8 @@ class SimplexOutcomeModel:
         manager = SimplexModelManager(model_path=Path(self._tmp.name) / "fold.pt")  # absent => physics prior
         self._ctrl = ActiveLearningController(self._engine, self._repo, manager)
         self._lookup = build_stage_lookup(train, self._repo)
-        manager.train_from_records(list(train), self._lookup, self._ctrl.loadout_by_id, epochs=self._epochs)
+        manager.train_from_records(list(train), self._lookup, self._ctrl.loadout_by_id,
+                                     contributor_weights=self._weights, epochs=self._epochs)
 
     def predict(self, record: ClearRecord) -> float:
         from src.active_learner import build_stage_lookup
@@ -270,6 +274,7 @@ def run_scoreboard(
         res = EntryResult(model.name, "outcome")
         brs: list[float] = []
         lls: list[float] = []
+        hits: list[float] = []
         try:
             for train, test in folds:
                 model.fit(train)
@@ -277,9 +282,10 @@ def run_scoreboard(
                     p, y = model.predict(r), 1.0 if r.cleared else 0.0
                     brs.append(brier(p, y))
                     lls.append(log_loss(p, y))
+                    hits.append(1.0 if (p >= ACCURACY_THRESHOLD) == (y == 1.0) else 0.0)
             res.n = len(brs)
             if brs:
-                res.metrics = {"brier": _mean(brs), "log_loss": _mean(lls)}
+                res.metrics = {"brier": _mean(brs), "log_loss": _mean(lls), "accuracy": _mean(hits)}
             else:
                 res.error = "데이터 부족"
         except Exception as exc:  # one broken entry must not sink the scoreboard

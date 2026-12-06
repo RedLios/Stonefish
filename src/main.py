@@ -1111,12 +1111,12 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     )
 
     store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
-    records, _weights = store.load_for_training()
+    records, weights = store.load_for_training()
     loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     stage_repo = StageRepository()
     report = run_scoreboard(
         records,
-        [BaseRateModel(), SimplexOutcomeModel(loadout_engine, stage_repo)],
+        [BaseRateModel(), SimplexOutcomeModel(loadout_engine, stage_repo, contributor_weights=weights)],
         [PopularityRanker(), StageRecommenderRanker(loadout_engine, stage_repo)],
         k=args.k,
     )
@@ -1128,7 +1128,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     else:
         if report.n_records < 50:
             print("  주의: 기록이 적어 수치는 참고용입니다.")
-        for task, title in (("outcome", "[클리어 확률 예측] 낮을수록 좋음"), ("ranking", f"[오퍼레이터 추천 순위] recall@{report.k}, 높을수록 좋음")):
+        for task, title in (("outcome", "[클리어 확률 예측] brier·log_loss는 낮을수록, accuracy(임계값 0.5)는 높을수록 좋음"), ("ranking", f"[오퍼레이터 추천 순위] recall@{report.k}, 높을수록 좋음")):
             rows = [r for r in report.results if r.task == task]
             print(f"\n{title}")
             for r in rows:

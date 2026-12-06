@@ -95,6 +95,23 @@ def test_base_rate_scoreboard():
     assert res.task == "outcome" and res.n == 8 and 0.0 < res.metrics["brier"] < 0.5
 
 
+def test_outcome_accuracy_threshold_half():
+    class Fixed:
+        name = "fixed"
+        table = {("s1", True): 0.9, ("s1", False): 0.2, ("s2", True): 0.5, ("s2", False): 0.6}
+
+        def fit(self, train):
+            pass
+
+        def predict(self, record):
+            return self.table[(record.stage_id, record.cleared)]
+
+    recs = [_rec("s1", ["a"]), _rec("s1", ["a"], cleared=False), _rec("s2", ["a"]), _rec("s2", ["a"], cleared=False)]
+    res = run_scoreboard(recs, [Fixed()], []).results[0]
+    # correct: s1 clear (.9), s1 fail (.2), s2 clear (.5 counts as clear); wrong: s2 fail (.6)
+    assert res.metrics["accuracy"] == pytest.approx(0.75)
+
+
 def test_build_stage_lookup_fallbacks():
     from src.active_learner import build_stage_lookup
 
@@ -170,3 +187,30 @@ def test_report_json_maps_nan_to_null():
     rep = ScoreboardReport(1, 2, 2, 10, False, "", [EntryResult("x", "outcome", 0, {"brier": float("nan")})])
     out = json.loads(json.dumps(report_to_jsonable(rep), allow_nan=False))
     assert out["results"][0]["metrics"]["brier"] is None
+
+
+def test_simplex_entry_forwards_contributor_weights(monkeypatch):
+    from src.evaluation import SimplexOutcomeModel
+
+    seen = {}
+
+    class FakeMgr:
+        def __init__(self, model_path=None):
+            pass
+
+        def train_from_records(self, records, lookup, loadouts, **kw):
+            seen.update(kw)
+
+    class FakeCtrl:
+        def __init__(self, *a):
+            self.loadout_by_id = {}
+
+    import src.active_learner as al
+    import src.squad_transformer as st
+
+    monkeypatch.setattr(st, "SimplexModelManager", FakeMgr)
+    monkeypatch.setattr(al, "ActiveLearningController", FakeCtrl)
+    monkeypatch.setattr(al, "build_stage_lookup", lambda recs, repo: {})
+    m = SimplexOutcomeModel(object(), object(), epochs=1, contributor_weights={"c1": 0.4})
+    m.fit([])
+    assert seen["contributor_weights"] == {"c1": 0.4}
