@@ -22,7 +22,7 @@ import numpy as np
 
 from src.clear_records import ClearRecord, ClearSquadMember
 from src.danger_zone import StageDangerMap, compute_stage_danger_map
-from src.gui_map_renderer import DIR_VECTORS, route_passes_cell
+from src.geometry import DIR_VECTORS, route_passes_cell
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.map_patterns import (
     MapPatternCodebook,

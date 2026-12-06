@@ -29,6 +29,7 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtWidgets import QWidget
 
+from src.geometry import DIR_VECTORS, route_passes_cell  # noqa: F401  (re-exported)
 from src.stage import (
     BUFF_TILE_KEYS,
     HAZARD_TILE_KEYS,
@@ -78,7 +79,6 @@ PASSABLE_KR: dict[str, str] = {
 }
 
 DIR_LABELS: tuple[str, ...] = ("우 (→)", "하 (↓)", "좌 (←)", "상 (↑)")
-DIR_VECTORS: tuple[tuple[float, float], ...] = ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0))
 LOADOUT_MIME_TYPE = "application/x-stonefish-loadout"
 
 DEFAULT_PITCH_DEG = 60.0  # Calibrated from official Arknights battle map perspective (e.g. 7-18)
@@ -255,30 +255,6 @@ def describe_tile(
     if cell.buildable_type == "ALL":
         return (f"겸용 타일 ({cell.tile_key or 'tile'})", "근·원거리 오퍼레이터 모두 배치 가능")
     return (f"기타 지형 ({cell.tile_key or 'none'})", "배치 불가 지형")
-
-
-def route_passes_cell(route: StageRoutePreview, col: int, row: int) -> bool:
-    """Return True if a route polyline vertex or orthogonal/diagonal lattice segment passes through `(col, row)`."""
-    pts = route.points
-    if not pts:
-        return False
-    for px, py in pts:
-        if px == col and py == row:
-            return True
-    for i in range(len(pts) - 1):
-        x1, y1 = pts[i]
-        x2, y2 = pts[i + 1]
-        if x1 == x2 == col and min(y1, y2) <= row <= max(y1, y2):
-            return True
-        if y1 == y2 == row and min(x1, x2) <= col <= max(x1, x2):
-            return True
-        # Exact 45-degree diagonal lattice segment (from Arknights allowDiagonalMove pathfinding)
-        dx, dy = x2 - x1, y2 - y1
-        if abs(dx) == abs(dy) and dx != 0:
-            if min(x1, x2) <= col <= max(x1, x2) and min(y1, y2) <= row <= max(y1, y2):
-                if (col - x1) * dy == (row - y1) * dx:
-                    return True
-    return False
 
 
 class MapCamera3D:
