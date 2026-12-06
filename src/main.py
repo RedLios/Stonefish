@@ -329,9 +329,7 @@ def _cmd_model_train(args: argparse.Namespace) -> int:
 
 def _parse_model_squad(text: str) -> list[ClearSquadMember]:
     """Parse 'id_or_name#S2:phase:level,...' (phase default 2, level default 90)."""
-    from src.operator_names import OperatorNameIndex
-
-    names = OperatorNameIndex.load()
+    names = None
     squad: list[ClearSquadMember] = []
     for token in (t.strip() for t in text.split(",") if t.strip()):
         head, _, slot_part = token.partition("#S")
@@ -339,7 +337,14 @@ def _parse_model_squad(text: str) -> list[ClearSquadMember]:
         slot = int(parts[0]) if parts and parts[0] else 1
         phase = int(parts[1]) if len(parts) > 1 and parts[1] else 2
         level = int(parts[2]) if len(parts) > 2 and parts[2] else 90
-        cid = head if head.startswith("char_") else names.resolve(head)
+        if head.startswith("char_"):
+            cid = head
+        else:
+            if names is None:
+                from src.operator_names import OperatorNameIndex
+
+                names = OperatorNameIndex.load()
+            cid = names.resolve(head)
         squad.append(ClearSquadMember(char_id=cid, skill_slot=slot, phase=phase, level=level))
     return squad
 
@@ -355,6 +360,20 @@ def _cmd_model_eval(args: argparse.Namespace) -> int:
         return 1
     loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     ctrl = ActiveLearningController(loadout_engine, StageRepository(), _model_manager(args))
+    problems: list[str] = []
+    for m in squad:
+        if m.loadout_id in ctrl.loadout_by_id:
+            continue
+        slots = sorted(
+            lid.rsplit("#S", 1)[1] for lid in ctrl.loadout_by_id if lid.startswith(f"{m.char_id}#S")
+        )
+        if slots:
+            problems.append(f"{m.char_id}: 스킬 슬롯 S{m.skill_slot} 없음 (사용 가능: {', '.join('S' + x for x in slots)})")
+        else:
+            problems.append(f"{m.char_id}: 알 수 없는 오퍼레이터")
+    if problems:
+        print("오류: 편성에 사용할 수 없는 멤버가 있습니다.\n  " + "\n  ".join(problems), file=sys.stderr)
+        return 1
     evaluation, _rec, _placements = ctrl.evaluate_custom_squad(stage, squad)
     print(f"스테이지: {stage.code} ({stage.stage_id}) | 편성 {len(squad)}명")
     print(f"  클리어 확률: {evaluation.clear_prob:.1%}")

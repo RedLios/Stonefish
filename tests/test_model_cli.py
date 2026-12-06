@@ -96,3 +96,13 @@ def test_build_stage_lookup_maps_id_and_code():
     )
     lookup = build_stage_lookup([rec], StageRepository())
     assert lookup["main_01-07"] is lookup["1-7"]
+
+
+@pytest.mark.parametrize("squad", ["char_501_durin#S2,char_124_kroos#S1", "char_nope_xx#S1"])
+def test_eval_rejects_members_without_loadout(tmp_path, capsys, squad):
+    assert main(["model-eval", "1-7", "--squad", squad, "--model-file", str(tmp_path / "m.pt")]) == 1
+    captured = capsys.readouterr()
+    assert "오류" in captured.err
+    assert "클리어 확률" not in captured.out
+    if "durin" in squad:
+        assert "S0" in captured.err
