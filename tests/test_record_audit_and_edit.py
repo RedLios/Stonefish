@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
-from pathlib import Path
 
 from src.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
 

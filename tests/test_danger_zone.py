@@ -86,10 +86,7 @@ def test_fragile_operators_avoid_extreme_exposure_danger_zone() -> None:
     assert (pti_avoid.row, pti_avoid.col) != (pti_base.row, pti_base.col)
 
 
-def test_ca5_static_wait_zones_and_dynamic_per_frame_danger_zones() -> None:
-    pytest.importorskip("PyQt5")
-    import os
-
+def _ca5_danger_setup():
     from src.battle_sim import simulate_stage_battle
 
     repo = StageRepository()
@@ -124,8 +121,20 @@ def test_ca5_static_wait_zones_and_dynamic_per_frame_danger_zones() -> None:
     early_set = {(r, c) for r, c, _, _ in active_frames[0].danger_cells}
     late_set = {(r, c) for r, c, _, _ in active_frames[len(active_frames) // 2].danger_cells}
     assert early_set != late_set
+    return st, dmap, pl, active_frames
 
-    # 3) Headless Qt render smoke test: live ally ranges + dynamic danger zones render cleanly during sim
+
+def test_ca5_static_wait_zones_and_dynamic_per_frame_danger_zones() -> None:
+    _ca5_danger_setup()
+
+
+def test_ca5_danger_zone_headless_qt_render_smoke() -> None:
+    pytest.importorskip("PyQt5")
+    import os
+
+    st, dmap, pl, active_frames = _ca5_danger_setup()
+
+    # Headless Qt render smoke test: live ally ranges + dynamic danger zones render cleanly during sim
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
