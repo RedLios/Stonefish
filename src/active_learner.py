@@ -219,6 +219,26 @@ def _roster_fingerprint(roster: UserRoster) -> str:
     return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
 
 
+def build_stage_lookup(
+    records: Sequence[ClearRecord], stage_repo: StageRepository
+) -> dict[str, StageProfile]:
+    """Map stage_id and lower-cased stage code to the StageProfile of every loadable record stage."""
+    lookup: dict[str, StageProfile] = {}
+    for rec in records:
+        if rec.stage_id in lookup:
+            continue
+        try:
+            st = stage_repo.load_stage(rec.stage_id)
+        except Exception:
+            try:
+                st = stage_repo.load_stage(rec.stage_code)
+            except Exception:
+                continue
+        lookup[st.stage_id] = st
+        lookup[st.code.lower()] = st
+    return lookup
+
+
 class ActiveLearningController:
     """Coordinates the Monotonic Multi-Simplex Transformer, Min-Spec Finder, Tile Placer, and Active Learner."""
 

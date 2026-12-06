@@ -931,6 +931,53 @@ def _cmd_clear_rollback_batch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_eval(args: argparse.Namespace) -> int:
+    import json
+    from dataclasses import asdict
+
+    from src.evaluation import (
+        BaseRateModel,
+        PopularityRanker,
+        SimplexOutcomeModel,
+        StageRecommenderRanker,
+        run_scoreboard,
+    )
+
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    records, _weights = store.load_for_training()
+    loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    stage_repo = StageRepository()
+    report = run_scoreboard(
+        records,
+        [BaseRateModel(), SimplexOutcomeModel(loadout_engine, stage_repo)],
+        [PopularityRanker(), StageRecommenderRanker(loadout_engine, stage_repo)],
+        k=args.k,
+    )
+
+    print("=== 스코어보드 (스테이지 단위 교차검증) ===")
+    print(f"  기록 {report.n_records}건 / 스테이지 {report.n_stages}개 / 폴드 {report.n_folds}개 / k={report.k}")
+    if report.insufficient_data:
+        print("  데이터 부족: 서로 다른 스테이지가 2개 이상 필요합니다. 평가를 건너뜁니다.")
+    else:
+        if report.n_records < 50:
+            print("  주의: 기록이 적어 수치는 참고용입니다.")
+        for task, title in (("outcome", "[클리어 확률 예측] 낮을수록 좋음"), ("ranking", f"[오퍼레이터 추천 순위] recall@{report.k}, 높을수록 좋음")):
+            rows = [r for r in report.results if r.task == task]
+            print(f"\n{title}")
+            for r in rows:
+                if r.error:
+                    print(f"  {r.name:<20} 오류: {r.error}")
+                else:
+                    vals = "  ".join(f"{m}={v:.4f}" for m, v in r.metrics.items())
+                    print(f"  {r.name:<20} n={r.n:<4} {vals}")
+    if args.json:
+        out = Path(args.json)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(asdict(report), ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"\nJSON 저장: {out}")
+    return 0
+
+
 def _cmd_gui(_args: argparse.Namespace) -> int:
     try:
         from src.gui import launch_gui
@@ -1140,6 +1187,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_bn = sub.add_parser("build-names", help="CN/KR 캐릭터 테이블에서 오퍼레이터 이름 맵(artifacts/operator_names.json) 생성")
     p_bn.add_argument("-o", "--output", default=None, help="저장 경로 (기본 artifacts/operator_names.json)")
     p_bn.set_defaults(func=_cmd_build_names)
+
+    p_eval = sub.add_parser("eval", help="스코어보드: 스테이지 단위 교차검증으로 모델 평가 (클리어 확률·추천 순위)")
+    p_eval.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_eval.add_argument("--k", type=int, default=10, help="recall@k 의 k (기본 10)")
+    p_eval.add_argument("--json", default=None, help="결과를 JSON 파일로 저장할 경로")
+    p_eval.set_defaults(func=_cmd_eval)
 
     p_info = sub.add_parser("info", help="현재 Lock 파일 및 벡터 아티팩트 상태 확인")
     p_info.set_defaults(func=_cmd_info)
