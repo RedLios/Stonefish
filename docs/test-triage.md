@@ -27,8 +27,8 @@ Every failure fell into one of two causes, so no source or test logic was change
 | test_predefined_and_sim_optimizer.py::test_blocking_hitbox_offset_prevents_out_of_range_allies_from_hitting | environment | missing tables | resolved by `sync` |
 | test_predefined_and_sim_optimizer.py::test_predefined_exact_e0_level_trust_zero_and_skill_level_1_specs | environment | missing tables | resolved by `sync` |
 | test_predefined_and_sim_optimizer.py::test_per_operator_redeploy_cooldowns_talents_and_hud_countdown | environment | missing tables | resolved by `sync` |
-| test_contributor_clear_store.py::test_ai_panel_contributor_trust_and_quarantine_ui | GUI-skipped | `from PyQt5.QtWidgets import QApplication` (test_contributor_clear_store.py:215) | skipped without PyQt5 |
-| test_danger_zone.py::test_ca5_danger_zone_headless_qt_render_smoke (split out of test_ca5_static_wait_zones_and_dynamic_per_frame_danger_zones) | GUI-skipped | PyQt5 import (test_danger_zone.py:~140); the CA-5 danger-map/per-frame logic stays in the original test, which now runs headless | skipped without PyQt5 |
+| test_contributor_clear_store.py::test_ai_panel_contributor_trust_and_quarantine_ui | GUI-skipped | `from PyQt5.QtWidgets import QApplication` (test_contributor_clear_store.py:214) | skipped without PyQt5 |
+| test_danger_zone.py::test_ca5_danger_zone_headless_qt_render_smoke (split out of test_ca5_static_wait_zones_and_dynamic_per_frame_danger_zones) | GUI-skipped | PyQt5 import (test_danger_zone.py:132); the CA-5 danger-map/per-frame logic stays in the original test, which now runs headless | skipped without PyQt5 |
 | test_manual_and_custom_placement.py::test_ai_panel_clean_entry_manual_place_and_custom_recommend | GUI-skipped | MapAiCoachPanel widget | skipped without PyQt5 |
 | test_manual_and_custom_placement.py::test_drag_and_drop_direction_aiming_and_squad_dock | GUI-skipped | MapAiCoachPanel / SquadDeploymentDock widgets | skipped without PyQt5 |
 | test_predefined_and_sim_optimizer.py::test_predefined_stage_ui_autoloads_fixed_squad_and_opt_button | GUI-skipped | MapAiCoachPanel widget | skipped without PyQt5 |
@@ -36,4 +36,8 @@ Every failure fell into one of two causes, so no source or test logic was change
 
 No real bugs or outdated tests were found, so there are no code fixes.
 
-**Summary: 61 passed / 0 failed / 7 skipped (6 GUI-skipped by this triage + 1 pre-existing skip; the CA-5 test was split so its logic runs headless), with gamedata synced.**
+**Summary as of fix/test-triage: 61 passed / 0 failed / 7 skipped (6 GUI-skipped by this triage + 1 skip from tests/test_headless_imports.py, added in this work; the CA-5 test was split so its logic runs headless), with gamedata synced.**
+
+**Summary at HEAD of feat/model-cli: 101 passed / 0 failed / 7 skipped** (`python -m pytest -q -p no:cacheprovider`, gamedata synced).
+The 7 skips are unchanged: the 6 GUI tests above plus `tests/test_headless_imports.py` (`pytest.importorskip("PyQt5")` at line 26,
+the test that verifies the core imports without PyQt5; it was added in this work, not pre-existing).
