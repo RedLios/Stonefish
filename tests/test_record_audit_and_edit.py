@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+
+import pytest
 from pathlib import Path
 
 from src.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
@@ -87,6 +89,7 @@ def test_clear_record_store_get_update_and_counterexample_audit(tmp_path: Path) 
 
 
 def test_ai_panel_record_filter_audit_flip_and_delete(tmp_path: Path) -> None:
+    pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 

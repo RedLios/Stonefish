@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from src.active_learner import RecommendedSquadMember, recommend_tile_placements
 from src.danger_zone import (
@@ -86,6 +87,7 @@ def test_fragile_operators_avoid_extreme_exposure_danger_zone() -> None:
 
 
 def test_ca5_static_wait_zones_and_dynamic_per_frame_danger_zones() -> None:
+    pytest.importorskip("PyQt5")
     import os
 
     from src.battle_sim import simulate_stage_battle

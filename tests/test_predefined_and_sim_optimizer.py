@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 from src.active_learner import ActiveLearningController
 from src.battle_sim import build_predefined_roster, simulate_stage_battle
 from src.config import ARTIFACTS_DIR
@@ -83,6 +85,7 @@ def test_predefined_stage_sim_optimizer_achieves_3_star_clear_on_1_2_and_tr_s_1(
 
 
 def test_predefined_stage_ui_autoloads_fixed_squad_and_opt_button() -> None:
+    pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
     from src.map_viewer_ai_panel import MapAiCoachPanel
