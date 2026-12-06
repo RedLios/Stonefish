@@ -152,12 +152,13 @@ def test_empty_ranking_entry_is_flagged_not_nan():
     class NoRank(PopularityRanker):
         name = "norank"
 
-    # cleared records exist overall but a fold's test side may have none: force n==0 via all-fail test stages
+    # Only s0 is cleared: it is the single scored record, and the train side has no cleared squads,
+    # so the popularity order is empty and recall must be exactly 0.0.
     recs = [_rec("s0", ["a"]), _rec("s1", ["a"], cleared=False), _rec("s2", ["a"], cleared=False)]
     rep = run_scoreboard(recs, [], [NoRank()], k=3)
     res = rep.results[0]
-    assert res.n == 1 or res.error == "데이터 부족"
-    assert all(v == v for v in res.metrics.values())
+    assert res.n == 1 and res.error == ""
+    assert res.metrics == {"recall@3": 0.0}
     json.dumps(report_to_jsonable(rep), allow_nan=False)
 
 

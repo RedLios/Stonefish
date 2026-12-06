@@ -129,7 +129,8 @@ class SimplexOutcomeModel:
 
     name = "simplex"
 
-    def __init__(self, loadout_engine=None, stage_repo=None, *, epochs: int = 80) -> None:
+    def __init__(self, loadout_engine=None, stage_repo=None, *, epochs: int = 80, seed: int = 0) -> None:
+        self._seed = seed
         self._engine = loadout_engine
         self._repo = stage_repo
         self._epochs = epochs
@@ -148,10 +149,21 @@ class SimplexOutcomeModel:
 
             self._repo = StageRepository()
 
+    def _reseed(self) -> None:
+        import random
+
+        import numpy as np
+        import torch
+
+        random.seed(self._seed)
+        np.random.seed(self._seed)
+        torch.manual_seed(self._seed)
+
     def fit(self, train: Sequence[ClearRecord]) -> None:
         from src.active_learner import ActiveLearningController, build_stage_lookup
         from src.squad_transformer import SimplexModelManager
 
+        self._reseed()
         self._ensure_engine()
         self._tmp = tempfile.TemporaryDirectory()
         manager = SimplexModelManager(model_path=Path(self._tmp.name) / "fold.pt")  # absent => physics prior
@@ -168,6 +180,7 @@ class SimplexOutcomeModel:
             stage = self._lookup.get(record.stage_id) or self._lookup.get(record.stage_code.lower())
         if stage is None:
             raise LookupError(f"스테이지를 불러올 수 없음: {record.stage_id}")
+        self._reseed()  # MC-dropout noise must not depend on prediction order
         ev, _, _ = self._ctrl.evaluate_custom_squad(stage, record.squad, mc_samples=1)
         return float(ev.clear_prob)
 
