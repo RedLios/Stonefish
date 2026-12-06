@@ -17,7 +17,7 @@ import sys
 
 from pathlib import Path
 
-from src.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
+from src.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
 from src.combat import evaluate_loadout_cycle
 from src.config import ARTIFACTS_DIR, CLEAR_RECORDS_FILE, LOCK_FILE, SUPPORTED_SERVERS
 from src.loadout import LoadoutSimilarityEngine, VALID_LOADOUT_MODES
@@ -818,6 +818,72 @@ def _cmd_clear_import(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_copilot_import(args: argparse.Namespace) -> int:
+    import json
+
+    from src.copilot import parse_copilot
+    from src.operator_names import OperatorNameIndex
+
+    names = OperatorNameIndex.load()
+    repo = StageRepository()
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    imported = 0
+    for fname in args.files:
+        try:
+            data = json.loads(Path(fname).read_text(encoding="utf-8"))
+            rec = parse_copilot(data, names=names, stage_repo=repo)
+            store.add(rec)
+        except (OSError, ValueError, LookupError, RuntimeError) as exc:
+            print(f"오류 ({fname}): {exc}", file=sys.stderr)
+            continue
+        imported += 1
+        print(f"가져옴: {fname} -> {rec.stage_code} 편성 {len(rec.squad)}명, 배치 {len(rec.placements)}건")
+    print(f"총 {imported}/{len(args.files)}개 파일 가져오기 완료")
+    return 0 if imported else 1
+
+
+def _cmd_copilot_export(args: argparse.Namespace) -> int:
+    import json
+
+    from src.copilot import export_copilot
+    from src.operator_names import OperatorNameIndex
+
+    try:
+        names = OperatorNameIndex.load()
+        stage = StageRepository().load_stage(args.stage)
+        squad: list[ClearSquadMember] = []
+        for token in (t.strip() for t in args.squad.split(",") if t.strip()):
+            cid, _, slot = token.partition("#S")
+            squad.append(ClearSquadMember(char_id=cid, skill_slot=int(slot) if slot else 1))
+        placements: list[ClearPlacement] = []
+        for order, token in enumerate(args.place or []):
+            cid, _, rest = token.partition("@")
+            row, col, direction = (int(v) for v in rest.split(","))
+            placements.append(
+                ClearPlacement(char_id=cid, row=row, col=col, direction=direction, order=order)
+            )
+        data = export_copilot(stage, squad, placements, names=names)
+    except (ValueError, LookupError, RuntimeError) as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    if args.output:
+        Path(args.output).write_text(text + "\n", encoding="utf-8")
+        print(f"MAA copilot JSON 저장: {args.output}")
+    else:
+        print(text)
+    return 0
+
+
+def _cmd_build_names(args: argparse.Namespace) -> int:
+    from src.operator_names import NAMES_ARTIFACT, build_operator_names
+
+    out = Path(args.output) if args.output else NAMES_ARTIFACT
+    count = build_operator_names(out)
+    print(f"오퍼레이터 이름 맵 생성: {count}명 -> {out}")
+    return 0
+
+
 def _cmd_clear_contributors(args: argparse.Namespace) -> int:
     store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
     items = store.list_contributors()
@@ -1055,6 +1121,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_crb.add_argument("batch_id", help="롤백할 import_batch_id")
     p_crb.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
     p_crb.set_defaults(func=_cmd_clear_rollback_batch)
+
+    p_cpi = sub.add_parser("copilot-import", help="MAA copilot JSON 파일을 클리어 기록으로 가져오기")
+    p_cpi.add_argument("files", nargs="+", help="가져올 copilot JSON 파일 경로 (여러 개 가능)")
+    p_cpi.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_cpi.set_defaults(func=_cmd_copilot_import)
+
+    p_cpe = sub.add_parser("copilot-export", help="편성·배치를 MAA copilot JSON으로 내보내기")
+    p_cpe.add_argument("stage", help="스테이지 코드(예: 1-7) 또는 stageId")
+    p_cpe.add_argument("--squad", required=True, help="편성 목록 (예: char_501_durin#S1,char_124_kroos#S2)")
+    p_cpe.add_argument(
+        "--place", action="append", default=[],
+        help="배치 순서대로 지정 char_id@행,열,방향 (방향 0=우 1=하 2=좌 3=상, 행 0=맵 상단, 여러 번 지정 가능)",
+    )
+    p_cpe.add_argument("-o", "--output", default=None, help="저장할 JSON 경로 (생략 시 표준 출력)")
+    p_cpe.set_defaults(func=_cmd_copilot_export)
+
+    p_bn = sub.add_parser("build-names", help="CN/KR 캐릭터 테이블에서 오퍼레이터 이름 맵(artifacts/operator_names.json) 생성")
+    p_bn.add_argument("-o", "--output", default=None, help="저장 경로 (기본 artifacts/operator_names.json)")
+    p_bn.set_defaults(func=_cmd_build_names)
 
     p_info = sub.add_parser("info", help="현재 Lock 파일 및 벡터 아티팩트 상태 확인")
     p_info.set_defaults(func=_cmd_info)

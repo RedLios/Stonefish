@@ -1,0 +1,163 @@
+"""MAA copilot JSON import/export (clear records <-> copilot battle scripts)."""
+
+from __future__ import annotations
+
+from typing import Any, Sequence
+
+from src.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
+from src.models import OperatorLookupError
+from src.operator_names import OperatorNameIndex
+from src.stage import StageProfile, StageRepository
+
+# Stonefish direction ints: Right=0, Down=1, Left=2, Up=3.
+_DIR_WORDS = ("Right", "Down", "Left", "Up")
+_DIR_PARSE = {
+    "right": 0, "右": 0,
+    "down": 1, "下": 1,
+    "left": 2, "左": 2,
+    "up": 3, "上": 3,
+    "none": 0, "无": 0, "": 0,
+}
+_DEPLOY_TYPES = {"deploy", "部署"}
+
+DEFAULT_PHASE = 2
+DEFAULT_LEVEL = 90
+
+
+def maa_to_grid(x: int, y: int, rows: int) -> tuple[int, int]:
+    """Convert an MAA copilot location [x, y] to Stonefish (row, col).
+
+    ASSUMPTION (unverified): MAA's y axis grows upward from the bottom row, while Stonefish
+    row 0 is the TOP of the display grid, hence ``(rows-1-y, x)``. This must be checked against
+    MAA's debug/map screenshot before relying on exported scripts.
+    """
+    return rows - 1 - int(y), int(x)
+
+
+def grid_to_maa(row: int, col: int, rows: int) -> list[int]:
+    """Inverse of :func:`maa_to_grid` (same unverified assumption)."""
+    return [int(col), rows - 1 - int(row)]
+
+
+def _parse_direction(value: Any) -> int:
+    key = str(value if value is not None else "").strip().lower()
+    if key not in _DIR_PARSE:
+        raise ValueError(f"알 수 없는 방향: '{value}'")
+    return _DIR_PARSE[key]
+
+
+def parse_copilot(
+    data: dict, *, names: OperatorNameIndex, stage_repo: StageRepository
+) -> ClearRecord:
+    stage_query = str(data.get("stage_name") or "").strip()
+    if not stage_query:
+        raise ValueError("copilot JSON에 stage_name이 없습니다.")
+    stage = stage_repo.load_stage(stage_query)
+    rows = len(stage.tile_grid)
+    cols = len(stage.tile_grid[0]) if rows else 0
+
+    # (char_id, skill, requirements) in squad-priority order, unique by char_id.
+    members: dict[str, ClearSquadMember] = {}
+
+    def add_member(name: str, spec: dict | None) -> str:
+        char_id = names.resolve(name)
+        if char_id not in members:
+            spec = spec or {}
+            skill = int(spec.get("skill") or 0)
+            req = spec.get("requirements") or {}
+            elite = int(req.get("elite") or 0)
+            level = int(req.get("level") or 0)
+            members[char_id] = ClearSquadMember(
+                char_id=char_id,
+                skill_slot=skill if skill > 0 else 1,
+                phase=elite if elite > 0 else DEFAULT_PHASE,
+                level=level if level > 0 else DEFAULT_LEVEL,
+            )
+        return char_id
+
+    for oper in data.get("opers") or []:
+        add_member(str(oper.get("name", "")), oper)
+
+    group_first: dict[str, str] = {}
+    for group in data.get("groups") or []:
+        gname = str(group.get("name", "")).strip()
+        for oper in group.get("opers") or []:
+            try:
+                group_first[gname] = add_member(str(oper.get("name", "")), oper)
+            except OperatorLookupError:
+                continue
+            break
+        else:
+            raise OperatorLookupError(f"그룹 '{gname}'의 오퍼레이터를 하나도 찾을 수 없습니다.")
+
+    placements: list[ClearPlacement] = []
+    for action in data.get("actions") or []:
+        if str(action.get("type", "Deploy")).strip().lower() not in _DEPLOY_TYPES:
+            continue
+        name = str(action.get("name", "")).strip()
+        char_id = group_first[name] if name in group_first else add_member(name, None)
+        loc = action.get("location")
+        if not isinstance(loc, (list, tuple)) or len(loc) != 2:
+            raise ValueError(f"'{name}' 배치 동작에 location이 없습니다: {loc!r}")
+        row, col = maa_to_grid(loc[0], loc[1], rows)
+        if not (0 <= row < rows and 0 <= col < cols):
+            raise ValueError(
+                f"좌표 {list(loc)}가 맵 범위를 벗어났습니다 (격자 {rows}행 x {cols}열, 스테이지 {stage.code})"
+            )
+        placements.append(
+            ClearPlacement(
+                char_id=char_id,
+                row=row,
+                col=col,
+                direction=_parse_direction(action.get("direction")),
+                order=len(placements),
+            )
+        )
+
+    doc = data.get("doc")
+    title = str(doc.get("title", "")) if isinstance(doc, dict) else ""
+    return ClearRecord(
+        stage_id=stage.stage_id,
+        stage_code=stage.code,
+        squad=list(members.values()),
+        cleared=True,
+        stars=3,
+        source="copilot",
+        notes=title,
+        placements=placements,
+    )
+
+
+def export_copilot(
+    stage: StageProfile,
+    squad: Sequence[ClearSquadMember],
+    placements: Sequence[ClearPlacement],
+    *,
+    names: OperatorNameIndex,
+) -> dict:
+    rows = len(stage.tile_grid)
+    opers = [
+        {
+            "name": names.cn_name(m.char_id),
+            "skill": m.skill_slot,
+            "skill_usage": 1,
+            "requirements": {"elite": m.phase, "level": m.level},
+        }
+        for m in squad
+    ]
+    actions = [
+        {
+            "type": "Deploy",
+            "name": names.cn_name(p.char_id),
+            "location": grid_to_maa(p.row, p.col, rows),
+            "direction": _DIR_WORDS[p.direction],
+        }
+        for p in sorted(placements, key=lambda p: p.order)
+    ]
+    return {
+        "stage_name": stage.code,
+        "minimum_required": "v4.0",
+        "doc": {"title": f"Stonefish {stage.code}", "details": "Stonefish에서 내보낸 MAA 작전 JSON"},
+        "opers": opers,
+        "actions": actions,
+    }

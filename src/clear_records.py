@@ -74,6 +74,18 @@ class ClearSquadMember(BaseModel):
         return f"{self.char_id}#S{self.skill_slot}"
 
 
+class ClearPlacement(BaseModel):
+    """One recorded operator deployment: tile (row 0 = top of the display grid), facing and order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    char_id: str = Field(min_length=1)
+    row: int = Field(ge=0)
+    col: int = Field(ge=0)
+    direction: int = Field(ge=0, le=3)  # 0=Right 1=Down 2=Left 3=Up
+    order: int = Field(ge=0)
+
+
 FAIL_REASON_OPTIONS: tuple[str, ...] = (
     "",
     "초반 코스트/누수",
@@ -102,6 +114,7 @@ class ClearRecord(BaseModel):
     query_id: str = Field(default="")
     source: str = Field(default="manual")
     notes: str = Field(default="")
+    placements: list[ClearPlacement] = Field(default_factory=list)
     contributor_id: str = Field(default="local")
     contributor_name: str = Field(default="")
     import_batch_id: str = Field(default="")
