@@ -49,7 +49,7 @@ def test_parse_fixture(repo):
     assert all(m.phase == 2 and m.level == 90 for m in rec.squad)
     got = [(p.char_id, p.row, p.col, p.direction, p.order) for p in rec.placements]
     assert got == [
-        ("char_501_durin", 3, 4, 0, 0),
+        ("char_501_durin", 3, 4, 2, 0),
         ("char_123_fang", 3, 5, 2, 1),
         ("char_124_kroos", 2, 5, 1, 2),
         ("char_501_durin", 3, 6, 0, 3),  # redeploy after retreat kept
@@ -117,3 +117,78 @@ def test_coordinate_inverse():
                 assert grid_to_maa(r, c, rows) == [x, y]
     assert maa_to_grid(4, 3, 7) == (3, 4)
     assert maa_to_grid(0, 0, 7) == (6, 0)
+
+
+# --------------------------------------------------------------------------- CLI
+def _records(tmp_path):
+    return str(tmp_path / "records")
+
+
+def test_copilot_import_twice_skips_duplicate_and_stamps_batch(tmp_path, capsys):
+    from src.clear_records import ClearRecordStore
+    from src.main import main
+
+    rec_dir = _records(tmp_path)
+    assert main(["copilot-import", str(FIXTURE), "--records-file", rec_dir]) == 0
+    capsys.readouterr()
+    assert main(["copilot-import", str(FIXTURE), "--records-file", rec_dir]) == 0
+    assert "중복 건너뜀 1건" in capsys.readouterr().out
+    records = ClearRecordStore(Path(rec_dir)).load_all()
+    assert len(records) == 1
+    batch = records[0].import_batch_id
+    assert batch.startswith("imp_")
+
+    assert main(["clear-rollback-batch", batch, "--records-file", rec_dir]) == 0
+    assert ClearRecordStore(Path(rec_dir)).load_all() == []
+
+
+def test_copilot_import_same_squad_different_placements_is_not_duplicate(tmp_path):
+    from src.clear_records import ClearRecordStore
+    from src.main import main
+
+    other = _load()
+    other["actions"] = other["actions"][:1]
+    p2 = tmp_path / "other.json"
+    p2.write_text(json.dumps(other, ensure_ascii=False), encoding="utf-8")
+    rec_dir = _records(tmp_path)
+    assert main(["copilot-import", str(FIXTURE), str(p2), "--records-file", rec_dir]) == 0
+    assert len(ClearRecordStore(Path(rec_dir)).load_all()) == 2
+
+
+def test_copilot_import_skips_bad_file_and_continues(tmp_path, capsys):
+    from src.clear_records import ClearRecordStore
+    from src.main import main
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    rec_dir = _records(tmp_path)
+    assert main(["copilot-import", str(bad), str(FIXTURE), "--records-file", rec_dir]) == 0
+    captured = capsys.readouterr()
+    assert "오류" in captured.err
+    assert len(ClearRecordStore(Path(rec_dir)).load_all()) == 1
+
+
+def test_copilot_export_accepts_name_and_defaults(capsys):
+    from src.main import main
+
+    assert main(["copilot-export", "1-7", "--squad", "두린#S0"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["opers"][0]["name"] == "杜林"
+    assert data["opers"][0]["requirements"] == {"elite": 2, "level": 90}
+
+
+def test_copilot_export_malformed_place_shows_format(capsys):
+    from src.main import main
+
+    rc = main(["copilot-export", "1-7", "--squad", "char_501_durin#S0", "--place", "char_501_durin@3,4"])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "오류" in err and "char_id@row,col,dir" in err
+
+
+def test_copilot_export_wrong_slot_exits_1(capsys):
+    from src.main import main
+
+    assert main(["copilot-export", "1-7", "--squad", "char_501_durin#S2"]) == 1
+    err = capsys.readouterr().err
+    assert "오류" in err and "S0" in err

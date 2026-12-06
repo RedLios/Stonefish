@@ -327,50 +327,73 @@ def _cmd_model_train(args: argparse.Namespace) -> int:
     return 0
 
 
-def _parse_model_squad(text: str) -> list[ClearSquadMember]:
-    """Parse 'id_or_name#S2:phase:level,...' (phase default 2, level default 90)."""
+_SQUAD_FORMAT = "id_or_name#S<슬롯>[:정예화:레벨] (쉼표로 구분, 예: 두린#S0,char_124_kroos#S1:2:90)"
+_PLACE_FORMAT = "char_id@row,col,dir (예: char_501_durin@3,4,0)"
+
+
+def _parse_squad_arg(text: str, *, names_loader) -> list[ClearSquadMember]:
+    """Parse 'id_or_name#S<slot>[:phase:level],...' (defaults: slot 1, phase 2, level 90).
+
+    `names_loader` is called lazily (only when a non-`char_` name needs resolving).
+    """
+    from src.copilot import DEFAULT_LEVEL, DEFAULT_PHASE
+
     names = None
     squad: list[ClearSquadMember] = []
     for token in (t.strip() for t in text.split(",") if t.strip()):
         head, _, slot_part = token.partition("#S")
         parts = slot_part.split(":") if slot_part else []
-        slot = int(parts[0]) if parts and parts[0] else 1
-        phase = int(parts[1]) if len(parts) > 1 and parts[1] else 2
-        level = int(parts[2]) if len(parts) > 2 and parts[2] else 90
+        try:
+            slot = int(parts[0]) if parts and parts[0] else 1
+            phase = int(parts[1]) if len(parts) > 1 and parts[1] else DEFAULT_PHASE
+            level = int(parts[2]) if len(parts) > 2 and parts[2] else DEFAULT_LEVEL
+        except ValueError:
+            raise ValueError(f"편성 형식 오류 '{token}': {_SQUAD_FORMAT}") from None
         if head.startswith("char_"):
             cid = head
         else:
             if names is None:
-                from src.operator_names import OperatorNameIndex
-
-                names = OperatorNameIndex.load()
+                names = names_loader()
             cid = names.resolve(head)
         squad.append(ClearSquadMember(char_id=cid, skill_slot=slot, phase=phase, level=level))
+    if not squad:
+        raise ValueError(f"편성이 비어 있습니다: {_SQUAD_FORMAT}")
     return squad
+
+
+def _load_operator_names():
+    from src.operator_names import OperatorNameIndex
+
+    return OperatorNameIndex.load()
+
+
+def _squad_loadout_problems(squad: list[ClearSquadMember], loadout_by_id: dict) -> list[str]:
+    problems: list[str] = []
+    for m in squad:
+        if m.loadout_id in loadout_by_id:
+            continue
+        slots = sorted(
+            lid.rsplit("#S", 1)[1] for lid in loadout_by_id if lid.startswith(f"{m.char_id}#S")
+        )
+        if slots:
+            problems.append(f"{m.char_id}: 스킬 슬롯 S{m.skill_slot} 없음 (사용 가능: {', '.join('S' + x for x in slots)})")
+        else:
+            problems.append(f"{m.char_id}: 알 수 없는 오퍼레이터")
+    return problems
 
 
 def _cmd_model_eval(args: argparse.Namespace) -> int:
     from src.active_learner import ActiveLearningController
 
     try:
-        squad = _parse_model_squad(args.squad)
+        squad = _parse_squad_arg(args.squad, names_loader=_load_operator_names)
         stage = StageRepository().load_stage(args.stage)
     except (ValueError, LookupError, RuntimeError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 1
     loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     ctrl = ActiveLearningController(loadout_engine, StageRepository(), _model_manager(args))
-    problems: list[str] = []
-    for m in squad:
-        if m.loadout_id in ctrl.loadout_by_id:
-            continue
-        slots = sorted(
-            lid.rsplit("#S", 1)[1] for lid in ctrl.loadout_by_id if lid.startswith(f"{m.char_id}#S")
-        )
-        if slots:
-            problems.append(f"{m.char_id}: 스킬 슬롯 S{m.skill_slot} 없음 (사용 가능: {', '.join('S' + x for x in slots)})")
-        else:
-            problems.append(f"{m.char_id}: 알 수 없는 오퍼레이터")
+    problems = _squad_loadout_problems(squad, ctrl.loadout_by_id)
     if problems:
         print("오류: 편성에 사용할 수 없는 멤버가 있습니다.\n  " + "\n  ".join(problems), file=sys.stderr)
         return 1
@@ -933,6 +956,7 @@ def _cmd_clear_import(args: argparse.Namespace) -> int:
 
 def _cmd_copilot_import(args: argparse.Namespace) -> int:
     import json
+    import uuid
 
     from src.copilot import parse_copilot
     from src.operator_names import OperatorNameIndex
@@ -940,19 +964,45 @@ def _cmd_copilot_import(args: argparse.Namespace) -> int:
     names = OperatorNameIndex.load()
     repo = StageRepository()
     store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    local_ids = {"", "local", store.get_local_profile().contributor_id}
+    batch_id = f"imp_{uuid.uuid4().hex[:8]}"  # same scheme as ClearRecordStore.import_bundle
     imported = 0
+    skipped = 0
     for fname in args.files:
         try:
             data = json.loads(Path(fname).read_text(encoding="utf-8"))
             rec = parse_copilot(data, names=names, stage_repo=repo)
-            store.add(rec)
+            # Duplicate = same contributor + same content hash + identical placements
+            # (content_hash ignores placements, so different routes for one squad are kept).
+            chash = rec.content_hash()
+            if any(
+                e.contributor_id in local_ids and e.content_hash() == chash and e.placements == rec.placements
+                for e in store.load_all(include_excluded=True)
+            ):
+                skipped += 1
+                print(f"중복 건너뜀: {fname}")
+                continue
+            store.add(rec.model_copy(update={"import_batch_id": batch_id}))
         except (OSError, ValueError, LookupError, RuntimeError) as exc:
             print(f"오류 ({fname}): {exc}", file=sys.stderr)
             continue
         imported += 1
         print(f"가져옴: {fname} -> {rec.stage_code} 편성 {len(rec.squad)}명, 배치 {len(rec.placements)}건")
-    print(f"총 {imported}/{len(args.files)}개 파일 가져오기 완료")
-    return 0 if imported else 1
+    print(f"총 {imported}/{len(args.files)}개 파일 가져오기 완료 | 중복 건너뜀 {skipped}건")
+    return 0 if imported or skipped else 1
+
+
+def _parse_place_arg(token: str, order: int) -> ClearPlacement:
+    try:
+        cid, sep, rest = token.partition("@")
+        if not sep or not cid:
+            raise ValueError
+        row, col, direction = (int(v) for v in rest.split(","))
+        if direction not in (0, 1, 2, 3):
+            raise ValueError
+    except ValueError:
+        raise ValueError(f"--place 형식 오류 '{token}': {_PLACE_FORMAT}, 방향 0=우 1=하 2=좌 3=상") from None
+    return ClearPlacement(char_id=cid, row=row, col=col, direction=direction, order=order)
 
 
 def _cmd_copilot_export(args: argparse.Namespace) -> int:
@@ -964,17 +1014,15 @@ def _cmd_copilot_export(args: argparse.Namespace) -> int:
     try:
         names = OperatorNameIndex.load()
         stage = StageRepository().load_stage(args.stage)
-        squad: list[ClearSquadMember] = []
-        for token in (t.strip() for t in args.squad.split(",") if t.strip()):
-            cid, _, slot = token.partition("#S")
-            squad.append(ClearSquadMember(char_id=cid, skill_slot=int(slot) if slot else 1))
-        placements: list[ClearPlacement] = []
-        for order, token in enumerate(args.place or []):
-            cid, _, rest = token.partition("@")
-            row, col, direction = (int(v) for v in rest.split(","))
-            placements.append(
-                ClearPlacement(char_id=cid, row=row, col=col, direction=direction, order=order)
-            )
+        squad = _parse_squad_arg(args.squad, names_loader=lambda: names)
+        placements = [_parse_place_arg(tok, order) for order, tok in enumerate(args.place or [])]
+        loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+        problems = _squad_loadout_problems(
+            squad, {lo.loadout_id: lo for lo in loadout_engine.bundle.loadouts}
+        )
+        if problems:
+            print("오류: 편성에 사용할 수 없는 멤버가 있습니다.\n  " + "\n  ".join(problems), file=sys.stderr)
+            return 1
         data = export_copilot(stage, squad, placements, names=names)
     except (ValueError, LookupError, RuntimeError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
@@ -1290,7 +1338,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_cpe = sub.add_parser("copilot-export", help="편성·배치를 MAA copilot JSON으로 내보내기")
     p_cpe.add_argument("stage", help="스테이지 코드(예: 1-7) 또는 stageId")
-    p_cpe.add_argument("--squad", required=True, help="편성 목록 (예: char_501_durin#S1,char_124_kroos#S2)")
+    p_cpe.add_argument("--squad", required=True, help="편성 목록 id_or_name#S슬롯[:정예화:레벨] (예: 두린#S0,char_124_kroos#S1:2:90; 기본 정예화2·레벨90)")
     p_cpe.add_argument(
         "--place", action="append", default=[],
         help="배치 순서대로 지정 char_id@행,열,방향 (방향 0=우 1=하 2=좌 3=상, 행 0=맵 상단, 여러 번 지정 가능)",
