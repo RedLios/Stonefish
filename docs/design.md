@@ -49,9 +49,9 @@ account), a scoreboard every model is measured on, and CLI access to the current
   `gui_map_renderer` re-imports them (no behaviour change).
 - `ClearRecord` gains optional `placements: list[ClearPlacement]` (default empty), stored in Stonefish
   top-down coordinates (`row` 0 = top, `col` 0 = left, direction 0=→ 1=↓ 2=← 3=↑).
-- MAA `location` convention is **undocumented**; we assume `[x, y] = [col, row-from-bottom]`, same as level
-  JSON `position`. Conversion lives in one function pair; to be checked on the first real MAA run using
-  MAA's `debug/map` screenshot. Flagged in code and docs.
+- MAA `location` convention is undocumented. First guess was `[col, row-from-bottom]`; checked on 3,767 deploys
+  from zoot.plus 作业 (prologue to chapter 2), the real convention is `[x, y] = [col, row-from-top]` (98.9% land
+  on buildable tiles vs 88.2%). Conversion lives in one function pair (`maa_to_grid` / `grid_to_maa`).
 - Copilot operator names are Chinese; `artifacts/operator_names.json` maps `char_id → {kr, en, cn}`,
   built from the CN `character_table.json` at the pinned commit.
 - Scoreboard: two tasks.

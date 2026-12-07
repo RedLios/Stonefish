@@ -96,9 +96,8 @@ python -m src.main model-eval 1-7 --squad 두린#S0,켈시#S2:2:90
 python -m src.main model-reset
 ```
 
-> 주의 (MAA 좌표): MAA copilot의 `location` 규약은 공식 문서가 없습니다. 현재는 `[x, y] = [열, 아래에서부터의 행]`
-> (Stonefish의 행 0 = 맵 상단)으로 가정해 변환하며 **아직 실제 MAA로 검증되지 않았습니다**.
-> 내보낸 작전은 MAA에서 쓰기 전에 맵 위치를 직접 확인하세요.
+> MAA 좌표: copilot의 `location` 규약은 공식 문서가 없어서 zoot.plus 작업 3,767개 배치로 확인했습니다.
+> `[x, y] = [열, 위에서부터의 행]` (Stonefish의 행 0 = 맵 상단)이며, 이 규약일 때 98.9%가 배치 가능 타일에 놓입니다.
 
 # 기여
 

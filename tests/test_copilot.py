@@ -51,7 +51,7 @@ def test_parse_fixture(repo):
     assert got == [
         ("char_501_durin", 3, 4, 2, 0),
         ("char_123_fang", 3, 5, 2, 1),
-        ("char_124_kroos", 2, 5, 1, 2),
+        ("char_124_kroos", 4, 5, 1, 2),
         ("char_501_durin", 3, 6, 0, 3),  # redeploy after retreat kept
     ]
 
@@ -116,7 +116,8 @@ def test_coordinate_inverse():
                 r, c = maa_to_grid(x, y, rows)
                 assert grid_to_maa(r, c, rows) == [x, y]
     assert maa_to_grid(4, 3, 7) == (3, 4)
-    assert maa_to_grid(0, 0, 7) == (6, 0)
+    assert maa_to_grid(0, 0, 7) == (0, 0)  # [col, row-from-top], see maa_to_grid docstring
+    assert maa_to_grid(5, 4, 7) == (4, 5)
 
 
 # --------------------------------------------------------------------------- CLI
