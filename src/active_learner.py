@@ -490,7 +490,7 @@ class ActiveLearningController:
             stage,
             card_members,
             placement_model=self.placement_model_manager,
-            beam_width=3 if self.placement_model_manager.is_trained else 1,
+            beam_width=3 if self.placement_model_manager.is_stage_supported(stage.stage_id) else 1,
             pre_placed_hints=pre_hints,
         )
         lvl_json = self.stage_repo.load_level_json_for_stage(stage.stage_id)
@@ -858,7 +858,7 @@ class ActiveLearningController:
             stage,
             members,
             placement_model=self.placement_model_manager,
-            beam_width=3 if self.placement_model_manager.is_trained else 1,
+            beam_width=3 if self.placement_model_manager.is_stage_supported(stage.stage_id) else 1,
         )
         sim_verified_stars = -1
         retreat_policies: dict[tuple[int, int], str] = {}
@@ -897,7 +897,7 @@ class ActiveLearningController:
                             max_evals=24,
                             placement_model=self.placement_model_manager,
                         )
-                        if opt.final_stars > sim0.stars or opt.final_score > 0.0:
+                        if opt.final_stars > sim0.stars or opt.total_score > 0.0:
                             placements = opt.placements
                             sim_verified_stars = int(opt.final_stars)
                             retreat_policies = dict(opt.retreat_policies)
@@ -961,7 +961,7 @@ class ActiveLearningController:
             stage,
             members,
             placement_model=self.placement_model_manager,
-            beam_width=3 if self.placement_model_manager.is_trained else 1,
+            beam_width=3 if self.placement_model_manager.is_stage_supported(stage.stage_id) else 1,
         )
         return ev, members, placements
 
@@ -1034,7 +1034,7 @@ class ActiveLearningController:
             stage,
             members,
             placement_model=self.placement_model_manager,
-            beam_width=3 if self.placement_model_manager.is_trained else 1,
+            beam_width=3 if self.placement_model_manager.is_stage_supported(stage.stage_id) else 1,
         )
         return MinSpecRecommendation(
             stage_id=stage.stage_id,

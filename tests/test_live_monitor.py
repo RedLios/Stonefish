@@ -6,9 +6,10 @@ import json
 import os
 from pathlib import Path
 
-import cv2
 import numpy as np
 import pytest
+
+cv2 = pytest.importorskip("cv2")
 
 from src.live_monitor import (
     LiveMonitorSession,
@@ -291,6 +292,7 @@ def test_non_roster_screens_never_pollute_roster(all_operators: list[OperatorSta
 
 
 def test_headless_qt_live_monitor_dialog(all_operators: list[OperatorStats]) -> None:
+    pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
@@ -341,6 +343,7 @@ def test_headless_qt_live_monitor_dialog(all_operators: list[OperatorStats]) -> 
 
 
 def test_standalone_live_monitor_main_window(all_operators: list[OperatorStats], tmp_path: Path) -> None:
+    pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 

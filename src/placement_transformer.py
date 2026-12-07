@@ -41,7 +41,7 @@ import torch.nn.functional as F
 
 from src.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
 from src.danger_zone import CAMOUFLAGE_TILES, StageDangerMap, compute_stage_danger_map
-from src.gui_map_renderer import DIR_VECTORS, route_passes_cell
+from src.geometry import DIR_VECTORS, route_passes_cell
 from src.loadout import OperatorLoadout
 from src.ranges import get_loadout_range_offsets, project_range_to_grid, resolve_token_deploy_spec
 from src.stage import (
@@ -986,6 +986,7 @@ class PlacementModelManager:
         self.model = PlacementPolicyValueTransformer().to(self.device)
         self.trained_examples: int = 0
         self.expert_examples: int = 0
+        self.trained_stage_ids: set[str] = set()
         self.last_loss: float = 0.0
         self.last_top1_acc: float = 0.0
         self.load_if_exists()
@@ -993,6 +994,24 @@ class PlacementModelManager:
     @property
     def is_trained(self) -> bool:
         return self.trained_examples > 0
+
+    def is_stage_supported(self, stage_id: str) -> bool:
+        """True when this stage was seen during training or the model has broad multi-stage coverage."""
+        return self.is_trained and (stage_id in self.trained_stage_ids or len(self.trained_stage_ids) >= 30)
+
+    def effective_residual_weight(self, stage_id: str, base_weight: float = 1.0) -> float:
+        """Bayesian OOD shrinkage: full residual on trained stages, conservative damping on unseen stages until corpus is diverse."""
+        if base_weight <= 0.0 or not self.is_trained:
+            return 0.0
+        if stage_id in self.trained_stage_ids:
+            return float(base_weight)
+        n_stages = len(self.trained_stage_ids)
+        if n_stages == 0:
+            # Legacy checkpoint without stage metadata: treat cautiously on unseen stages
+            return float(base_weight) * 0.10
+        if n_stages < 30:
+            return float(base_weight) * (0.12 * (n_stages / 30.0))
+        return float(base_weight) * min(0.75, 0.12 + 0.63 * ((n_stages - 30) / 120.0))
 
     def load_if_exists(self) -> bool:
         if not self.model_path.exists():
@@ -1002,6 +1021,7 @@ class PlacementModelManager:
             self.model.load_state_dict(ckpt["state_dict"])
             self.trained_examples = int(ckpt.get("trained_examples", 0))
             self.expert_examples = int(ckpt.get("expert_examples", 0))
+            self.trained_stage_ids = set(ckpt.get("trained_stage_ids", []))
             self.last_loss = float(ckpt.get("last_loss", 0.0))
             self.last_top1_acc = float(ckpt.get("last_top1_acc", 0.0))
             self.model.eval()
@@ -1016,6 +1036,7 @@ class PlacementModelManager:
                 "state_dict": self.model.state_dict(),
                 "trained_examples": self.trained_examples,
                 "expert_examples": self.expert_examples,
+                "trained_stage_ids": sorted(self.trained_stage_ids),
                 "last_loss": self.last_loss,
                 "last_top1_acc": self.last_top1_acc,
             },
@@ -1026,6 +1047,7 @@ class PlacementModelManager:
         self.model = PlacementPolicyValueTransformer().to(self.device)
         self.trained_examples = 0
         self.expert_examples = 0
+        self.trained_stage_ids = set()
         self.last_loss = 0.0
         self.last_top1_acc = 0.0
         if self.model_path.exists():
@@ -1126,7 +1148,8 @@ class PlacementModelManager:
 
         n_tiles = len(map_ctx.tactical_tiles)
         eff_beam = max(1, int(beam_width))
-        use_neural_delta = residual_weight > 0.0
+        eff_res_weight = self.effective_residual_weight(stage.stage_id, residual_weight)
+        use_neural_delta = eff_res_weight > 0.0
 
         init_used: set[tuple[int, int]] = set()
         init_melee: set[tuple[int, int]] = set()
@@ -1246,7 +1269,7 @@ class PlacementModelManager:
                         h_tile, h_op_k, bs_t, t_idx_t, dir_t, af_t, pr_t
                     )
                     priors_f64 = np.asarray([c.physics_score for c in cands], dtype=np.float64)
-                    step_scores = priors_f64 + delta_t.double().cpu().numpy() * float(residual_weight)
+                    step_scores = priors_f64 + delta_t.double().cpu().numpy() * float(eff_res_weight)
                 else:
                     step_scores = np.asarray([c.physics_score for c in cands], dtype=np.float64)
 
@@ -1371,8 +1394,11 @@ class PlacementModelManager:
             clear_logit, norm_sc = self.model.predict_layout_value(h_tile, h_squad, bs_t, pt_t, pd_t, po_t)
             c_prob = float(torch.sigmoid(clear_logit).item())
             pred_sc = float(norm_sc.item()) * 130.0
-            # Blend policy score with value prediction only when trained; cold start uses pure policy score
-            rank_sc = (b.cum_score + 0.03 * pred_sc + 1.2 * c_prob) if self.is_trained else b.cum_score
+            # Blend policy score with value prediction on trained stages (or once corpus is broad); otherwise trust policy
+            use_val_rank = self.is_trained and (
+                stage.stage_id in self.trained_stage_ids or len(self.trained_stage_ids) >= 30
+            )
+            rank_sc = (b.cum_score + 0.03 * pred_sc + 1.2 * c_prob) if use_val_rank else b.cum_score
             results.append(
                 ScoredPlacementBeam(
                     hints=b.hints,
@@ -1934,6 +1960,7 @@ class PlacementModelManager:
 
         self.trained_examples = len(prepared)
         self.expert_examples = n_expert
+        self.trained_stage_ids = {p.map_ctx.stage.stage_id for p in prepared}
         self.last_loss = round(final_loss, 4)
         self.last_top1_acc = round(top1_acc, 4)
         if save_checkpoint:

@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 
-import cv2
 import numpy as np
 import pytest
+
+cv2 = pytest.importorskip("cv2")
+pytest.importorskip("PIL")
 from PIL import Image, ImageDraw, ImageFont
 
 from src.models import OperatorStats
@@ -309,6 +311,7 @@ def test_apply_scanned_roster_and_unscanned_list(all_operators: list[OperatorSta
 
 
 def test_headless_qt_scan_review_and_record_roster_sync(all_operators: list[OperatorStats]) -> None:
+    pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 

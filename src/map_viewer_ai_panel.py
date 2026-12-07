@@ -79,15 +79,6 @@ from src.clear_records import (
     sanitize_contributor_id,
 )
 from src.gui_map_renderer import DIR_LABELS, LOADOUT_MIME_TYPE, AiPlacementOverlay
-from src.live_monitor import (
-    LiveMonitorEvent,
-    LiveMonitorSession,
-    LiveRecordDraft,
-    ProcessCaptureResult,
-    WindowInfo,
-    capture_process_window,
-    list_visible_windows,
-)
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.map_patterns import (
     MapPatternCodebook,
@@ -96,23 +87,46 @@ from src.map_patterns import (
     get_or_build_pattern_codebook,
 )
 from src.models import OperatorStats
-from src.portrait_matcher import PortraitSyncSummary, get_default_portrait_matcher, sync_portrait_index
 from src.roster import RosterEntry, UserRoster, UserRosterStore, resolve_operator_spec
-from src.roster_scanner import (
-    IMAGE_EXTENSIONS,
-    VIDEO_EXTENSIONS,
-    RosterScanResult,
-    ScannedRosterItem,
-    apply_scanned_roster,
-    list_unscanned_operators,
-    scan_roster_media,
-)
 from src.squad_transformer import (
     SquadSimplexEvaluation,
     TrainingSummary,
     is_record_physics_outlier,
 )
 from src.stage import StageProfile, StageRepository, StageTileCell
+
+# Optional OpenCV-based vision features (live screen monitor, roster scanner, portrait matcher)
+# Guarded so MapAiCoachPanel & non-vision GUI tests remain usable when `opencv-python` is not installed.
+try:
+    from src.live_monitor import (
+        LiveMonitorEvent,
+        LiveMonitorSession,
+        LiveRecordDraft,
+        ProcessCaptureResult,
+        WindowInfo,
+        capture_process_window,
+        list_visible_windows,
+    )
+    from src.portrait_matcher import (
+        PortraitSyncSummary,
+        get_default_portrait_matcher,
+        sync_portrait_index,
+    )
+    from src.roster_scanner import (
+        IMAGE_EXTENSIONS,
+        VIDEO_EXTENSIONS,
+        RosterScanResult,
+        ScannedRosterItem,
+        apply_scanned_roster,
+        list_unscanned_operators,
+        scan_roster_media,
+    )
+
+    HAS_VISION_DEPS = True
+except ImportError:
+    HAS_VISION_DEPS = False
+    IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".webp"})
+    VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".avi", ".mov", ".webm"})
 
 _MOTIF_SYM_COLOR: dict[str, str] = {
     "M": "#7a8185",  # Melee road

@@ -618,10 +618,6 @@ def test_predefined_stage_exact_specs_and_tr15_plume_benchmark() -> None:
 
 def test_full_deploy_ai_recommendation_utilizes_stage_limit_and_clears_3_star() -> None:
     """Default AI recommendation builds a 12-operator squad, respects live deploy cap, & verifies 3★ clear."""
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PyQt5.QtWidgets import QApplication
-    from src.map_viewer_ai_panel import MapAiCoachPanel
-
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
     ctrl = ActiveLearningController(engine, repo)
@@ -686,7 +682,15 @@ def test_full_deploy_ai_recommendation_utilizes_stage_limit_and_clears_3_star() 
     assert max(fr.deploy_used for fr in sim718.frames) <= st718.character_limit
     assert sim718.stars == 3
 
-    # 5) UI default preset is full 12-op comfort mode (`fill_deploy_limit=True`)
+
+def test_full_deploy_ai_panel_default_preset_ui() -> None:
+    """UI default preset is full 12-op comfort mode (`fill_deploy_limit=True`)."""
+    pytest.importorskip("PyQt5")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt5.QtWidgets import QApplication
+    from src.map_viewer_ai_panel import MapAiCoachPanel
+
+    repo = StageRepository()
     app = QApplication.instance() or QApplication([])
     panel = MapAiCoachPanel(repo)
     pdata = panel.preset_combo.currentData()
