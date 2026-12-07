@@ -1,4 +1,4 @@
-# Phase 0 Foundation — Design
+# Design: headless core, test cleanup, MAA copilot I/O, scoreboard, model CLI
 
 Status: approved in conversation 2026-12-06 (five items, "measure first" approach B).
 
@@ -22,7 +22,7 @@ account), a scoreboard every model is measured on, and CLI access to the current
 
 - No change to the formula, gates, sim mechanics, or GUI behaviour beyond named fixes.
 - No bulk download from prts.plus/zoot.plus (needs maintainer consent; network blocked here).
-- No new model types yet (Phase 2).
+- No new model types yet (they come after this, each measured on the scoreboard).
 - No splitting of the 4.6k-line `battle_sim.py` or other large-file restructuring.
 
 ## Anti-goals
@@ -35,9 +35,7 @@ account), a scoreboard every model is measured on, and CLI access to the current
 - Python ≥3.12, existing deps only (numpy, pydantic, torch, requests, pytest).
 - Existing CLI style: Korean help/output strings, argparse subcommands in `src/main.py`.
 - `ClearRecord` stays backward compatible: existing JSONL shards load unchanged; `content_hash` unchanged.
-- One branch per item, stacked in order:
-  `refactor/headless-core` → `fix/test-triage` → `feat/copilot-io` → `feat/eval-scoreboard` → `feat/model-cli`.
-  Pushed; no PRs unless asked.
+- One commit series per item, in order: headless core → test cleanup → copilot I/O → scoreboard → model CLI.
 
 ## Approaches considered
 
@@ -52,8 +50,8 @@ account), a scoreboard every model is measured on, and CLI access to the current
 - `ClearRecord` gains optional `placements: list[ClearPlacement]` (default empty), stored in Stonefish
   top-down coordinates (`row` 0 = top, `col` 0 = left, direction 0=→ 1=↓ 2=← 3=↑).
 - MAA `location` convention is **undocumented**; we assume `[x, y] = [col, row-from-bottom]`, same as level
-  JSON `position`. Conversion lives in one function pair; verified empirically in Phase 1 using MAA's
-  `debug/map` screenshot. Flagged in code and docs.
+  JSON `position`. Conversion lives in one function pair; to be checked on the first real MAA run using
+  MAA's `debug/map` screenshot. Flagged in code and docs.
 - Copilot operator names are Chinese; `artifacts/operator_names.json` maps `char_id → {kr, en, cn}`,
   built from the CN `character_table.json` at the pinned commit.
 - Scoreboard: two tasks.
@@ -63,8 +61,8 @@ account), a scoreboard every model is measured on, and CLI access to the current
     global-popularity baseline.
   - *Placement* metric (tile within Manhattan ≤1, direction match) implemented and reported only when
     held-out records have placements.
-  - The placement scoreboard entry is deferred to Phase 1, when copilot records with placements exist
-    to evaluate against (only the `placement_hit` metric helper ships in Phase 0).
+  - The placement scoreboard entry waits until copilot records with placements exist to evaluate
+    against (only the `placement_hit` metric helper ships now).
   - Folds grouped by `stage_id` (leave-one-stage-out when ≤10 stages, else 5 folds).
 - Stage-lookup logic used by the GUI training worker moves into `active_learner.build_stage_lookup`
   and is shared by the GUI and CLI.
