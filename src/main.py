@@ -924,6 +924,200 @@ def _cmd_sync_portraits(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_train_placement(args: argparse.Namespace) -> int:
+    from src.active_learner import CURATED_BENCHMARK_CODES
+    from src.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
+    from src.placement_transformer import (
+        PlacementModelManager,
+        distill_placement_examples_from_simulator,
+        load_placement_examples,
+        save_placement_examples,
+    )
+
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    repo = StageRepository()
+    dataset_path = Path(args.dataset) if args.dataset else PLACEMENT_DATASET_FILE
+    model_path = Path(args.model) if args.model else PLACEMENT_MODEL_FILE
+
+    examples = [] if args.rebuild_dataset else load_placement_examples(dataset_path)
+    if args.distill or not examples:
+        stages = list(args.stages) if args.stages else list(CURATED_BENCHMARK_CODES)
+        print(f"[DISTILL] 시뮬레이터 기반 배치 데이터 생성 시작 ({len(stages)}개 스테이지, max_evals={args.max_evals})...")
+        new_examples = distill_placement_examples_from_simulator(
+            stages,
+            engine,
+            repo,
+            max_evals_per_stage=int(args.max_evals),
+        )
+        if args.rebuild_dataset:
+            examples = new_examples
+            save_placement_examples(examples, dataset_path, append=False)
+        else:
+            save_placement_examples(new_examples, dataset_path, append=True)
+            examples = load_placement_examples(dataset_path)
+        n_3s = sum(1 for ex in new_examples if ex.cleared and ex.stars >= 3)
+        print(f"[DISTILL DONE] 신규 {len(new_examples)}건 (3★ {n_3s}건) / 누적 {len(examples)}건 -> {dataset_path}")
+
+    if not examples:
+        print("오류: 학습할 배치 데이터가 없습니다.", file=sys.stderr)
+        return 1
+
+    stage_lookup = {}
+    for ex in examples:
+        if ex.stage_id not in stage_lookup:
+            try:
+                st = repo.load_stage(ex.stage_id)
+                stage_lookup[st.stage_id] = st
+                stage_lookup[st.code.lower()] = st
+            except Exception:
+                continue
+    loadout_by_id = {lo.loadout_id: lo for lo in engine.bundle.loadouts}
+
+    mgr = PlacementModelManager(model_path=model_path)
+    summary = mgr.train_from_examples(
+        examples,
+        stage_lookup,
+        loadout_by_id,
+        epochs=int(args.epochs),
+        lr=float(args.lr),
+    )
+    print(
+        f"[PLACEMENT TRANSFORMER TRAINED] epochs={summary.epochs} "
+        f"examples={summary.total_examples} (expert_3★={summary.expert_examples}) "
+        f"loss={summary.initial_loss:.4f}->{summary.final_loss:.4f} "
+        f"top1_acc={summary.policy_top1_acc * 100:.1f}% value_mae={summary.value_mae:.2f} "
+        f"time={summary.elapsed_sec:.2f}s -> {summary.model_path}"
+    )
+    return 0
+
+
+def _cmd_selfplay_tutorials(args: argparse.Namespace) -> int:
+    from src.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
+    from src.placement_transformer import (
+        CLEAN_PREDEFINED_TUTORIAL_STAGE_IDS,
+        PlacementModelManager,
+        collect_predefined_selfplay_examples,
+        load_placement_examples,
+        save_placement_examples,
+    )
+
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    repo = StageRepository()
+    dataset_path = Path(args.dataset) if args.dataset else PLACEMENT_DATASET_FILE
+    model_path = Path(args.model) if args.model else PLACEMENT_MODEL_FILE
+
+    stage_ids = list(args.stages) if args.stages else list(CLEAN_PREDEFINED_TUTORIAL_STAGE_IDS)
+    mgr = PlacementModelManager(model_path=model_path)
+    if args.fresh:
+        mgr.reset_to_physics_prior()
+
+    loadout_by_id = {lo.loadout_id: lo for lo in engine.bundle.loadouts}
+    accumulated = [] if args.rebuild_dataset else load_placement_examples(dataset_path)
+    seen_keys: set[tuple[str, tuple[tuple[str, int, int, int], ...]]] = {
+        (ex.stage_id, tuple(sorted((u.char_id, u.row, u.col, u.direction) for u in ex.units)))
+        for ex in accumulated
+    }
+
+    n_rounds = max(1, int(args.rounds))
+    for r_idx in range(1, n_rounds + 1):
+        print(
+            f"\n=== [SELF-PLAY ROUND {r_idx}/{n_rounds}] 대상 {len(stage_ids)}개 고정편성 튜토리얼 "
+            f"(beam={args.beam}, rollouts={args.rollouts}, opt_evals={args.opt_evals}) ==="
+        )
+        new_exs, audits, reports = collect_predefined_selfplay_examples(
+            stage_ids,
+            engine,
+            repo,
+            placement_model=mgr,
+            beam_width=int(args.beam),
+            n_stochastic_rollouts=int(args.rollouts),
+            optimizer_max_evals=int(args.opt_evals),
+            max_positive_per_stage=int(args.max_pos),
+            max_negative_per_stage=int(args.max_neg),
+            seed=42 + r_idx * 1000,
+        )
+
+        excluded = [a for a in audits if not a.is_clean]
+        if excluded and r_idx == 1:
+            print(f"[제외된 스테이지 {len(excluded)}개]")
+            for ex_a in excluded:
+                print(f"  - {ex_a.stage_id} ({ex_a.stage_code} {ex_a.stage_name}): {', '.join(ex_a.exclusion_reasons)}")
+
+        print(
+            f"{'스테이지':<12} {'코드':<8} {'카드/선배치':>9} {'시뮬수':>6} "
+            f"{'1-shot':>6} {'자가배치':>8} {'최적화':>6} {'3★발견':>6} {'비3★':>5} {'채택':>4} {'최고점':>7}"
+        )
+        print("-" * 92)
+        tot_sims = 0
+        oneshot_3s = 0
+        rollout_3s = 0
+        opt_3s = 0
+        for rep in reports:
+            tot_sims += rep.total_unique_sims
+            if rep.model_oneshot_stars >= 3:
+                oneshot_3s += 1
+            if rep.model_rollout_best_stars >= 3:
+                rollout_3s += 1
+            if rep.optimizer_best_stars >= 3:
+                opt_3s += 1
+            print(
+                f"{rep.stage_id:<12} {rep.stage_code:<8} {rep.deployable_cards:>4}/{rep.pre_deployed_count:<4} "
+                f"{rep.total_unique_sims:>6} {rep.model_oneshot_stars:>5}★ {rep.model_rollout_best_stars:>7}★ "
+                f"{rep.optimizer_best_stars:>5}★ {rep.clears_3star_found:>6} {rep.non_3star_found:>5} "
+                f"{rep.examples_kept:>4} {rep.best_total_score:>7.1f}"
+            )
+        print("-" * 92)
+        print(
+            f"[ROUND {r_idx} 요약] 클린 스테이지={len(reports)} | 총 고유 시뮬={tot_sims}회 | "
+            f"모델 1-shot 3★={oneshot_3s}/{len(reports)} | 자가배치(Beam+샘플) 3★={rollout_3s}/{len(reports)} | "
+            f"최적화 포함 3★={opt_3s}/{len(reports)}"
+        )
+
+        added_cnt = 0
+        for ex in new_exs:
+            k = (ex.stage_id, tuple(sorted((u.char_id, u.row, u.col, u.direction) for u in ex.units)))
+            if k not in seen_keys:
+                seen_keys.add(k)
+                accumulated.append(ex)
+                added_cnt += 1
+
+        save_placement_examples(accumulated, dataset_path, append=False)
+        n_pos_tot = sum(1 for ex in accumulated if ex.cleared and ex.stars >= 3)
+        n_neg_tot = len(accumulated) - n_pos_tot
+        print(
+            f"[DATASET] 신규 고유 샘플 +{added_cnt}건 -> 누적 {len(accumulated)}건 "
+            f"(3★ {n_pos_tot}건 / 비3★ {n_neg_tot}건) -> {dataset_path}"
+        )
+
+        if not args.no_train and accumulated:
+            stage_lookup = {}
+            for ex in accumulated:
+                if ex.stage_id not in stage_lookup:
+                    try:
+                        st = repo.load_stage(ex.stage_id)
+                        stage_lookup[st.stage_id] = st
+                        stage_lookup[st.code.lower()] = st
+                    except Exception:
+                        continue
+            summary = mgr.train_from_examples(
+                accumulated,
+                stage_lookup,
+                loadout_by_id,
+                epochs=int(args.epochs),
+                lr=float(args.lr),
+                reset_before_train=True,
+                save_checkpoint=True,
+            )
+            print(
+                f"[TRAIN ROUND {r_idx}] epochs={summary.epochs} examples={summary.total_examples} "
+                f"(expert_3★={summary.expert_examples}) loss={summary.initial_loss:.4f}->{summary.final_loss:.4f} "
+                f"top1_acc={summary.policy_top1_acc * 100:.1f}% value_mae={summary.value_mae:.2f} "
+                f"time={summary.elapsed_sec:.1f}s -> {summary.model_path}"
+            )
+
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="stonefish",
@@ -1110,6 +1304,40 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_port.add_argument("--keep-png", action="store_true", help="원본 초상화 PNG를 data/portraits/에 함께 캐시")
     p_port.set_defaults(func=_cmd_sync_portraits)
+
+    p_tp = sub.add_parser(
+        "train-placement",
+        help="시뮬레이터 자가 증류(Self-Distillation)로 Placement Policy & Value Transformer 학습",
+    )
+    p_tp.add_argument("--stages", nargs="*", default=None, help="증류할 스테이지 코드 목록 (미지정 시 대표 벤치마크 사용)")
+    p_tp.add_argument("--distill", action="store_true", help="기존 데이터셋이 있어도 시뮬레이터 증류 추가 실행")
+    p_tp.add_argument("--rebuild-dataset", action="store_true", help="데이터셋을 새로 덮어써서 생성")
+    p_tp.add_argument("--max-evals", type=int, default=24, help="스테이지당 시뮬레이터 탐색 예산 (기본 24)")
+    p_tp.add_argument("--epochs", type=int, default=35, help="학습 에포크 수 (기본 35)")
+    p_tp.add_argument("--lr", type=float, default=4e-3, help="학습률 (기본 4e-3)")
+    p_tp.add_argument("--dataset", default=None, help="사용자 지정 배치 데이터셋 JSONL 경로")
+    p_tp.add_argument("--model", default=None, help="사용자 지정 Placement Transformer 체크포인트 경로")
+    p_tp.set_defaults(func=_cmd_train_placement)
+
+    p_sp = sub.add_parser(
+        "selfplay-tutorials",
+        help="미구현 기믹이 없는 고정편성 튜토리얼 스테이지에서 자가 배치 시뮬레이션 데이터 수집 및 반복 학습",
+    )
+    p_sp.add_argument("--stages", nargs="*", default=None, help="대상 스테이지 ID 목록 (미지정 시 검증된 18개 클린 고정편성 스테이지 사용)")
+    p_sp.add_argument("--rounds", type=int, default=2, help="자가 배치 수집 -> 학습 반복 라운드 수 (기본 2)")
+    p_sp.add_argument("--beam", type=int, default=6, help="모델 Beam Search 폭 (기본 6)")
+    p_sp.add_argument("--rollouts", type=int, default=16, help="스테이지당 모델 확률적 자가 배치 롤아웃 횟수 (기본 16)")
+    p_sp.add_argument("--opt-evals", type=int, default=36, help="스테이지당 시뮬레이터 최적화 탐색 예산 (기본 36)")
+    p_sp.add_argument("--max-pos", type=int, default=6, help="스테이지당 최대 3★ 양성 샘플 보존 수 (기본 6)")
+    p_sp.add_argument("--max-neg", type=int, default=4, help="스테이지당 최대 비3★ 음성 샘플 보존 수 (기본 4)")
+    p_sp.add_argument("--epochs", type=int, default=40, help="라운드별 학습 에포크 수 (기본 40)")
+    p_sp.add_argument("--lr", type=float, default=4e-3, help="학습률 (기본 4e-3)")
+    p_sp.add_argument("--fresh", action="store_true", help="기존 체크포인트를 초기화하고 물리 사전지식에서 시작")
+    p_sp.add_argument("--rebuild-dataset", action="store_true", help="기존 배치 데이터셋을 비우고 새로 수집")
+    p_sp.add_argument("--no-train", action="store_true", help="데이터 수집만 수행하고 학습은 생략")
+    p_sp.add_argument("--dataset", default=None, help="사용자 지정 배치 데이터셋 JSONL 경로")
+    p_sp.add_argument("--model", default=None, help="사용자 지정 체크포인트 경로")
+    p_sp.set_defaults(func=_cmd_selfplay_tutorials)
 
     return parser
 

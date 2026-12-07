@@ -24,6 +24,7 @@ from src.clear_records import ClearRecord, ClearSquadMember
 from src.danger_zone import StageDangerMap, compute_stage_danger_map
 from src.gui_map_renderer import DIR_VECTORS, route_passes_cell
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
+from src.placement_transformer import PlacementModelManager, get_default_placement_manager
 from src.map_patterns import (
     MapPatternCodebook,
     MapPatternReconstruction,
@@ -227,10 +228,12 @@ class ActiveLearningController:
         loadout_engine: LoadoutSimilarityEngine,
         stage_repo: StageRepository,
         model_manager: SimplexModelManager | None = None,
+        placement_model_manager: PlacementModelManager | None = None,
     ):
         self.loadout_engine = loadout_engine
         self.stage_repo = stage_repo
         self.model_manager = model_manager or SimplexModelManager()
+        self.placement_model_manager = placement_model_manager or get_default_placement_manager()
         self._loadout_by_id: dict[str, OperatorLoadout] = {
             lo.loadout_id: lo for lo in loadout_engine.bundle.loadouts
         }
@@ -463,7 +466,13 @@ class ActiveLearningController:
         members = self._build_member_summaries(ctx, chosen_units, ev, cost_mode=cost_mode)
         card_cids = {lo.operator.char_id for lo, _, _ in card_members_meta}
         card_members = [m for m in members if m.loadout.operator.char_id in card_cids]
-        init_pl = pre_hints + recommend_tile_placements(stage, card_members)
+        init_pl = pre_hints + recommend_tile_placements(
+            stage,
+            card_members,
+            placement_model=self.placement_model_manager,
+            beam_width=3 if self.placement_model_manager.is_trained else 1,
+            pre_placed_hints=pre_hints,
+        )
         lvl_json = self.stage_repo.load_level_json_for_stage(stage.stage_id)
         init_pl = compute_default_deploy_order(stage, init_pl, level_json=lvl_json, roster=pre_roster)
         opt = optimize_placements_with_simulator(
@@ -472,6 +481,7 @@ class ActiveLearningController:
             level_json=lvl_json,
             roster=pre_roster,
             max_evals=48,
+            placement_model=self.placement_model_manager,
         )
         total_cost = round(sum(m.spec_cost for m in members), 2)
         avg_rar = round(sum(m.loadout.operator.rarity for m in members) / max(1, len(members)), 2)
@@ -824,7 +834,12 @@ class ActiveLearningController:
             ctx, np.stack([u.cap_vec for u in chosen], axis=0), mc_samples=mc_samples
         )
         members = self._build_member_summaries(ctx, chosen, final_eval, cost_mode=eval_cost_mode)
-        placements = recommend_tile_placements(stage, members)
+        placements = recommend_tile_placements(
+            stage,
+            members,
+            placement_model=self.placement_model_manager,
+            beam_width=3 if self.placement_model_manager.is_trained else 1,
+        )
         sim_verified_stars = -1
         retreat_policies: dict[tuple[int, int], str] = {}
         skill_timings: dict[tuple[int, int], str] = {}
@@ -860,6 +875,7 @@ class ActiveLearningController:
                             level_json=lvl_json,
                             roster=active_roster,
                             max_evals=24,
+                            placement_model=self.placement_model_manager,
                         )
                         if opt.final_stars > sim0.stars or opt.final_score > 0.0:
                             placements = opt.placements
@@ -921,7 +937,12 @@ class ActiveLearningController:
             ctx, np.stack([u.cap_vec for u in units], axis=0), mc_samples=mc_samples
         )
         members = self._build_member_summaries(ctx, units, ev)
-        placements = recommend_tile_placements(stage, members)
+        placements = recommend_tile_placements(
+            stage,
+            members,
+            placement_model=self.placement_model_manager,
+            beam_width=3 if self.placement_model_manager.is_trained else 1,
+        )
         return ev, members, placements
 
     def _resolve_loadout_units(
@@ -989,7 +1010,12 @@ class ActiveLearningController:
             cost_mode=cost_mode,
             mc_samples=mc_samples,
         )
-        placements = recommend_tile_placements(stage, members)
+        placements = recommend_tile_placements(
+            stage,
+            members,
+            placement_model=self.placement_model_manager,
+            beam_width=3 if self.placement_model_manager.is_trained else 1,
+        )
         return MinSpecRecommendation(
             stage_id=stage.stage_id,
             stage_code=stage.code,
@@ -1245,8 +1271,12 @@ def recommend_tile_placements(
     members: Sequence[RecommendedSquadMember],
     *,
     danger_map: StageDangerMap | None = None,
+    placement_model: PlacementModelManager | None = None,
+    use_transformer: bool = True,
+    beam_width: int = 1,
+    pre_placed_hints: Sequence[TilePlacementHint] | None = None,
 ) -> list[TilePlacementHint]:
-    """Assign optimal `(row, col, direction)` tiles using exact ranges & Danger Zone threat/exposure."""
+    """Assign optimal `(row, col, direction)` tiles using exact ranges, Danger Zone & Placement Transformer."""
     grid = stage.tile_grid
     rows = len(grid)
     cols = len(grid[0]) if rows else 0
@@ -1305,6 +1335,30 @@ def recommend_tile_placements(
     hole_set: set[tuple[int, int]] = set(hole_cells)
     hints: list[TilePlacementHint] = []
 
+    # Optional Physics-Anchored Placement Transformer (Autoregressive Cross-Attention + Beam Search)
+    ran_transformer = False
+    if use_transformer:
+        pm = placement_model if placement_model is not None else get_default_placement_manager()
+        if (placement_model is not None) or pm.is_trained or (beam_width > 1):
+            beams = pm.generate_beam_operator_placements(
+                stage,
+                members,
+                danger_map=dmap,
+                beam_width=max(1, int(beam_width)),
+                pre_placed_hints=pre_placed_hints,
+            )
+            if beams:
+                hints = list(beams[0].hints)
+                for h_t in hints:
+                    rc_t = (h_t.row, h_t.col)
+                    used_tiles.add(rc_t)
+                    all_placed.add(rc_t)
+                    if h_t.loadout.features.get("is_ranged", 0.0) >= 0.5:
+                        ranged_placed.add(rc_t)
+                    else:
+                        melee_placed.add(rc_t)
+                ran_transformer = True
+
     # Map each ground tile -> upstream incoming tile(s) where hitbox-blocked enemies actually stop!
     upstream_of_tile: dict[tuple[int, int], set[tuple[int, int]]] = {}
     for rt in ground_routes:
@@ -1325,7 +1379,7 @@ def recommend_tile_placements(
                     upstream_of_tile.setdefault(cur_rc_pt, set()).add(prev_rc)
                     prev_rc = cur_rc_pt
 
-    for mem in ordered:
+    for mem in ([] if ran_transformer else ordered):
         lo = mem.loadout
         f = lo.features
         is_ranged = f["is_ranged"] >= 0.5

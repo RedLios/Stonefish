@@ -6863,6 +6863,8 @@ def optimize_placements_with_simulator(
     redeploy_targets: dict[tuple[int, int], TilePlacementHint] | None = None,
     max_evals: int = 36,
     locked_rcs: set[tuple[int, int]] | None = None,
+    placement_model: Any | None = None,
+    use_placement_transformer: bool = True,
 ) -> PlacementOptimizationResult:
     """Iteratively refine operator tile positions, facing directions & deploy order via live battle simulation.
 
@@ -7376,6 +7378,82 @@ def optimize_placements_with_simulator(
             cur_best = lane_cand
             best_res = res_lane
             best_obj = _obj(res_lane)
+
+    # ------------------------------------------------------------------
+    # Neural-Guided Beam Search Candidates (Placement Policy & Value Transformer)
+    # Generates diverse multi-operator joint formations ranked by the Surrogate Value Head.
+    # ------------------------------------------------------------------
+    _pm_active: Any | None = None
+    if use_placement_transformer:
+        try:
+            from src.placement_transformer import get_default_placement_manager
+
+            _pm_cand = placement_model if placement_model is not None else get_default_placement_manager()
+            if _pm_cand is not None and _pm_cand.is_trained:
+                _pm_active = _pm_cand
+        except Exception:
+            _pm_active = None
+
+    def _build_transformer_beam_candidates(beam_width: int = 4) -> list[list[TilePlacementHint]]:
+        if _pm_active is None:
+            return []
+        from src.active_learner import RecommendedSquadMember
+
+        fixed_h = [h for h in cur_best if h.is_token or (h.row, h.col) in locked]
+        mov_ops = [h for h in cur_best if not h.is_token and (h.row, h.col) not in locked]
+        if not mov_ops:
+            return []
+        fixed_rcs = {(h.row, h.col) for h in fixed_h if not h.is_token}
+
+        mem_list: list[RecommendedSquadMember] = []
+        for h_m in mov_ops:
+            cid = h_m.loadout.operator.char_id
+            ph, lv = 2, 90
+            if eff_roster is not None and cid in eff_roster.entries:
+                ph = int(eff_roster.entries[cid].phase)
+                lv = int(eff_roster.entries[cid].level)
+            mem_list.append(
+                RecommendedSquadMember(
+                    loadout=h_m.loadout,
+                    phase=ph,
+                    level=lv,
+                    spec_cost=0.0,
+                    primary_gate_idx=0,
+                    primary_gate_name="",
+                    synergy_scale=1.0,
+                    role_tag=h_m.role_tag or "근거리/딜러",
+                )
+            )
+        try:
+            beams = _pm_active.generate_beam_operator_placements(
+                stage,
+                mem_list,
+                beam_width=max(2, int(beam_width)),
+            )
+        except Exception:
+            return []
+
+        built_beams: list[list[TilePlacementHint]] = []
+        for bm in beams:
+            if any((h.row, h.col) in fixed_rcs for h in bm.hints):
+                continue
+            combined = fixed_h + list(bm.hints)
+            ordered_b = compute_default_deploy_order(stage, combined, level_json=level_json, roster=eff_roster)
+            built_beams.append(ordered_b)
+        return built_beams
+
+    if _pm_active is not None and not (best_res.cleared and best_res.stars >= 3) and evals < max_evals:
+        for bm_cand in _build_transformer_beam_candidates(beam_width=4)[:3]:
+            if evals >= max_evals or (best_res.cleared and best_res.stars >= 3):
+                break
+            if _layout_sig(bm_cand) in evaluated_sigs:
+                continue
+            r_bm = _fast_eval(bm_cand)
+            evals += 1
+            if _obj(r_bm) > best_obj:
+                cur_best = bm_cand
+                best_res = r_bm
+                best_obj = _obj(r_bm)
 
     # ------------------------------------------------------------------
     # General Temporal-Lane Clustering & Phased Tactical Retreat Candidates
@@ -8024,7 +8102,7 @@ def optimize_placements_with_simulator(
     if best_res.cleared:
         phase2_cap = max(max_evals, evals + 14)
 
-        # (2a) Try completely distinct full-board alternative formations (forward spawn-cut & midfield crossfire)
+        # (2a) Try completely distinct full-board alternative formations (forward spawn-cut, midfield & neural beams)
         for z_mode in ("forward", "mid"):
             if evals >= phase2_cap:
                 break
@@ -8035,6 +8113,17 @@ def optimize_placements_with_simulator(
             evals += 1
             if _obj(r_alt) > best_obj:
                 cur_best, best_res, best_obj = alt_cand, r_alt, _obj(r_alt)
+
+        if _pm_active is not None and evals < phase2_cap:
+            for bm_alt in _build_transformer_beam_candidates(beam_width=4)[:2]:
+                if evals >= phase2_cap:
+                    break
+                if _layout_sig(bm_alt) in evaluated_sigs:
+                    continue
+                r_bm_alt = _fast_eval(bm_alt)
+                evals += 1
+                if _obj(r_bm_alt) > best_obj:
+                    cur_best, best_res, best_obj = bm_alt, r_bm_alt, _obj(r_bm_alt)
 
         # Forward-weighted tile heat map (strongly rewards tiles close to enemy spawns!)
         fwd_heat: dict[tuple[int, int], float] = {

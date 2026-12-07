@@ -23,6 +23,8 @@ CONTRIBUTOR_TRUST_FILE = RECORDS_DIR / "contributor_trust.json"
 LOCAL_PROFILE_FILE = RECORDS_DIR / "local_profile.json"
 USER_ROSTER_FILE = RECORDS_DIR / "user_roster.json"
 SIMPLEX_MODEL_FILE = RECORDS_DIR / "simplex_transformer.pt"
+PLACEMENT_MODEL_FILE = RECORDS_DIR / "placement_transformer.pt"
+PLACEMENT_DATASET_FILE = RECORDS_DIR / "placement_dataset.jsonl"
 
 OPERATORS_ARTIFACT = ARTIFACTS_DIR / "operators.json"
 VECTORS_ARTIFACT = ARTIFACTS_DIR / "vectors.npz"
