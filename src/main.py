@@ -1206,6 +1206,32 @@ def _cmd_sync_portraits(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sync_icons(args: argparse.Namespace) -> int:
+    from src.unit_icons import sync_unit_icons
+
+    inc_allies = not bool(args.enemies_only)
+    inc_enemies = not bool(args.allies_only)
+    print("ArknightsGameResource 인게임 아바타/적 아이콘 로컬 동기화 시작...")
+
+    def _prog(done: int, tot: int, new_c: int, reuse_c: int, fail_c: int) -> None:
+        print(f"  [{done}/{tot}] 신규={new_c}, 캐시재사용={reuse_c}, 미존재/실패={fail_c}", flush=True)
+
+    summary = sync_unit_icons(
+        include_allies=inc_allies,
+        include_enemies=inc_enemies,
+        workers=int(args.workers),
+        force=bool(args.force),
+        progress_cb=_prog,
+    )
+    print(
+        f"[UNIT ICONS SYNCED] total={summary.total_requested} "
+        f"(allies={summary.ally_count}, enemies={summary.enemy_count}) | "
+        f"new={summary.newly_downloaded}, reused={summary.reused_count}, missing={summary.failed_count} | "
+        f"time={summary.elapsed_sec:.1f}s -> {summary.avatar_dir}, {summary.enemy_dir}"
+    )
+    return 0
+
+
 def _cmd_train_placement(args: argparse.Namespace) -> int:
     from src.active_learner import CURATED_BENCHMARK_CODES
     from src.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
@@ -1635,6 +1661,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_port.add_argument("--keep-png", action="store_true", help="원본 초상화 PNG를 data/portraits/에 함께 캐시")
     p_port.set_defaults(func=_cmd_sync_portraits)
+
+    p_icons = sub.add_parser(
+        "sync-icons",
+        help="맵 뷰어용 인게임 오퍼레이터·소환물·적 아이콘 PNG를 로컬 data/에 일괄 사전 다운로드",
+    )
+    p_icons.add_argument("--allies-only", action="store_true", help="아군(오퍼레이터·소환물) 아이콘만 동기화")
+    p_icons.add_argument("--enemies-only", action="store_true", help="적 유닛 아이콘만 동기화")
+    p_icons.add_argument("--workers", type=int, default=12, help="병렬 다운로드 워커 수 (기본 12)")
+    p_icons.add_argument("--force", action="store_true", help="이미 캐시된 아이콘도 다시 다운로드")
+    p_icons.set_defaults(func=_cmd_sync_icons)
 
     p_tp = sub.add_parser(
         "train-placement",

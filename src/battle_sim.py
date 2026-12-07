@@ -258,6 +258,7 @@ class SimFrameEnemy:
     is_stealth: bool
     name: str
     is_reviving: bool = False
+    enemy_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -281,6 +282,7 @@ class SimFrameAlly:
     ammo_left: int = 0
     ammo_max: int = 0
     is_infinite_active: bool = False
+    icon_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -3846,6 +3848,7 @@ def simulate_stage_battle(
                 is_stealth=e.spec.is_stealth,
                 name=e.spec.name,
                 is_reviving=(e.revive_invuln > 0.0),
+                enemy_id=e.spec.enemy_id,
             )
             for e in enemies
             if e.alive and not e.invisible
@@ -3879,6 +3882,14 @@ def simulate_stage_battle(
                 sk_r = 1.0
             else:
                 sk_r = 0.0
+            a_icon_id = a.hint.loadout.operator.char_id
+            if a.is_token:
+                tok_m = next(
+                    (t for t in a.hint.loadout.operator.tokens if t.name == a.hint.token_name),
+                    a.hint.loadout.operator.tokens[0] if a.hint.loadout.operator.tokens else None,
+                )
+                if tok_m is not None:
+                    a_icon_id = tok_m.token_id
             fr_a_list.append(
                 SimFrameAlly(
                     col=a.hint.col,
@@ -3900,6 +3911,7 @@ def simulate_stage_battle(
                     ammo_left=a.ammo_left,
                     ammo_max=a.ammo_max if a.is_ammo_skill else 0,
                     is_infinite_active=a.infinite_on,
+                    icon_id=a_icon_id,
                 )
             )
         fr_a = tuple(fr_a_list)

@@ -39,6 +39,7 @@ from src.stage import (
     StageRoutePreview,
     StageTileCell,
 )
+from src.unit_icons import UnitIconCache, get_default_unit_icon_cache
 
 # Fallback Korean tile metadata (overridden by official `stage_table.json["tileInfo"]`)
 TILE_CATALOG: dict[str, tuple[str, str]] = {
@@ -1861,6 +1862,126 @@ class AiPlacementOverlay:
     range_summary: str = ""
     is_token: bool = False
     owner_rc: tuple[int, int] | None = None
+    icon_id: str = ""
+
+
+class _UnitIconPixmapStore:
+    """In-memory QPixmap cache layered over headless `UnitIconCache` (non-blocking during paintEvent)."""
+
+    def __init__(self, disk_cache: UnitIconCache):
+        self.disk_cache = disk_cache
+        self._pixmaps: dict[tuple[str, str], QPixmap | None] = {}
+
+    def invalidate(self, icon_id: str, kind: str) -> None:
+        self._pixmaps.pop((kind, icon_id), None)
+
+    def clear(self) -> None:
+        self._pixmaps.clear()
+
+    def get_pixmap(
+        self,
+        icon_id: str,
+        kind: str = "ally",
+        *,
+        fetch_if_missing: bool = True,
+    ) -> QPixmap | None:
+        if not icon_id:
+            return None
+        norm_kind = "enemy" if kind == "enemy" else "ally"
+        key = (norm_kind, icon_id)
+        if key in self._pixmaps:
+            return self._pixmaps[key]
+        path = self.disk_cache.get_cached_path(icon_id, norm_kind, fetch_if_missing=fetch_if_missing)
+        if path is None:
+            return None
+        pix = QPixmap(str(path))
+        if pix.isNull():
+            self._pixmaps[key] = None
+            return None
+        self._pixmaps[key] = pix
+        return pix
+
+
+def _draw_clipped_unit_icon(
+    painter: QPainter,
+    center: QPointF,
+    rx: float,
+    ry: float,
+    pixmap: QPixmap,
+    border_pen: QPen,
+    *,
+    is_diamond: bool = False,
+    opacity: float = 1.0,
+) -> None:
+    """Draw a unit PNG icon aspect-filled inside a circular or diamond 3D badge with a crisp border."""
+    clip_path = QPainterPath()
+    if is_diamond:
+        poly = QPolygonF(
+            [
+                QPointF(center.x(), center.y() - ry),
+                QPointF(center.x() + rx, center.y()),
+                QPointF(center.x(), center.y() + ry),
+                QPointF(center.x() - rx, center.y()),
+            ]
+        )
+        clip_path.addPolygon(poly)
+        clip_path.closeSubpath()
+    else:
+        clip_path.addEllipse(center, rx, ry)
+
+    # Dark backing + clipped aspect-fill icon
+    painter.save()
+    if opacity < 0.999:
+        painter.setOpacity(opacity)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(15, 23, 42, 240))
+    painter.drawPath(clip_path)
+
+    painter.setClipPath(clip_path)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    pw, ph = max(1, pixmap.width()), max(1, pixmap.height())
+    target_w = rx * 2.0
+    target_h = ry * 2.0
+    scale = max(target_w / pw, target_h / ph)
+    dw = pw * scale
+    dh = ph * scale
+    dest = QRectF(center.x() - dw * 0.5, center.y() - dh * 0.5, dw, dh)
+    painter.drawPixmap(dest, pixmap, QRectF(0.0, 0.0, float(pw), float(ph)))
+    painter.restore()
+
+    # Crisp outer ring on top of clipped avatar
+    painter.save()
+    painter.setBrush(Qt.NoBrush)
+    painter.setPen(border_pen)
+    if is_diamond:
+        painter.drawPath(clip_path)
+    else:
+        painter.drawEllipse(center, rx, ry)
+    painter.restore()
+
+
+def _draw_rim_direction_pointer(
+    painter: QPainter,
+    center: QPointF,
+    rx: float,
+    ry: float,
+    vx: float,
+    vy: float,
+    accent: QColor,
+) -> None:
+    """Draw a crisp directional triangle protruding from the outer rim of an avatar badge."""
+    base_x = center.x() + vx * (rx * 0.88)
+    base_y = center.y() + vy * (ry * 0.88)
+    tip_len = max(5.0, min(rx, ry) * 0.44)
+    half_w = max(3.6, min(rx, ry) * 0.30)
+    tip = QPointF(base_x + vx * tip_len, base_y + vy * tip_len)
+    left = QPointF(base_x - vy * half_w, base_y + vx * half_w)
+    right = QPointF(base_x + vy * half_w, base_y - vx * half_w)
+    painter.save()
+    painter.setBrush(accent.lighter(130))
+    painter.setPen(QPen(QColor("#0f172a"), 1.0))
+    painter.drawPolygon(QPolygonF([tip, left, right]))
+    painter.restore()
 
 
 def _coerce_ai_overlay(item: AiPlacementOverlay | tuple) -> AiPlacementOverlay:
@@ -1894,6 +2015,7 @@ def _draw_ai_placement_markers(
     *,
     selected_rc: tuple[int, int] | None = None,
     range_display_mode: str = "smart",  # "smart" | "focused" | "off"
+    icon_store: _UnitIconPixmapStore | None = None,
 ) -> None:
     """Draw real Arknights attack & skill range tile grids plus elevated operator badges in 3D."""
     if not ai_placements:
@@ -2010,47 +2132,65 @@ def _draw_ai_placement_markers(
 
         rad = max(7.5, cam.approx_cell_px * ((0.25 if is_foc else 0.22) if ov.is_token else (0.29 if is_foc else 0.26)))
         disc_c = cam.tile_pt(mc + 0.5, mr + 0.5, mz + (0.12 if ov.is_token else 0.14))
-        painter.setBrush(QColor(15, 23, 42, 240))
-        painter.setPen(QPen(QColor("#ffffff") if is_foc else accent, 2.7 if is_foc else 2.1))
-        if ov.is_token:
-            # Distinct 3D diamond badge for summons / traps / support devices
-            dia = QPolygonF(
-                [
-                    QPointF(disc_c.x(), disc_c.y() - rad * 1.05),
-                    QPointF(disc_c.x() + rad * 1.10, disc_c.y()),
-                    QPointF(disc_c.x(), disc_c.y() + rad * 1.05),
-                    QPointF(disc_c.x() - rad * 1.10, disc_c.y()),
-                ]
+        icon_pix = icon_store.get_pixmap(ov.icon_id, "ally") if (icon_store is not None and ov.icon_id) else None
+        border_pen = QPen(QColor("#ffffff") if is_foc else accent, 2.7 if is_foc else 2.2)
+
+        if icon_pix is not None:
+            icon_rad = max(10.0, cam.approx_cell_px * ((0.30 if is_foc else 0.27) if ov.is_token else (0.37 if is_foc else 0.34)))
+            rx = icon_rad * (1.12 if ov.is_token else 1.0)
+            ry = icon_rad * (1.06 if ov.is_token else 0.90)
+            _draw_clipped_unit_icon(
+                painter,
+                disc_c,
+                rx,
+                ry,
+                icon_pix,
+                border_pen,
+                is_diamond=ov.is_token,
             )
-            painter.drawPolygon(dia)
+            _draw_rim_direction_pointer(painter, disc_c, rx, ry, vx, vy, accent)
         else:
-            painter.drawEllipse(disc_c, rad, rad * 0.86)
+            painter.setBrush(QColor(15, 23, 42, 240))
+            painter.setPen(border_pen)
+            if ov.is_token:
+                # Distinct 3D diamond badge for summons / traps / support devices
+                dia = QPolygonF(
+                    [
+                        QPointF(disc_c.x(), disc_c.y() - rad * 1.05),
+                        QPointF(disc_c.x() + rad * 1.10, disc_c.y()),
+                        QPointF(disc_c.x(), disc_c.y() + rad * 1.05),
+                        QPointF(disc_c.x() - rad * 1.10, disc_c.y()),
+                    ]
+                )
+                painter.drawPolygon(dia)
+            else:
+                painter.drawEllipse(disc_c, rad, rad * 0.86)
 
-        # Facing arrow inside badge
-        arrow_scale = 0.20 if ov.is_token else 0.25
-        a_tip = cam.tile_pt(mc + 0.5 + vx * arrow_scale, mr + 0.5 + vy * arrow_scale, mz + 0.15)
-        a_l = cam.tile_pt(mc + 0.5 - vx * 0.10 - vy * 0.13, mr + 0.5 - vy * 0.10 + vx * 0.13, mz + 0.15)
-        a_r = cam.tile_pt(mc + 0.5 - vx * 0.10 + vy * 0.13, mr + 0.5 - vy * 0.10 - vx * 0.13, mz + 0.15)
-        painter.setBrush(accent.lighter(135))
-        painter.setPen(Qt.NoPen)
-        painter.drawPolygon(QPolygonF([a_tip, a_l, a_r]))
+            # Facing arrow inside badge
+            arrow_scale = 0.20 if ov.is_token else 0.25
+            a_tip = cam.tile_pt(mc + 0.5 + vx * arrow_scale, mr + 0.5 + vy * arrow_scale, mz + 0.15)
+            a_l = cam.tile_pt(mc + 0.5 - vx * 0.10 - vy * 0.13, mr + 0.5 - vy * 0.10 + vx * 0.13, mz + 0.15)
+            a_r = cam.tile_pt(mc + 0.5 - vx * 0.10 + vy * 0.13, mr + 0.5 - vy * 0.10 - vx * 0.13, mz + 0.15)
+            painter.setBrush(accent.lighter(135))
+            painter.setPen(Qt.NoPen)
+            painter.drawPolygon(QPolygonF([a_tip, a_l, a_r]))
 
-        # Floating crisp dark-glass name pill positioned cleanly above the badge rim
-        tw = fm.horizontalAdvance(ov.label)
-        th = fm.height()
-        pad_x, pad_y = 5.0, 2.0
-        pill_h = th + pad_y * 2.0
-        pill_rect = QRectF(
-            disc_c.x() - tw * 0.5 - pad_x,
-            disc_c.y() - rad * 1.05 - pill_h - 3.0,
-            tw + pad_x * 2.0,
-            pill_h,
-        )
-        painter.setBrush(QColor(11, 17, 27, 235))
-        painter.setPen(QPen(QColor("#ffffff") if is_foc else accent, 1.7 if is_foc else 1.2))
-        painter.drawRoundedRect(pill_rect, 4.0, 4.0)
-        painter.setPen(accent.lighter(145) if ov.is_token else QColor("#f8fafc"))
-        painter.drawText(pill_rect, Qt.AlignCenter, ov.label)
+            # Floating crisp dark-glass name pill (text fallback when no icon image is available)
+            tw = fm.horizontalAdvance(ov.label)
+            th = fm.height()
+            pad_x, pad_y = 5.0, 2.0
+            pill_h = th + pad_y * 2.0
+            pill_rect = QRectF(
+                disc_c.x() - tw * 0.5 - pad_x,
+                disc_c.y() - rad * 1.05 - pill_h - 3.0,
+                tw + pad_x * 2.0,
+                pill_h,
+            )
+            painter.setBrush(QColor(11, 17, 27, 235))
+            painter.setPen(QPen(QColor("#ffffff") if is_foc else accent, 1.7 if is_foc else 1.2))
+            painter.drawRoundedRect(pill_rect, 4.0, 4.0)
+            painter.setPen(accent.lighter(145) if ov.is_token else QColor("#f8fafc"))
+            painter.drawText(pill_rect, Qt.AlignCenter, ov.label)
 
 
 def _build_static_map_cache(
@@ -2069,6 +2209,7 @@ def _build_static_map_cache(
     ai_placements: tuple[AiPlacementOverlay, ...] = (),
     range_display_mode: str = "smart",
     pattern_highlights: tuple[tuple[int, int], ...] = (),
+    icon_store: _UnitIconPixmapStore | None = None,
 ) -> _StaticMapCache:
     """Render static ground layer & static foreground highland/cube layer into two QPixmaps."""
     bounds = QRectF(0.0, 0.0, float(width), float(height))
@@ -2297,6 +2438,7 @@ def _build_static_map_cache(
             ai_placements,
             selected_rc=selected_rc,
             range_display_mode=range_display_mode,
+            icon_store=icon_store,
         )
 
     if pattern_highlights:
@@ -2329,6 +2471,7 @@ def _draw_sim_frame_overlay(
     *,
     selected_rc: tuple[int, int] | None = None,
     range_display_mode: str = "smart",
+    icon_store: _UnitIconPixmapStore | None = None,
 ) -> None:
     """Render live 3D battle simulation: deployed ally attack/skill ranges, units, enemies & HUD.
 
@@ -2453,46 +2596,64 @@ def _draw_sim_frame_overlay(
                     sz = cache.elev_cache.get((sr, sc), 0.0) + 0.024
                     painter.drawPolygon(cam.tile_quad(sc, sr, sz, inset=0.06))
 
+        a_icon_id = str(getattr(a, "icon_id", "") or (ov.icon_id if ov is not None else ""))
+        ally_pix = icon_store.get_pixmap(a_icon_id, "ally") if (icon_store is not None and a_icon_id) else None
+        cur_ally_r = max(11.5, cpx * (0.29 if a.is_token else 0.34)) if ally_pix is not None else ally_r
+
         if a.skill_active:
             glow_c = QColor("#fbbf24") if a.is_token else QColor("#38bdf8")
             painter.setBrush(QColor(glow_c.red(), glow_c.green(), glow_c.blue(), 55))
             painter.setPen(QPen(glow_c, 2.8))
-            painter.drawEllipse(pt, ally_r * 1.32, ally_r * 1.14)
+            painter.drawEllipse(pt, cur_ally_r * 1.28, cur_ally_r * 1.12)
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor(255, 255, 255, 200), 1.2))
-            painter.drawEllipse(pt, ally_r * 1.10, ally_r * 0.94)
+            painter.drawEllipse(pt, cur_ally_r * 1.08, cur_ally_r * 0.94)
 
-        # Operator circle badge vs Summon/Trap diamond badge
-        if a.is_token:
-            dr = ally_r * 0.90
-            diamond = QPolygonF(
-                [
-                    QPointF(pt.x(), pt.y() - dr),
-                    QPointF(pt.x() + dr * 1.08, pt.y()),
-                    QPointF(pt.x(), pt.y() + dr),
-                    QPointF(pt.x() - dr * 1.08, pt.y()),
-                ]
+        # Operator circle badge vs Summon/Trap diamond badge (in-game icon when available, text fallback otherwise)
+        if ally_pix is not None:
+            rx = cur_ally_r * (1.10 if a.is_token else 1.0)
+            ry = cur_ally_r * (1.04 if a.is_token else 0.90)
+            _draw_clipped_unit_icon(
+                painter,
+                pt,
+                rx,
+                ry,
+                ally_pix,
+                QPen(accent, 2.3),
+                is_diamond=a.is_token,
             )
-            painter.setBrush(QColor("#0b1322"))
-            painter.setPen(QPen(accent, 2.2))
-            painter.drawPolygon(diamond)
+            _draw_rim_direction_pointer(painter, pt, rx, ry, vx, vy, accent)
         else:
-            painter.setBrush(QColor("#0f172a"))
-            painter.setPen(QPen(accent, 2.3))
-            painter.drawEllipse(pt, ally_r, ally_r * 0.86)
+            if a.is_token:
+                dr = ally_r * 0.90
+                diamond = QPolygonF(
+                    [
+                        QPointF(pt.x(), pt.y() - dr),
+                        QPointF(pt.x() + dr * 1.08, pt.y()),
+                        QPointF(pt.x(), pt.y() + dr),
+                        QPointF(pt.x() - dr * 1.08, pt.y()),
+                    ]
+                )
+                painter.setBrush(QColor("#0b1322"))
+                painter.setPen(QPen(accent, 2.2))
+                painter.drawPolygon(diamond)
+            else:
+                painter.setBrush(QColor("#0f172a"))
+                painter.setPen(QPen(accent, 2.3))
+                painter.drawEllipse(pt, ally_r, ally_r * 0.86)
 
-        # Directional chevron inside badge
-        arrow_tip = cam.tile_pt(ac + 0.5 + vx * 0.22, ar + 0.5 + vy * 0.22, az + 0.01)
-        arrow_l = cam.tile_pt(ac + 0.5 - vx * 0.10 - vy * 0.15, ar + 0.5 - vy * 0.10 + vx * 0.15, az + 0.01)
-        arrow_r = cam.tile_pt(ac + 0.5 - vx * 0.10 + vy * 0.15, ar + 0.5 - vy * 0.10 - vx * 0.15, az + 0.01)
-        painter.setBrush(accent.lighter(125))
-        painter.setPen(Qt.NoPen)
-        painter.drawPolygon(QPolygonF([arrow_tip, arrow_l, arrow_r]))
+            # Directional chevron inside badge
+            arrow_tip = cam.tile_pt(ac + 0.5 + vx * 0.22, ar + 0.5 + vy * 0.22, az + 0.01)
+            arrow_l = cam.tile_pt(ac + 0.5 - vx * 0.10 - vy * 0.15, ar + 0.5 - vy * 0.10 + vx * 0.15, az + 0.01)
+            arrow_r = cam.tile_pt(ac + 0.5 - vx * 0.10 + vy * 0.15, ar + 0.5 - vy * 0.10 - vx * 0.15, az + 0.01)
+            painter.setBrush(accent.lighter(125))
+            painter.setPen(Qt.NoPen)
+            painter.drawPolygon(QPolygonF([arrow_tip, arrow_l, arrow_r]))
 
         # Ally HP bar below badge
         hp_ratio = max(0.0, min(1.0, float(a.hp_ratio)))
         bx = pt.x() - bar_w * 0.5
-        by = pt.y() + ally_r * 0.90
+        by = pt.y() + cur_ally_r * 0.92
         painter.setPen(QPen(QColor("#0f172a"), 1.0))
         painter.setBrush(QColor(15, 23, 42, 230))
         painter.drawRoundedRect(QRectF(bx, by, bar_w, bar_h), 1.5, 1.5)
@@ -2599,22 +2760,39 @@ def _draw_sim_frame_overlay(
                 painter.setPen(QPen(QColor("#e0f2fe"), 0.9))
                 painter.drawEllipse(QPointF(ox, oy), 2.8, 2.8)
 
-        # Compact nameplate pill above badge with deploy order number (#1, #2...)
+        # Compact nameplate pill above badge ONLY as text fallback when icon image is missing;
+        # when icon is shown, render only a minimal deploy-order chip (#1, #2...) on the rim corner.
         d_ord = int(getattr(a, "deploy_order", 0))
-        short_lbl = str(getattr(a, "label", "") or "")[:9]
-        tag_lbl = f"#{d_ord} {short_lbl}" if (d_ord > 0 and not a.is_token) else short_lbl
-        if tag_lbl:
-            painter.setFont(lbl_font)
-            fm = painter.fontMetrics()
-            tw = fm.horizontalAdvance(tag_lbl) + 8
-            th = fm.height() + 2
-            lx = pt.x() - tw * 0.5
-            ly = pt.y() - ally_r * 1.10 - th - 1
-            painter.setBrush(QColor(15, 23, 42, 215))
-            painter.setPen(QPen(accent, 1.0))
-            painter.drawRoundedRect(QRectF(lx, ly, tw, th), 3.0, 3.0)
-            painter.setPen(QColor("#f8fafc"))
-            painter.drawText(QRectF(lx, ly, tw, th), Qt.AlignCenter, tag_lbl)
+        if ally_pix is not None:
+            if d_ord > 0 and not a.is_token:
+                ord_txt = f"#{d_ord}"
+                ord_font = QFont("Malgun Gothic", 7, QFont.Bold)
+                painter.setFont(ord_font)
+                ofm = painter.fontMetrics()
+                ow = ofm.horizontalAdvance(ord_txt) + 6
+                oh = ofm.height() + 1
+                ox = pt.x() - cur_ally_r * 0.95
+                oy = pt.y() - cur_ally_r * 0.95
+                painter.setBrush(QColor(15, 23, 42, 230))
+                painter.setPen(QPen(accent, 1.0))
+                painter.drawRoundedRect(QRectF(ox, oy, ow, oh), 3.0, 3.0)
+                painter.setPen(QColor("#f8fafc"))
+                painter.drawText(QRectF(ox, oy, ow, oh), Qt.AlignCenter, ord_txt)
+        else:
+            short_lbl = str(getattr(a, "label", "") or "")[:9]
+            tag_lbl = f"#{d_ord} {short_lbl}" if (d_ord > 0 and not a.is_token) else short_lbl
+            if tag_lbl:
+                painter.setFont(lbl_font)
+                fm = painter.fontMetrics()
+                tw = fm.horizontalAdvance(tag_lbl) + 8
+                th = fm.height() + 2
+                lx = pt.x() - tw * 0.5
+                ly = pt.y() - ally_r * 1.10 - th - 1
+                painter.setBrush(QColor(15, 23, 42, 215))
+                painter.setPen(QPen(accent, 1.0))
+                painter.drawRoundedRect(QRectF(lx, ly, tw, th), 3.0, 3.0)
+                painter.setPen(QColor("#f8fafc"))
+                painter.drawText(QRectF(lx, ly, tw, th), Qt.AlignCenter, tag_lbl)
 
     # 3) Live moving enemies sorted back-to-front by row
     sorted_enemies = sorted(enemies, key=lambda en: (1 if en.is_fly else 0, float(en.row), float(en.col)))
@@ -2629,6 +2807,9 @@ def _draw_sim_frame_overlay(
         ic = max(0, min(cache.cols - 1, int(round(ec))))
         base_z = cache.elev_cache.get((ir, ic), 0.0)
 
+        e_icon_id = str(getattr(en, "enemy_id", "") or "")
+        enemy_pix = icon_store.get_pixmap(e_icon_id, "enemy") if (icon_store is not None and e_icon_id) else None
+
         if en.is_fly:
             # Ground shadow + vertical tether for flying drones
             sh_pt = cam.tile_pt(ec + 0.5, er + 0.5, 0.02)
@@ -2640,56 +2821,98 @@ def _draw_sim_frame_overlay(
             painter.setPen(QPen(QColor(56, 189, 248, 110), 1.1, Qt.DotLine))
             painter.drawLine(sh_pt, ept)
 
-            rad = max(7.0, cpx * 0.18)
-            diamond = QPolygonF(
-                [
-                    QPointF(ept.x(), ept.y() - rad),
-                    QPointF(ept.x() + rad * 1.15, ept.y()),
-                    QPointF(ept.x(), ept.y() + rad * 0.85),
-                    QPointF(ept.x() - rad * 1.15, ept.y()),
-                ]
-            )
-            painter.setBrush(QColor(239, 68, 68, 220))
-            painter.setPen(QPen(QColor("#38bdf8"), 1.8))
-            painter.drawPolygon(diamond)
-        elif en.is_boss:
-            ept = cam.tile_pt(ec + 0.5, er + 0.5, base_z + 0.20)
-            rad = max(10.5, cpx * 0.27)
-            # Golden Boss outer aura + crimson core
-            painter.setBrush(QColor(245, 158, 11, 55))
-            painter.setPen(QPen(QColor("#fbbf24"), 2.4))
-            painter.drawEllipse(ept, rad * 1.32, rad * 1.12)
-            painter.setBrush(QColor("#b91c1c"))
-            painter.setPen(QPen(QColor("#fde68a"), 2.0))
-            painter.drawEllipse(ept, rad, rad * 0.86)
-            # Boss crown/diamond center
-            cr = rad * 0.42
-            painter.setBrush(QColor("#fef08a"))
-            painter.setPen(Qt.NoPen)
-            painter.drawPolygon(
-                QPolygonF(
+            if enemy_pix is not None:
+                rad = max(9.5, cpx * 0.24)
+                _draw_clipped_unit_icon(
+                    painter,
+                    ept,
+                    rad * 1.12,
+                    rad * 0.98,
+                    enemy_pix,
+                    QPen(QColor("#38bdf8"), 2.0),
+                    is_diamond=True,
+                    opacity=0.65 if en.is_stealth else 1.0,
+                )
+            else:
+                rad = max(7.0, cpx * 0.18)
+                diamond = QPolygonF(
                     [
-                        QPointF(ept.x(), ept.y() - cr),
-                        QPointF(ept.x() + cr, ept.y()),
-                        QPointF(ept.x(), ept.y() + cr),
-                        QPointF(ept.x() - cr, ept.y()),
+                        QPointF(ept.x(), ept.y() - rad),
+                        QPointF(ept.x() + rad * 1.15, ept.y()),
+                        QPointF(ept.x(), ept.y() + rad * 0.85),
+                        QPointF(ept.x() - rad * 1.15, ept.y()),
                     ]
                 )
-            )
+                painter.setBrush(QColor(239, 68, 68, 220))
+                painter.setPen(QPen(QColor("#38bdf8"), 1.8))
+                painter.drawPolygon(diamond)
+        elif en.is_boss:
+            ept = cam.tile_pt(ec + 0.5, er + 0.5, base_z + 0.20)
+            rad = max(13.0, cpx * 0.33) if enemy_pix is not None else max(10.5, cpx * 0.27)
+            # Golden Boss outer aura
+            painter.setBrush(QColor(245, 158, 11, 55))
+            painter.setPen(QPen(QColor("#fbbf24"), 2.4))
+            painter.drawEllipse(ept, rad * 1.24, rad * 1.08)
+            if enemy_pix is not None:
+                _draw_clipped_unit_icon(
+                    painter,
+                    ept,
+                    rad,
+                    rad * 0.90,
+                    enemy_pix,
+                    QPen(QColor("#fde68a"), 2.2),
+                    is_diamond=False,
+                    opacity=0.68 if en.is_stealth else 1.0,
+                )
+            else:
+                painter.setBrush(QColor("#b91c1c"))
+                painter.setPen(QPen(QColor("#fde68a"), 2.0))
+                painter.drawEllipse(ept, rad, rad * 0.86)
+                # Boss crown/diamond center
+                cr = rad * 0.42
+                painter.setBrush(QColor("#fef08a"))
+                painter.setPen(Qt.NoPen)
+                painter.drawPolygon(
+                    QPolygonF(
+                        [
+                            QPointF(ept.x(), ept.y() - cr),
+                            QPointF(ept.x() + cr, ept.y()),
+                            QPointF(ept.x(), ept.y() + cr),
+                            QPointF(ept.x() - cr, ept.y()),
+                        ]
+                    )
+                )
         else:
             ept = cam.tile_pt(ec + 0.5, er + 0.5, base_z + 0.14)
-            rad = max(5.5, cpx * 0.155)
+            rad = max(9.5, cpx * 0.23) if enemy_pix is not None else max(5.5, cpx * 0.155)
             # Subtle ground drop shadow
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(0, 0, 0, 100))
             painter.drawEllipse(QPointF(ept.x() + 1.5, ept.y() + rad * 0.65), rad * 0.9, rad * 0.45)
-            if en.is_stealth:
-                painter.setBrush(QColor(147, 51, 234, 155))
-                painter.setPen(QPen(QColor("#e9d5ff"), 1.6, Qt.DashLine))
+            if enemy_pix is not None:
+                e_pen = (
+                    QPen(QColor("#e9d5ff"), 1.8, Qt.DashLine)
+                    if en.is_stealth
+                    else QPen(QColor("#f87171"), 1.8)
+                )
+                _draw_clipped_unit_icon(
+                    painter,
+                    ept,
+                    rad,
+                    rad * 0.90,
+                    enemy_pix,
+                    e_pen,
+                    is_diamond=False,
+                    opacity=0.62 if en.is_stealth else 1.0,
+                )
             else:
-                painter.setBrush(QColor("#dc2626"))
-                painter.setPen(QPen(QColor("#fecaca"), 1.5))
-            painter.drawEllipse(ept, rad, rad * 0.85)
+                if en.is_stealth:
+                    painter.setBrush(QColor(147, 51, 234, 155))
+                    painter.setPen(QPen(QColor("#e9d5ff"), 1.6, Qt.DashLine))
+                else:
+                    painter.setBrush(QColor("#dc2626"))
+                    painter.setPen(QPen(QColor("#fecaca"), 1.5))
+                painter.drawEllipse(ept, rad, rad * 0.85)
 
         # Enemy HP bar right above marker (white/gold pulsing invulnerable ring during Phase 2 revive)
         is_rev = bool(getattr(en, "is_reviving", False))
@@ -2715,19 +2938,35 @@ def _draw_sim_frame_overlay(
             painter.setBrush(QColor("#f59e0b") if en.is_boss else QColor("#f87171"))
             painter.drawRect(QRectF(eb_x + 0.7, eb_y + 0.7, max(1.0, (eb_w - 1.4) * e_hp), max(1.0, eb_h - 1.4)))
 
-        if en.is_boss and en.name:
-            painter.setFont(boss_font)
-            fm = painter.fontMetrics()
-            lbl = en.name[:10]
-            tw = fm.horizontalAdvance(lbl) + 10
-            th = fm.height() + 3
-            lx = ept.x() - tw * 0.5
-            ly = eb_y - th - 2
-            painter.setBrush(QColor(127, 29, 29, 225))
-            painter.setPen(QPen(QColor("#fbbf24"), 1.0))
-            painter.drawRoundedRect(QRectF(lx, ly, tw, th), 3.0, 3.0)
-            painter.setPen(QColor("#fef08a"))
-            painter.drawText(QRectF(lx, ly, tw, th), Qt.AlignCenter, lbl)
+        # Text nameplate fallback ONLY when enemy icon image is unavailable
+        if enemy_pix is None and en.name:
+            if en.is_boss:
+                painter.setFont(boss_font)
+                fm = painter.fontMetrics()
+                lbl = en.name[:10]
+                tw = fm.horizontalAdvance(lbl) + 10
+                th = fm.height() + 3
+                lx = ept.x() - tw * 0.5
+                ly = eb_y - th - 2
+                painter.setBrush(QColor(127, 29, 29, 225))
+                painter.setPen(QPen(QColor("#fbbf24"), 1.0))
+                painter.drawRoundedRect(QRectF(lx, ly, tw, th), 3.0, 3.0)
+                painter.setPen(QColor("#fef08a"))
+                painter.drawText(QRectF(lx, ly, tw, th), Qt.AlignCenter, lbl)
+            elif cpx >= 34.0:
+                en_font = QFont("Malgun Gothic", 7, QFont.Bold)
+                painter.setFont(en_font)
+                fm = painter.fontMetrics()
+                lbl = en.name[:6]
+                tw = fm.horizontalAdvance(lbl) + 6
+                th = fm.height() + 1
+                lx = ept.x() - tw * 0.5
+                ly = eb_y - th - 1.5
+                painter.setBrush(QColor(69, 10, 10, 210))
+                painter.setPen(QPen(QColor("#f87171"), 0.9))
+                painter.drawRoundedRect(QRectF(lx, ly, tw, th), 2.5, 2.5)
+                painter.setPen(QColor("#fee2e2"))
+                painter.drawText(QRectF(lx, ly, tw, th), Qt.AlignCenter, lbl)
 
     # 3.5) Enemy Splash / AoE Blast Rings (3D perspective ground circles)
     blasts = getattr(sim_frame, "blasts", ())
@@ -2822,7 +3061,12 @@ class InteractiveMapCanvas(QWidget):
     tile_selected = pyqtSignal(object, int, int)  # StageTileCell | None, route_hits, marker_dir
     markers_changed = pyqtSignal(int)
     operator_placement_committed = pyqtSignal(str, int, int, int)  # loadout_id, row, col, dir
+    operator_retreat_requested = pyqtSignal(int, int)  # row, col
     placement_cancelled = pyqtSignal()
+    _icon_ready_signal = pyqtSignal(str, str)  # (icon_id, kind) thread-safe UI refresh
+
+    _RETREAT_BTN_W: float = 72.0
+    _RETREAT_BTN_H: float = 26.0
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -2847,6 +3091,13 @@ class InteractiveMapCanvas(QWidget):
         self._panning = False
         self._pan_last = QPointF(0.0, 0.0)
 
+        # In-game unit icon store (async cached PNGs from ArknightsGameResource with text fallback)
+        self._icon_revision: int = 0
+        self._icon_store = _UnitIconPixmapStore(get_default_unit_icon_cache())
+        self._icon_ready_signal.connect(self._on_icon_ready)
+        self._icon_cb = self._emit_icon_ready_from_worker
+        self._icon_store.disk_cache.add_listener(self._icon_cb)
+
         # Arknights-style drag-and-drop & direction aiming state
         self._drag_validator: Callable[[str, int, int], tuple[bool, str]] | None = None
         self._range_previewer: Callable[
@@ -2869,11 +3120,39 @@ class InteractiveMapCanvas(QWidget):
         self._aim_label: str = ""
         self._press_placed_info: tuple[str, int, int, QPointF] | None = None
 
+        # Floating retreat button state for a clicked deployed operator/token
+        self._retreat_popup_rc: tuple[int, int] | None = None
+        self._retreat_btn_rect: QRectF | None = None
+        self._retreat_btn_hovered: bool = False
+
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumSize(360, 260)
         self.setCursor(Qt.PointingHandCursor)
+
+    def _emit_icon_ready_from_worker(self, icon_id: str, kind: str) -> None:
+        try:
+            self._icon_ready_signal.emit(icon_id, kind)
+        except RuntimeError:
+            pass
+
+    def _on_icon_ready(self, icon_id: str, kind: str) -> None:
+        self._icon_store.invalidate(icon_id, kind)
+        self._icon_revision += 1
+        self.update()
+
+    def set_unit_icon_cache(self, cache: UnitIconCache) -> None:
+        """Replace the backing `UnitIconCache` (useful for custom cache dirs or offline tests)."""
+        self._icon_store.disk_cache.remove_listener(self._icon_cb)
+        self._icon_store = _UnitIconPixmapStore(cache)
+        self._icon_store.disk_cache.add_listener(self._icon_cb)
+        self._icon_revision += 1
+        self.update()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._icon_store.disk_cache.remove_listener(self._icon_cb)
+        super().closeEvent(event)
 
     def set_loadout_drag_callbacks(
         self,
@@ -2891,6 +3170,47 @@ class InteractiveMapCanvas(QWidget):
     def is_aiming(self) -> bool:
         return self._aim_loadout_id is not None and self._aim_rc is not None
 
+    def dismiss_retreat_popup(self) -> None:
+        had_popup = (
+            self._retreat_popup_rc is not None
+            or self._retreat_btn_rect is not None
+            or self._retreat_btn_hovered
+        )
+        self._retreat_popup_rc = None
+        self._retreat_btn_rect = None
+        self._retreat_btn_hovered = False
+        if had_popup:
+            self.update()
+
+    def _compute_retreat_button_rect(
+        self, cache: _StaticMapCache | None = None
+    ) -> QRectF | None:
+        """Compute screen rect for the floating '✕ 퇴각' button near the clicked unit."""
+        if (
+            self._retreat_popup_rc is None
+            or self._sim_frame is not None
+            or self._drag_loadout_id is not None
+            or self.is_aiming()
+        ):
+            return None
+        r, c = self._retreat_popup_rc
+        if self.get_ai_overlay_at(r, c) is None:
+            return None
+        active_cache = cache if cache is not None else self._static_cache
+        if active_cache is None:
+            return None
+        tz = active_cache.elev_cache.get((r, c), 0.0)
+        ctr = active_cache.cam.tile_pt(c + 0.5, r + 0.5, tz + 0.08)
+        bw, bh = self._RETREAT_BTN_W, self._RETREAT_BTN_H
+        x = ctr.x() + 26.0
+        y = ctr.y() - bh - 14.0
+        # Flip to left/below near viewport edges so the button never covers the unit icon
+        if x + bw > float(self.width()) - 8.0:
+            x = ctr.x() - 26.0 - bw
+        if y < 8.0:
+            y = ctr.y() + 22.0
+        return self._clamp_badge_rect(x, y, bw, bh)
+
     def cancel_aiming(self) -> None:
         was_aiming = self.is_aiming()
         self._aim_loadout_id = None
@@ -2903,6 +3223,9 @@ class InteractiveMapCanvas(QWidget):
         self._aim_label = ""
         self._press_placed_info = None
         self._clear_drag_state()
+        self._retreat_popup_rc = None
+        self._retreat_btn_rect = None
+        self._retreat_btn_hovered = False
         if was_aiming:
             self.placement_cancelled.emit()
         self.update()
@@ -2923,6 +3246,9 @@ class InteractiveMapCanvas(QWidget):
         dragging: bool = False,
     ) -> None:
         self._clear_drag_state()
+        self._retreat_popup_rc = None
+        self._retreat_btn_rect = None
+        self._retreat_btn_hovered = False
         self._aim_loadout_id = loadout_id
         self._aim_rc = (row, col)
         self._aim_dir = int(initial_dir) % 4
@@ -2952,7 +3278,15 @@ class InteractiveMapCanvas(QWidget):
             return None
         r, c = self._aim_rc
         tz = self._static_cache.elev_cache.get((r, c), 0.0)
-        return self._static_cache.cam.project(c + 0.5, r + 0.5, tz + 0.06)
+        return self._static_cache.cam.tile_pt(c + 0.5, r + 0.5, tz + 0.06)
+
+    def _clamp_badge_rect(self, x: float, y: float, tw: float, th: float, margin: float = 6.0) -> QRectF:
+        """Keep floating badge rectangles inside the visible canvas bounds."""
+        max_x = max(margin, float(self.width()) - tw - margin)
+        max_y = max(margin, float(self.height()) - th - margin)
+        cx = max(margin, min(x, max_x))
+        cy = max(margin, min(y, max_y))
+        return QRectF(cx, cy, tw, th)
 
     def _direction_from_delta(self, dx: float, dy: float) -> int:
         # Screen coords: +x=Right(0), +y=Down(1), -x=Left(2), -y=Up(3)
@@ -2990,6 +3324,10 @@ class InteractiveMapCanvas(QWidget):
             self._layout = None
         elif isinstance(stage, StageProfile):
             self._layout = stage.to_map_layout()
+            # Prefetch enemy icons in background so live sim playback shows them immediately
+            enemy_ids = [(e.enemy_id, "enemy") for e in stage.enemies.entries if e.enemy_id]
+            if enemy_ids:
+                self._icon_store.disk_cache.prefetch(enemy_ids)
         else:
             self._layout = stage
         self._hover_rc = None
@@ -3005,6 +3343,9 @@ class InteractiveMapCanvas(QWidget):
         self._aim_base_cells = ()
         self._aim_skill_cells = ()
         self._press_placed_info = None
+        self._retreat_popup_rc = None
+        self._retreat_btn_rect = None
+        self._retreat_btn_hovered = False
         self._clear_drag_state()
         self._hit_polys.clear()
         self._static_cache = None
@@ -3042,6 +3383,13 @@ class InteractiveMapCanvas(QWidget):
     def set_ai_placements(self, placements: list[AiPlacementOverlay | tuple]) -> None:
         """Overlay recommended AI operators & their exact 3D attack/skill range tiles."""
         self._ai_placements = tuple(_coerce_ai_overlay(p) for p in placements)
+        if self._retreat_popup_rc is not None and self.get_ai_overlay_at(*self._retreat_popup_rc) is None:
+            self._retreat_popup_rc = None
+            self._retreat_btn_rect = None
+            self._retreat_btn_hovered = False
+        ally_ids = [(ov.icon_id, "ally") for ov in self._ai_placements if ov.icon_id]
+        if ally_ids:
+            self._icon_store.disk_cache.prefetch(ally_ids)
         self.update()
 
     def set_range_display_mode(self, mode: str) -> None:
@@ -3051,15 +3399,22 @@ class InteractiveMapCanvas(QWidget):
         self.update()
 
     def get_ai_overlay_at(self, row: int, col: int) -> AiPlacementOverlay | None:
+        token_hit: AiPlacementOverlay | None = None
         for ov in self._ai_placements:
             if ov.row == row and ov.col == col:
-                return ov
-        return None
+                if not ov.is_token:
+                    return ov
+                if token_hit is None:
+                    token_hit = ov
+        return token_hit
 
     def clear_ai_placements(self) -> None:
         if not self._ai_placements:
             return
         self._ai_placements = ()
+        self._retreat_popup_rc = None
+        self._retreat_btn_rect = None
+        self._retreat_btn_hovered = False
         self.update()
 
     def set_pattern_highlights(self, cells: list[tuple[int, int]]) -> None:
@@ -3085,6 +3440,10 @@ class InteractiveMapCanvas(QWidget):
     def set_sim_frame(self, sim_frame: object | None) -> None:
         """Set or clear the active battle simulation frame snapshot for live 3D playback."""
         self._sim_frame = sim_frame
+        if sim_frame is not None:
+            self._retreat_popup_rc = None
+            self._retreat_btn_rect = None
+            self._retreat_btn_hovered = False
         self.update()
 
     def clear_sim_frame(self) -> None:
@@ -3100,6 +3459,10 @@ class InteractiveMapCanvas(QWidget):
         cols = len(self._layout.tile_grid[0]) if rows else 0
         if 0 <= row < rows and 0 <= col < cols:
             self._selected_rc = (row, col)
+            if self._retreat_popup_rc is not None and self._retreat_popup_rc != (row, col):
+                self._retreat_popup_rc = None
+                self._retreat_btn_rect = None
+                self._retreat_btn_hovered = False
             self._emit_selected_state()
             self.update()
 
@@ -3180,6 +3543,7 @@ class InteractiveMapCanvas(QWidget):
             static_ai,
             self._range_display_mode,
             self._pattern_highlights,
+            self._icon_revision,
         )
         if self._static_cache is None or self._static_cache.key != cache_key:
             self._static_cache = _build_static_map_cache(
@@ -3197,6 +3561,7 @@ class InteractiveMapCanvas(QWidget):
                 ai_placements=static_ai,
                 range_display_mode=self._range_display_mode,
                 pattern_highlights=self._pattern_highlights,
+                icon_store=self._icon_store,
             )
             self._hit_polys = self._static_cache.hit_polys
 
@@ -3263,15 +3628,67 @@ class InteractiveMapCanvas(QWidget):
                 self._ai_placements,
                 selected_rc=self._selected_rc,
                 range_display_mode=self._range_display_mode,
+                icon_store=self._icon_store,
             )
 
-        # 6) Arknights-style Drag-and-Drop valid tile glow & Direction Aiming Reticle
+        # 6) Arknights-style Drag-and-Drop valid tile glow, Direction Aiming Reticle, or Retreat action pill
         if self._drag_loadout_id is not None:
+            self._retreat_btn_rect = None
             self._paint_drag_overlay(painter, cache)
         elif self.is_aiming():
+            self._retreat_btn_rect = None
             self._paint_aim_overlay(painter, cache)
+        elif self._retreat_popup_rc is not None and self._sim_frame is None:
+            self._paint_retreat_popup(painter, cache)
+        else:
+            self._retreat_btn_rect = None
 
         painter.end()
+
+    def _paint_retreat_popup(self, painter: QPainter, cache: _StaticMapCache) -> None:
+        """Draw floating '✕ 퇴각' tactical button beside the clicked deployed operator."""
+        rect = self._compute_retreat_button_rect(cache)
+        self._retreat_btn_rect = rect
+        if rect is None or self._retreat_popup_rc is None:
+            return
+        r, c = self._retreat_popup_rc
+        tz = cache.elev_cache.get((r, c), 0.0)
+        ctr = cache.cam.tile_pt(c + 0.5, r + 0.5, tz + 0.08)
+
+        painter.save()
+        # Subtle connector line between unit halo and retreat button
+        anchor_x = rect.left() if rect.center().x() >= ctr.x() else rect.right()
+        anchor_y = rect.center().y()
+        painter.setPen(QPen(QColor(248, 113, 113, 185), 1.5))
+        painter.drawLine(ctr, QPointF(anchor_x, anchor_y))
+
+        # Drop shadow
+        shadow_rect = QRectF(rect.x(), rect.y() + 2.0, rect.width(), rect.height())
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 120))
+        painter.drawRoundedRect(shadow_rect, 6.0, 6.0)
+
+        # Action pill
+        if self._retreat_btn_hovered:
+            bg = QColor("#dc2626")
+            border = QColor("#fecaca")
+            border_w = 2.0
+            fg = QColor("#ffffff")
+        else:
+            bg = QColor(127, 29, 29, 240)
+            border = QColor("#f87171")
+            border_w = 1.7
+            fg = QColor("#fef2f2")
+
+        painter.setBrush(bg)
+        painter.setPen(QPen(border, border_w))
+        painter.drawRoundedRect(rect, 6.0, 6.0)
+
+        font = QFont("Malgun Gothic", 9, QFont.Bold)
+        painter.setFont(font)
+        painter.setPen(fg)
+        painter.drawText(rect, Qt.AlignCenter, "✕ 퇴각")
+        painter.restore()
 
     def _paint_danger_zones(self, painter: QPainter, cache: _StaticMapCache) -> None:
         cam = cache.cam
@@ -3315,12 +3732,12 @@ class InteractiveMapCanvas(QWidget):
                     continue
                 placed_badges.append((r, c))
                 tz = cache.elev_cache.get((r, c), 0.0)
-                ctr = cam.project(c + 0.5, r + 0.5, tz + 0.14)
+                ctr = cam.tile_pt(c + 0.5, r + 0.5, tz + 0.14)
                 txt = "⚠ 극심" if val >= 0.78 else "⚠ 위험"
                 fm = painter.fontMetrics()
                 tw = fm.horizontalAdvance(txt) + 10
                 th = fm.height() + 4
-                rect = QRectF(ctr.x() - tw / 2.0, ctr.y() - th / 2.0, tw, th)
+                rect = self._clamp_badge_rect(ctr.x() - tw / 2.0, ctr.y() - th / 2.0, tw, th)
                 b_col = QColor("#ef4444") if val >= 0.78 else QColor("#f97316")
                 painter.setBrush(QColor(15, 23, 42, 225))
                 painter.setPen(QPen(b_col, 1.4))
@@ -3359,12 +3776,12 @@ class InteractiveMapCanvas(QWidget):
             if hs.combined < 0.58:
                 continue
             tz = cache.elev_cache.get((hs.row, hs.col), 0.0)
-            ctr = cam.project(hs.col + 0.5, hs.row + 0.5, tz + 0.12)
+            ctr = cam.tile_pt(hs.col + 0.5, hs.row + 0.5, tz + 0.12)
             txt = f"⚠ {hs.level_kr}"
             fm = painter.fontMetrics()
             tw = fm.horizontalAdvance(txt) + 10
             th = fm.height() + 4
-            rect = QRectF(ctr.x() - tw / 2.0, ctr.y() - th / 2.0, tw, th)
+            rect = self._clamp_badge_rect(ctr.x() - tw / 2.0, ctr.y() - th / 2.0, tw, th)
             b_col = QColor("#ef4444") if hs.combined >= 0.80 else QColor("#f97316")
             painter.setBrush(QColor(15, 23, 42, 225))
             painter.setPen(QPen(b_col, 1.4))
@@ -3397,14 +3814,14 @@ class InteractiveMapCanvas(QWidget):
                 painter.setPen(QPen(QColor("#f87171"), 2.6))
             painter.drawPolygon(poly)
 
-            ctr = cam.project(hc + 0.5, hr + 0.5, tz + 0.14)
+            ctr = cam.tile_pt(hc + 0.5, hr + 0.5, tz + 0.14)
             badge_txt = f"{self._drag_label} · 드롭하여 방향 지정" if is_ok else f"{self._drag_label} · 배치 불가"
             font = QFont("Malgun Gothic", 9, QFont.Bold)
             painter.setFont(font)
             fm = painter.fontMetrics()
             tw = fm.horizontalAdvance(badge_txt) + 16
             th = fm.height() + 8
-            rect = QRectF(ctr.x() - tw / 2.0, ctr.y() - th - 12.0, tw, th)
+            rect = self._clamp_badge_rect(ctr.x() - tw / 2.0, ctr.y() - th - 12.0, tw, th)
             painter.setBrush(QColor(15, 23, 42, 230))
             painter.setPen(QPen(QColor("#4ade80" if is_ok else "#f87171"), 1.5))
             painter.drawRoundedRect(rect, 5.0, 5.0)
@@ -3448,7 +3865,7 @@ class InteractiveMapCanvas(QWidget):
         painter.setPen(QPen(QColor("#f472b6"), 3.0))
         painter.drawPolygon(a_poly)
 
-        ctr = cam.project(ac + 0.5, ar + 0.5, tz_a + 0.06)
+        ctr = cam.tile_pt(ac + 0.5, ar + 0.5, tz_a + 0.06)
         ring_r = 46.0
         painter.setBrush(QColor(15, 23, 42, 155))
         painter.setPen(QPen(QColor(56, 189, 248, 220), 2.0))
@@ -3483,7 +3900,7 @@ class InteractiveMapCanvas(QWidget):
         fm = painter.fontMetrics()
         tw = fm.horizontalAdvance(badge) + 18
         th = fm.height() + 8
-        rect = QRectF(ctr.x() - tw / 2.0, ctr.y() - ring_r - th - 10.0, tw, th)
+        rect = self._clamp_badge_rect(ctr.x() - tw / 2.0, ctr.y() - ring_r - th - 10.0, tw, th)
         painter.setBrush(QColor(15, 23, 42, 235))
         painter.setPen(QPen(QColor("#38bdf8"), 1.6))
         painter.drawRoundedRect(rect, 5.0, 5.0)
@@ -3553,10 +3970,15 @@ class InteractiveMapCanvas(QWidget):
             self.update()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
-        if event.key() == Qt.Key_Escape and self.is_aiming():
-            self.cancel_aiming()
-            event.accept()
-            return
+        if event.key() == Qt.Key_Escape:
+            if self.is_aiming():
+                self.cancel_aiming()
+                event.accept()
+                return
+            if self._retreat_popup_rc is not None:
+                self.dismiss_retreat_popup()
+                event.accept()
+                return
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -3579,6 +4001,16 @@ class InteractiveMapCanvas(QWidget):
                 self.update()
                 return
 
+        # Priority 1: Check floating '✕ 퇴각' button click before tile hit-testing
+        if event.button() == Qt.LeftButton and self._retreat_popup_rc is not None:
+            retreat_rect = self._compute_retreat_button_rect()
+            if retreat_rect is not None and retreat_rect.contains(pos):
+                target_rc = self._retreat_popup_rc
+                self._press_placed_info = None
+                self.dismiss_retreat_popup()
+                self.operator_retreat_requested.emit(target_rc[0], target_rc[1])
+                return
+
         if event.button() == Qt.MiddleButton or (
             event.button() == Qt.LeftButton and bool(event.modifiers() & Qt.ShiftModifier)
         ):
@@ -3591,6 +4023,15 @@ class InteractiveMapCanvas(QWidget):
         if event.button() == Qt.LeftButton:
             self._selected_rc = rc
             self._emit_selected_state()
+            # Show floating retreat button when clicking a deployed operator/token (outside sim playback)
+            if rc is not None and self._sim_frame is None and self.get_ai_overlay_at(rc[0], rc[1]) is not None:
+                self._retreat_popup_rc = rc
+                self._retreat_btn_hovered = False
+                self._retreat_btn_rect = self._compute_retreat_button_rect()
+            else:
+                self._retreat_popup_rc = None
+                self._retreat_btn_rect = None
+                self._retreat_btn_hovered = False
             # If pressing on an already-placed operator tile, allow drag-to-reaim direction!
             self._press_placed_info = None
             if rc is not None and self._placed_lookup is not None:
@@ -3599,8 +4040,11 @@ class InteractiveMapCanvas(QWidget):
                     self._press_placed_info = (placed_lid, rc[0], rc[1], pos)
             self.update()
         elif event.button() == Qt.RightButton and rc is not None:
+            self.dismiss_retreat_popup()
             self._selected_rc = rc
             self._toggle_marker_at(rc[0], rc[1])
+        elif event.button() == Qt.RightButton:
+            self.dismiss_retreat_popup()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = QPointF(event.pos())
@@ -3635,6 +4079,23 @@ class InteractiveMapCanvas(QWidget):
             self._pan_last = pos
             self.update()
             return
+
+        # Hover feedback for the floating '✕ 퇴각' button
+        if self._retreat_popup_rc is not None:
+            retreat_rect = self._compute_retreat_button_rect()
+            if retreat_rect is not None and retreat_rect.contains(pos):
+                if not self._retreat_btn_hovered:
+                    self._retreat_btn_hovered = True
+                    ov = self.get_ai_overlay_at(*self._retreat_popup_rc)
+                    lbl = ov.label if ov is not None else "배치 대원"
+                    self.tile_hovered.emit(
+                        f"[퇴각] '{lbl}' 클릭 시 맵에서 퇴각합니다. (하단 편성 바에서 다시 배치 가능)"
+                    )
+                    self.update()
+                return
+            if self._retreat_btn_hovered:
+                self._retreat_btn_hovered = False
+                self.update()
 
         rc = self._hit_test(pos)
         if rc != self._hover_rc:

@@ -1022,7 +1022,9 @@ class MapDetailPage(QWidget):
         self.ai_panel.status_message.connect(self.status_changed)
 
         self.squad_dock.card_clicked.connect(self.ai_panel.focus_loadout_by_id)
+        self.squad_dock.squad_picker_requested.connect(self.ai_panel.open_squad_picker_dialog)
         self.map_canvas.operator_placement_committed.connect(self.ai_panel.place_loadout_by_id)
+        self.map_canvas.operator_retreat_requested.connect(self.ai_panel.retreat_placement_at)
         self.map_canvas.set_loadout_drag_callbacks(
             self.ai_panel.validate_loadout_drag_tile,
             self.ai_panel.preview_loadout_range,

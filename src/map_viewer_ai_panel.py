@@ -59,6 +59,7 @@ from src.active_learner import (
     recommend_tile_placements,
 )
 from src.gui_search import extract_chosung, is_chosung_query
+from src.gui_squad_picker import SquadPickerDialog
 from src.battle_sim import (
     RETREAT_POLICY_OPTIONS,
     SKILL_TIMING_OPTIONS,
@@ -294,6 +295,14 @@ def placements_to_canvas_tuples(
                 r_sum = f"기본 {p.base_range_id}({b_cnt}칸) → 스킬 {p.skill_range_label}({s_cnt}칸)"
             else:
                 r_sum = f"공격 사거리 {p.base_range_id}({b_cnt}칸)"
+        icon_id = p.loadout.operator.char_id
+        if p.is_token:
+            tok_m = next(
+                (t for t in p.loadout.operator.tokens if t.name == p.token_name),
+                p.loadout.operator.tokens[0] if p.loadout.operator.tokens else None,
+            )
+            if tok_m is not None:
+                icon_id = tok_m.token_id
         out.append(
             AiPlacementOverlay(
                 row=p.row,
@@ -306,6 +315,7 @@ def placements_to_canvas_tuples(
                 range_summary=r_sum,
                 is_token=p.is_token,
                 owner_rc=p.owner_rc,
+                icon_id=icon_id,
             )
         )
     return out
@@ -2457,10 +2467,11 @@ class SquadDeploymentDock(QFrame):
     """Horizontal Arknights-style squad deck below the 3D map canvas for drag-and-drop deployment."""
 
     card_clicked = pyqtSignal(str)  # loadout_id
+    squad_picker_requested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setFixedHeight(92)
+        self.setFixedHeight(96)
         self.setStyleSheet(
             "SquadDeploymentDock { background:#111824; border:1px solid #263244; border-radius:6px; }"
         )
@@ -2473,6 +2484,18 @@ class SquadDeploymentDock(QFrame):
         self._title_lbl = QLabel("배치 덱 (카드를 3D 맵으로 드래그 → 드롭 후 방향 드래그)")
         self._title_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:700; border:none;")
         hdr.addWidget(self._title_lbl, stretch=1)
+
+        self.btn_open_picker = QPushButton("+ 편성 선택")
+        self.btn_open_picker.setFixedHeight(22)
+        self.btn_open_picker.setCursor(Qt.PointingHandCursor)
+        self.btn_open_picker.setToolTip("아이콘 팝업에서 편성할 오퍼레이터를 한 번에 선택합니다")
+        self.btn_open_picker.setStyleSheet(
+            "QPushButton { background:#0284c7; color:#ffffff; border:1px solid #38bdf8; "
+            "border-radius:4px; padding:1px 9px; font-size:11px; font-weight:700; } "
+            "QPushButton:hover { background:#0369a1; }"
+        )
+        self.btn_open_picker.clicked.connect(self.squad_picker_requested.emit)
+        hdr.addWidget(self.btn_open_picker)
         outer.addLayout(hdr)
 
         self._scroll = QScrollArea()
@@ -2505,9 +2528,9 @@ class SquadDeploymentDock(QFrame):
 
         placed_cnt = sum(1 for _, pl in entries if pl is not None)
         if not entries:
-            self._title_lbl.setText("배치 덱 (0명) — 우측 [편성 · 배치]에서 오퍼레이터를 추가하세요")
+            self._title_lbl.setText("배치 덱 (0명) — 우측 [+ 편성 선택] 팝업으로 오퍼레이터를 골라보세요")
             empty = QLabel(
-                "편성에 오퍼레이터를 추가하면 여기에 카드가 표시됩니다. 카드를 위 3D 맵으로 드래그해 위치와 방향을 직접 지정하세요."
+                "[+ 편성 선택]을 눌러 아이콘으로 오퍼레이터를 선택한 뒤, 카드를 위 3D 맵으로 드래그해 배치하세요."
             )
             empty.setStyleSheet("color:#64748b; font-size:11px; padding:4px; border:none;")
             self._row.addWidget(empty)
@@ -2741,8 +2764,17 @@ class MapAiCoachPanel(QWidget):
 
         m_row2 = QHBoxLayout()
         m_row2.setSpacing(4)
-        self.btn_add_squad = QPushButton("+ 편성 추가")
-        self.btn_add_squad.setToolTip("선택한 오퍼레이터(스킬)를 현재 편성에 추가합니다 (배치는 나중에 지정 또는 자동 추천)")
+        self.btn_squad_picker = QPushButton("아이콘 편성")
+        self.btn_squad_picker.setToolTip("아이콘 그리드 팝업에서 검색하며 최대 13명을 한 번에 편성합니다")
+        self.btn_squad_picker.setStyleSheet(
+            "QPushButton { background:#0284c7; color:#ffffff; border:1px solid #38bdf8; border-radius:4px; font-weight:700; padding:4px 8px; } "
+            "QPushButton:hover { background:#0369a1; }"
+        )
+        self.btn_squad_picker.clicked.connect(self.open_squad_picker_dialog)
+        m_row2.addWidget(self.btn_squad_picker)
+
+        self.btn_add_squad = QPushButton("+ 추가")
+        self.btn_add_squad.setToolTip("선택한 오퍼레이터(스킬)를 현재 편성에 1명 추가합니다")
         self.btn_add_squad.clicked.connect(self._add_manual_operator_to_squad)
         m_row2.addWidget(self.btn_add_squad)
 
@@ -3650,6 +3682,65 @@ class MapAiCoachPanel(QWidget):
             f"드래그 배치 완료: {lo.operator.name} [{lo.skill_short_label}] → ({col},{u_row}) {DIR_LABELS[d_idx]}"
         )
 
+    def retreat_placement_at(self, row: int, col: int) -> bool:
+        """Retreat (unplace) an operator or token at `(row, col)` from the map while keeping the squad member."""
+        if self._current_stage is None or not self._active_placements:
+            return False
+
+        target: TilePlacementHint | None = None
+        for p in self._active_placements:
+            if p.row == row and p.col == col and not p.is_token:
+                target = p
+                break
+        if target is None:
+            for p in self._active_placements:
+                if p.row == row and p.col == col and p.is_token:
+                    target = p
+                    break
+        if target is None:
+            return False
+
+        rc = (row, col)
+        cid = target.loadout.operator.char_id
+        if target.is_token:
+            self._active_placements = [
+                p for p in self._active_placements if not (p.is_token and p.row == row and p.col == col)
+            ]
+            label = f"{target.loadout.operator.name} [{target.token_name}]"
+        else:
+            # Keep the retreated operator in `_custom_squad` so it remains ready in the bottom dock
+            if not any(lo.operator.char_id == cid for lo in self._custom_squad) and len(self._custom_squad) < 13:
+                self._custom_squad.append(target.loadout)
+            self._active_placements = [
+                p
+                for p in self._active_placements
+                if not (
+                    (not p.is_token and p.row == row and p.col == col)
+                    or (
+                        p.is_token
+                        and (p.owner_rc == rc or p.loadout.operator.char_id == cid)
+                    )
+                )
+            ]
+            self._retreat_policies.pop(rc, None)
+            self._skill_timings.pop(rc, None)
+            self._redeploy_targets.pop(rc, None)
+            label = f"{target.loadout.operator.name} [{target.loadout.skill_short_label}]"
+
+        self._stop_and_clear_sim()
+        self._reevaluate_custom_squad()
+        self._populate_squad_table(select_char_id=cid)
+        self._emit_active_placements()
+        rows_cnt = self._current_stage.tiles.rows
+        u_row = max(0, (rows_cnt - 1) - row)
+        if target.is_token:
+            self.status_message.emit(f"소환물 퇴각 완료: {label} ({col},{u_row})")
+        else:
+            self.status_message.emit(
+                f"퇴각 완료: {label} ({col},{u_row}) — 하단 편성 바에서 다시 배치할 수 있습니다."
+            )
+        return True
+
     def _reevaluate_custom_squad(self) -> None:
         """Re-score current `_custom_squad` with Multi-Simplex Transformer without altering manual placements."""
         if self._current_stage is None or self.controller is None:
@@ -3737,6 +3828,113 @@ class MapAiCoachPanel(QWidget):
         self.status_message.emit(
             f"편성 추가: {lo.operator.name} [{lo.skill_short_label}] (현재 {len(self._custom_squad)}명)"
         )
+
+    def open_squad_picker_dialog(self) -> None:
+        """Open the icon-grid operator picker popup to build/edit the current squad at once."""
+        if self.loadout_engine is None:
+            return
+        owned_ids = {cid for cid, e in self.roster.entries.items() if e.owned}
+        deploy_limit = (
+            int(self._current_stage.character_limit)
+            if self._current_stage is not None
+            else None
+        )
+        dlg = SquadPickerDialog(
+            self.loadout_engine.bundle.loadouts,
+            initial_squad=self._custom_squad,
+            max_squad_size=13,
+            deploy_limit=deploy_limit,
+            owned_char_ids=owned_ids,
+            default_owned_only=self.chk_manual_owned.isChecked() and bool(owned_ids),
+            parent=self,
+        )
+        if dlg.exec_() == QDialog.Accepted:
+            self.apply_custom_squad(dlg.selected_loadouts())
+
+    def apply_custom_squad(self, loadouts: list[OperatorLoadout]) -> None:
+        """Replace `_custom_squad` with `loadouts` (preserving valid placements for kept operators)."""
+        deduped: list[OperatorLoadout] = []
+        seen_cids: set[str] = set()
+        for lo in loadouts:
+            cid = lo.operator.char_id
+            if cid in seen_cids:
+                continue
+            seen_cids.add(cid)
+            deduped.append(lo)
+            if len(deduped) >= 13:
+                break
+
+        lo_by_cid = {lo.operator.char_id: lo for lo in deduped}
+        self._custom_squad = deduped
+
+        # Preserve placements for operators kept in the squad (updating skill hint if skill changed),
+        # and drop placements & owned tokens for operators removed from the squad.
+        kept_owner_rcs: set[tuple[int, int]] = set()
+        removed_rcs: set[tuple[int, int]] = set()
+        new_placements: list[TilePlacementHint] = []
+        eff_roster = self._effective_sim_roster()
+        for p in self._active_placements:
+            if p.is_token:
+                continue
+            cid = p.loadout.operator.char_id
+            if cid not in lo_by_cid:
+                removed_rcs.add((p.row, p.col))
+                continue
+            kept_owner_rcs.add((p.row, p.col))
+            new_lo = lo_by_cid[cid]
+            if new_lo.loadout_id != p.loadout.loadout_id and self._current_stage is not None:
+                upd = create_manual_placement_hint(
+                    self._current_stage,
+                    new_lo,
+                    p.row,
+                    p.col,
+                    p.direction,
+                    roster=eff_roster,
+                    reason=p.reason,
+                )
+                new_placements.append(
+                    TilePlacementHint(
+                        row=upd.row,
+                        col=upd.col,
+                        direction=upd.direction,
+                        loadout=upd.loadout,
+                        role_tag=upd.role_tag,
+                        reason=upd.reason,
+                        base_range_cells=upd.base_range_cells,
+                        skill_range_cells=upd.skill_range_cells,
+                        base_range_id=upd.base_range_id,
+                        skill_range_label=upd.skill_range_label,
+                        is_token=False,
+                        uses_deploy_limit=True,
+                        pre_deployed=p.pre_deployed,
+                    )
+                )
+            else:
+                new_placements.append(p)
+
+        for p in self._active_placements:
+            if not p.is_token:
+                continue
+            cid = p.loadout.operator.char_id
+            if cid in lo_by_cid and (p.owner_rc is None or p.owner_rc in kept_owner_rcs):
+                new_placements.append(p)
+
+        self._active_placements = new_placements
+        for rc in removed_rcs:
+            self._retreat_policies.pop(rc, None)
+            self._skill_timings.pop(rc, None)
+            self._redeploy_targets.pop(rc, None)
+
+        self._stop_and_clear_sim()
+        self._reevaluate_custom_squad()
+        self._populate_squad_table()
+        self._emit_active_placements()
+        if deduped:
+            self.status_message.emit(
+                f"편성 적용 완료: {len(deduped)}명 — 하단 배치 덱에서 3D 맵으로 드래그해 배치하세요."
+            )
+        else:
+            self.status_message.emit("편성을 모두 비웠습니다.")
 
     def _place_selected_operator_on_tile(self) -> None:
         if self._current_stage is None or self.controller is None or self._selected_cell is None:
