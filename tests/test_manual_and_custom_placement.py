@@ -73,6 +73,7 @@ def test_recommend_placements_for_custom_loadouts() -> None:
 
 
 def test_ai_panel_clean_entry_manual_place_and_custom_recommend() -> None:
+    pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
@@ -146,6 +147,7 @@ def test_ai_panel_clean_entry_manual_place_and_custom_recommend() -> None:
 
 
 def test_drag_and_drop_direction_aiming_and_squad_dock() -> None:
+    pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 

@@ -1,0 +1,2092 @@
+{
+ "char_002_amiya": {
+  "kr": "아미야",
+  "en": "Amiya",
+  "cn": "阿米娅"
+ },
+ "char_003_kalts": {
+  "kr": "켈시",
+  "en": "Kal'tsit",
+  "cn": "凯尔希"
+ },
+ "char_009_12fce": {
+  "kr": "12F",
+  "en": "12F",
+  "cn": "12F"
+ },
+ "char_010_chen": {
+  "kr": "첸",
+  "en": "Ch'en",
+  "cn": "陈"
+ },
+ "char_017_huang": {
+  "kr": "블레이즈",
+  "en": "Blaze",
+  "cn": "煌"
+ },
+ "char_1011_lava2": {
+  "kr": "라바 더 퍼거토리",
+  "en": "Lava the Purgatory",
+  "cn": "炎狱炎熔"
+ },
+ "char_1012_skadi2": {
+  "kr": "스카디 더 커럽팅 하트",
+  "en": "Skadi the Corrupting Heart",
+  "cn": "浊心斯卡蒂"
+ },
+ "char_1013_chen2": {
+  "kr": "첸 더 홀룽데이",
+  "en": "Ch'en the Holungday",
+  "cn": "假日威龙陈"
+ },
+ "char_1014_nearl2": {
+  "kr": "니어 더 래디언트 나이트",
+  "en": "Nearl the Radiant Knight",
+  "cn": "耀骑士临光"
+ },
+ "char_1016_agoat2": {
+  "kr": "에이야퍄들라 더 크비트 아스카",
+  "en": "Eyjafjalla the Hvít Aska",
+  "cn": "纯烬艾雅法拉"
+ },
+ "char_1019_siege2": {
+  "kr": "비나 빅토리아",
+  "en": "Vina Victoria",
+  "cn": "维娜·维多利亚"
+ },
+ "char_101_sora": {
+  "kr": "소라",
+  "en": "Sora",
+  "cn": "空"
+ },
+ "char_1020_reed2": {
+  "kr": "리드 더 플레임 섀도우",
+  "en": "Reed The Flame Shadow",
+  "cn": "焰影苇草"
+ },
+ "char_1021_kroos2": {
+  "kr": "크루스 더 킨 글린트",
+  "en": "Kroos the Keen Glint",
+  "cn": "寒芒克洛丝"
+ },
+ "char_1022_flwr2": {
+  "kr": "퍼퓨머 더 디스틸트",
+  "en": "Perfumer the Distilled",
+  "cn": "撷英调香师"
+ },
+ "char_1023_ghost2": {
+  "kr": "스펙터 디 언체인드",
+  "en": "Specter the Unchained",
+  "cn": "归溟幽灵鲨"
+ },
+ "char_1024_hbisc2": {
+  "kr": "히비스커스 더 퓨리파이어",
+  "en": "Hibiscus the Purifier",
+  "cn": "濯尘芙蓉"
+ },
+ "char_1026_gvial2": {
+  "kr": "가비알 디 인빈서블",
+  "en": "Gavial the Invincible",
+  "cn": "百炼嘉维尔"
+ },
+ "char_1027_greyy2": {
+  "kr": "그레이 더 라이트닝베어러",
+  "en": "Greyy the Lightningbearer",
+  "cn": "承曦格雷伊"
+ },
+ "char_1028_texas2": {
+  "kr": "텍사스 디 오메르토사",
+  "en": "Texas the Omertosa",
+  "cn": "缄默德克萨斯"
+ },
+ "char_1029_yato2": {
+  "kr": "키린R 야토",
+  "en": "Kirin R Yato",
+  "cn": "麒麟R夜刀"
+ },
+ "char_102_texas": {
+  "kr": "텍사스",
+  "en": "Texas",
+  "cn": "德克萨斯"
+ },
+ "char_1030_noirc2": {
+  "kr": "레우스S 느와르 코르네",
+  "en": "Rathalos S Noir Corne",
+  "cn": "火龙S黑角"
+ },
+ "char_1031_slent2": {
+  "kr": "사일런스 더 패러디그매틱",
+  "en": "Silence the Paradigmatic",
+  "cn": "淬羽赫默"
+ },
+ "char_1032_excu2": {
+  "kr": "이그제큐터 디 엑스 포에데레",
+  "en": "Executor the Ex Foedere",
+  "cn": "圣约送葬人"
+ },
+ "char_1033_swire2": {
+  "kr": "스와이어 디 엘리건트 위트",
+  "en": "Swire the Elegant Wit",
+  "cn": "琳琅诗怀雅"
+ },
+ "char_1034_jesca2": {
+  "kr": "제시카 더 리버레이티드",
+  "en": "Jessica the Liberated",
+  "cn": "涤火杰西卡"
+ },
+ "char_1035_wisdel": {
+  "kr": "위셔델",
+  "en": "Wiš'adel",
+  "cn": "维什戴尔"
+ },
+ "char_1036_fang2": {
+  "kr": "팽 더 파이어 샤픈드",
+  "en": "Fang the Fire-sharpened",
+  "cn": "历阵锐枪芬"
+ },
+ "char_1038_whitw2": {
+  "kr": "라플란드 더 데카덴차",
+  "en": "Lappland the Decadenza",
+  "cn": "荒芜拉普兰德"
+ },
+ "char_1039_thorn2": {
+  "kr": "쏜즈 더 로드스타",
+  "en": "Thorns the Lodestar",
+  "cn": "引星棘刺"
+ },
+ "char_103_angel": {
+  "kr": "엑시아",
+  "en": "Exusiai",
+  "cn": "能天使"
+ },
+ "char_1040_blaze2": {
+  "kr": "블레이즈 디 이그나이팅 스파크",
+  "en": "Blaze the Igniting Spark",
+  "cn": "烛煌"
+ },
+ "char_1041_angel2": {
+  "kr": "엑시아 더 뉴 커버넌트",
+  "en": "Exusiai the New Covenant",
+  "cn": "新约能天使"
+ },
+ "char_1042_phatm2": {
+  "kr": "트라고디아",
+  "en": "Tragodia",
+  "cn": "酒神"
+ },
+ "char_1043_leizi2": {
+  "kr": "레이즈 더 썬더브링어",
+  "en": "Leizi the Thunderbringer",
+  "cn": "司霆惊蛰"
+ },
+ "char_1044_hsgma2": {
+  "kr": "호시구마 더 브리처",
+  "en": "Hoshiguma the Breacher",
+  "cn": "斩业星熊"
+ },
+ "char_1045_svash2": {
+  "kr": "실버애쉬 더 레인프로스트",
+  "en": "SilverAsh the Reignfrost",
+  "cn": "凛御银灰"
+ },
+ "char_1046_sbell2": {
+  "kr": "프라마닉스 더 프레리타",
+  "en": "Pramanix the Prerita",
+  "cn": "圣聆初雪"
+ },
+ "char_1047_halo2": {
+  "kr": "아스트젠 더 라이트체이서",
+  "en": "Astgenne the Lightchaser",
+  "cn": "溯光星源"
+ },
+ "char_1048_orchd2": {
+  "kr": "염호룡 오키드",
+  "en": "Violet Mizutsune Orchid",
+  "cn": "焰狐龙梓兰"
+ },
+ "char_1049_catap2": {
+  "kr": "진오우S 캐터펄트",
+  "en": "Zinogre S Catapult",
+  "cn": "雷狼龙S空爆"
+ },
+ "char_1050_chen3": {
+  "kr": "첸 더 던스트릭",
+  "en": "Ch'en the Dawnstreak",
+  "cn": "赤刃明霄陈"
+ },
+ "char_1051_headb2": {
+  "kr": "지마 더 레이징 타이드",
+  "en": "Zima the Raging Tide",
+  "cn": "怒潮凛冬"
+ },
+ "char_1052_kalts2": {
+  "kr": "켈시 에스페란타",
+  "en": "Kal'tsit·Esperanta",
+  "cn": "凯尔希·思衡托"
+ },
+ "char_106_franka": {
+  "kr": "프란카",
+  "en": "Franka",
+  "cn": "芙兰卡"
+ },
+ "char_107_liskam": {
+  "kr": "리스캄",
+  "en": "Liskarm",
+  "cn": "雷蛇"
+ },
+ "char_108_silent": {
+  "kr": "사일런스",
+  "en": "Silence",
+  "cn": "赫默"
+ },
+ "char_109_fmout": {
+  "kr": "기타노",
+  "en": "Gitano",
+  "cn": "远山"
+ },
+ "char_110_deepcl": {
+  "kr": "딥컬러",
+  "en": "Deepcolor",
+  "cn": "深海色"
+ },
+ "char_112_siege": {
+  "kr": "시즈",
+  "en": "Siege",
+  "cn": "推进之王"
+ },
+ "char_113_cqbw": {
+  "kr": "W",
+  "en": "W",
+  "cn": "W"
+ },
+ "char_115_headbr": {
+  "kr": "지마",
+  "en": "Зима",
+  "cn": "凛冬"
+ },
+ "char_117_myrrh": {
+  "kr": "미르",
+  "en": "Myrrh",
+  "cn": "末药"
+ },
+ "char_118_yuki": {
+  "kr": "시라유키",
+  "en": "ShiraYuki",
+  "cn": "白雪"
+ },
+ "char_120_hibisc": {
+  "kr": "히비스커스",
+  "en": "Hibiscus",
+  "cn": "芙蓉"
+ },
+ "char_121_lava": {
+  "kr": "라바",
+  "en": "Lava",
+  "cn": "炎熔"
+ },
+ "char_122_beagle": {
+  "kr": "비글",
+  "en": "Beagle",
+  "cn": "米格鲁"
+ },
+ "char_123_fang": {
+  "kr": "팽",
+  "en": "Fang",
+  "cn": "芬"
+ },
+ "char_124_kroos": {
+  "kr": "크루스",
+  "en": "Kroos",
+  "cn": "克洛丝"
+ },
+ "char_126_shotst": {
+  "kr": "메테오",
+  "en": "Meteor",
+  "cn": "流星"
+ },
+ "char_127_estell": {
+  "kr": "에스텔",
+  "en": "Estelle",
+  "cn": "艾丝黛尔"
+ },
+ "char_128_plosis": {
+  "kr": "프틸롭시스",
+  "en": "Ptilopsis",
+  "cn": "白面鸮"
+ },
+ "char_129_bluep": {
+  "kr": "블루포이즌",
+  "en": "Blue Poison",
+  "cn": "蓝毒"
+ },
+ "char_130_doberm": {
+  "kr": "도베르만",
+  "en": "Dobermann",
+  "cn": "杜宾"
+ },
+ "char_131_flameb": {
+  "kr": "플레임브링어",
+  "en": "Flamebringer",
+  "cn": "炎客"
+ },
+ "char_133_mm": {
+  "kr": "메이",
+  "en": "May",
+  "cn": "梅"
+ },
+ "char_134_ifrit": {
+  "kr": "이프리트",
+  "en": "Ifrit",
+  "cn": "伊芙利特"
+ },
+ "char_135_halo": {
+  "kr": "아스트젠",
+  "en": "Astgenne",
+  "cn": "星源"
+ },
+ "char_136_hsguma": {
+  "kr": "호시구마",
+  "en": "Hoshiguma",
+  "cn": "星熊"
+ },
+ "char_137_brownb": {
+  "kr": "비헌터",
+  "en": "Beehunter",
+  "cn": "猎蜂"
+ },
+ "char_140_whitew": {
+  "kr": "라플란드",
+  "en": "Lappland",
+  "cn": "拉普兰德"
+ },
+ "char_141_nights": {
+  "kr": "헤이즈",
+  "en": "Haze",
+  "cn": "夜烟"
+ },
+ "char_143_ghost": {
+  "kr": "스펙터",
+  "en": "Specter",
+  "cn": "幽灵鲨"
+ },
+ "char_144_red": {
+  "kr": "레드",
+  "en": "Projekt Red",
+  "cn": "红"
+ },
+ "char_145_prove": {
+  "kr": "프로방스",
+  "en": "Provence",
+  "cn": "普罗旺斯"
+ },
+ "char_147_shining": {
+  "kr": "샤이닝",
+  "en": "Shining",
+  "cn": "闪灵"
+ },
+ "char_148_nearl": {
+  "kr": "니어",
+  "en": "Nearl",
+  "cn": "临光"
+ },
+ "char_149_scave": {
+  "kr": "스캐빈저",
+  "en": "Scavenger",
+  "cn": "清道夫"
+ },
+ "char_1502_crosly": {
+  "kr": "크라운슬레이어",
+  "en": "Crownslayer",
+  "cn": "弑君者"
+ },
+ "char_150_snakek": {
+  "kr": "쿠오라",
+  "en": "Cuora",
+  "cn": "蛇屠箱"
+ },
+ "char_151_myrtle": {
+  "kr": "머틀",
+  "en": "Myrtle",
+  "cn": "桃金娘"
+ },
+ "char_154_morgan": {
+  "kr": "모건",
+  "en": "Morgan",
+  "cn": "摩根"
+ },
+ "char_155_tiger": {
+  "kr": "인드라",
+  "en": "Indra",
+  "cn": "因陀罗"
+ },
+ "char_157_dagda": {
+  "kr": "다그다",
+  "en": "Dagda",
+  "cn": "达格达"
+ },
+ "char_158_milu": {
+  "kr": "파이어워치",
+  "en": "Firewatch",
+  "cn": "守林人"
+ },
+ "char_159_peacok": {
+  "kr": "컨빅션",
+  "en": "Conviction",
+  "cn": "断罪者"
+ },
+ "char_163_hpsts": {
+  "kr": "벌컨",
+  "en": "Vulcan",
+  "cn": "火神"
+ },
+ "char_164_nightm": {
+  "kr": "나이트메어",
+  "en": "Nightmare",
+  "cn": "夜魔"
+ },
+ "char_166_skfire": {
+  "kr": "스카이파이어",
+  "en": "Skyfire",
+  "cn": "天火"
+ },
+ "char_171_bldsk": {
+  "kr": "와파린",
+  "en": "Warfarin",
+  "cn": "华法琳"
+ },
+ "char_172_svrash": {
+  "kr": "실버애쉬",
+  "en": "SilverAsh",
+  "cn": "银灰"
+ },
+ "char_173_slchan": {
+  "kr": "클리프하트",
+  "en": "Cliffheart",
+  "cn": "崖心"
+ },
+ "char_174_slbell": {
+  "kr": "프라마닉스",
+  "en": "Pramanix",
+  "cn": "初雪"
+ },
+ "char_179_cgbird": {
+  "kr": "나이팅게일",
+  "en": "Nightingale",
+  "cn": "夜莺"
+ },
+ "char_180_amgoat": {
+  "kr": "에이야퍄들라",
+  "en": "Eyjafjalla",
+  "cn": "艾雅法拉"
+ },
+ "char_181_flower": {
+  "kr": "퍼퓨머",
+  "en": "Perfumer",
+  "cn": "调香师"
+ },
+ "char_183_skgoat": {
+  "kr": "어스스피릿",
+  "en": "Earthspirit",
+  "cn": "地灵"
+ },
+ "char_185_frncat": {
+  "kr": "무스",
+  "en": "Mousse",
+  "cn": "慕斯"
+ },
+ "char_187_ccheal": {
+  "kr": "가비알",
+  "en": "Gavial",
+  "cn": "嘉维尔"
+ },
+ "char_188_helage": {
+  "kr": "헬라그",
+  "en": "Hellagur",
+  "cn": "赫拉格"
+ },
+ "char_190_clour": {
+  "kr": "버메일",
+  "en": "Vermeil",
+  "cn": "红云"
+ },
+ "char_192_falco": {
+  "kr": "플룸",
+  "en": "Plume",
+  "cn": "翎羽"
+ },
+ "char_193_frostl": {
+  "kr": "프로스트리프",
+  "en": "Frostleaf",
+  "cn": "霜叶"
+ },
+ "char_194_leto": {
+  "kr": "레토",
+  "en": "Лето",
+  "cn": "烈夏"
+ },
+ "char_195_glassb": {
+  "kr": "이스티나",
+  "en": "Истина",
+  "cn": "真理"
+ },
+ "char_196_sunbr": {
+  "kr": "굼",
+  "en": "Гум",
+  "cn": "古米"
+ },
+ "char_197_poca": {
+  "kr": "로사",
+  "en": "Роса",
+  "cn": "早露"
+ },
+ "char_198_blackd": {
+  "kr": "쿠리어",
+  "en": "Courier",
+  "cn": "讯使"
+ },
+ "char_199_yak": {
+  "kr": "마터호른",
+  "en": "Matterhorn",
+  "cn": "角峰"
+ },
+ "char_2012_typhon": {
+  "kr": "티폰",
+  "en": "Typhon",
+  "cn": "提丰"
+ },
+ "char_2013_cerber": {
+  "kr": "케오베",
+  "en": "Ceobe",
+  "cn": "刻俄柏"
+ },
+ "char_2014_nian": {
+  "kr": "니엔",
+  "en": "Nian",
+  "cn": "年"
+ },
+ "char_2015_dusk": {
+  "kr": "시",
+  "en": "Dusk",
+  "cn": "夕"
+ },
+ "char_201_moeshd": {
+  "kr": "크루아상",
+  "en": "Croissant",
+  "cn": "可颂"
+ },
+ "char_2023_ling": {
+  "kr": "링",
+  "en": "Ling",
+  "cn": "令"
+ },
+ "char_2024_chyue": {
+  "kr": "총웨",
+  "en": "Chongyue",
+  "cn": "重岳"
+ },
+ "char_2025_shu": {
+  "kr": "슈",
+  "en": "Shu",
+  "cn": "黍"
+ },
+ "char_2026_yu": {
+  "kr": "위",
+  "en": "Yu",
+  "cn": "余"
+ },
+ "char_2027_wang": {
+  "kr": "왕",
+  "en": "Wang",
+  "cn": "望"
+ },
+ "char_202_demkni": {
+  "kr": "사리아",
+  "en": "Saria",
+  "cn": "塞雷娅"
+ },
+ "char_204_platnm": {
+  "kr": "플래티넘",
+  "en": "Platinum",
+  "cn": "白金"
+ },
+ "char_206_gnosis": {
+  "kr": "노시스",
+  "en": "Gnosis",
+  "cn": "灵知"
+ },
+ "char_208_melan": {
+  "kr": "멜란사",
+  "en": "Melantha",
+  "cn": "玫兰莎"
+ },
+ "char_209_ardign": {
+  "kr": "카디건",
+  "en": "Cardigan",
+  "cn": "卡缇"
+ },
+ "char_210_stward": {
+  "kr": "스튜어드",
+  "en": "Steward",
+  "cn": "史都华德"
+ },
+ "char_211_adnach": {
+  "kr": "아드나키엘",
+  "en": "Adnachiel",
+  "cn": "安德切尔"
+ },
+ "char_212_ansel": {
+  "kr": "안셀",
+  "en": "Ansel",
+  "cn": "安赛尔"
+ },
+ "char_213_mostma": {
+  "kr": "모스티마",
+  "en": "Mostima",
+  "cn": "莫斯提马"
+ },
+ "char_214_kafka": {
+  "kr": "카프카",
+  "en": "Kafka",
+  "cn": "卡夫卡"
+ },
+ "char_215_mantic": {
+  "kr": "맨티코어",
+  "en": "Manticore",
+  "cn": "狮蝎"
+ },
+ "char_218_cuttle": {
+  "kr": "안드레아나",
+  "en": "Andreana",
+  "cn": "安哲拉"
+ },
+ "char_219_meteo": {
+  "kr": "메테오라이트",
+  "en": "Meteorite",
+  "cn": "陨星"
+ },
+ "char_220_grani": {
+  "kr": "그라니",
+  "en": "Grani",
+  "cn": "格拉尼"
+ },
+ "char_222_bpipe": {
+  "kr": "백파이프",
+  "en": "Bagpipe",
+  "cn": "风笛"
+ },
+ "char_225_haak": {
+  "kr": "아",
+  "en": "Aak",
+  "cn": "阿"
+ },
+ "char_226_hmau": {
+  "kr": "훔",
+  "en": "Hung",
+  "cn": "吽"
+ },
+ "char_230_savage": {
+  "kr": "새비지",
+  "en": "Savage",
+  "cn": "暴行"
+ },
+ "char_235_jesica": {
+  "kr": "제시카",
+  "en": "Jessica",
+  "cn": "杰西卡"
+ },
+ "char_236_rope": {
+  "kr": "로프",
+  "en": "Rope",
+  "cn": "暗索"
+ },
+ "char_237_gravel": {
+  "kr": "그라벨",
+  "en": "Gravel",
+  "cn": "砾"
+ },
+ "char_240_wyvern": {
+  "kr": "바닐라",
+  "en": "Vanilla",
+  "cn": "香草"
+ },
+ "char_241_panda": {
+  "kr": "에프이터",
+  "en": "FEater",
+  "cn": "食铁兽"
+ },
+ "char_242_otter": {
+  "kr": "메이어",
+  "en": "Mayer",
+  "cn": "梅尔"
+ },
+ "char_243_waaifu": {
+  "kr": "와이후",
+  "en": "Waai Fu",
+  "cn": "槐琥"
+ },
+ "char_245_cello": {
+  "kr": "비르투오사",
+  "en": "Virtuosa",
+  "cn": "塑心"
+ },
+ "char_248_mgllan": {
+  "kr": "마젤란",
+  "en": "Magallan",
+  "cn": "麦哲伦"
+ },
+ "char_249_mlyss": {
+  "kr": "뮤엘시스",
+  "en": "Muelsyse",
+  "cn": "缪尔赛思"
+ },
+ "char_250_phatom": {
+  "kr": "팬텀",
+  "en": "Phantom",
+  "cn": "傀影"
+ },
+ "char_252_bibeak": {
+  "kr": "바이비크",
+  "en": "Bibeak",
+  "cn": "柏喙"
+ },
+ "char_253_greyy": {
+  "kr": "그레이",
+  "en": "Greyy",
+  "cn": "格雷伊"
+ },
+ "char_254_vodfox": {
+  "kr": "샤마르",
+  "en": "Shamare",
+  "cn": "巫恋"
+ },
+ "char_258_podego": {
+  "kr": "포덴코",
+  "en": "Podenco",
+  "cn": "波登可"
+ },
+ "char_260_durnar": {
+  "kr": "듀나",
+  "en": "Dur-nar",
+  "cn": "坚雷"
+ },
+ "char_261_sddrag": {
+  "kr": "리드",
+  "en": "Reed",
+  "cn": "苇草"
+ },
+ "char_263_skadi": {
+  "kr": "스카디",
+  "en": "Skadi",
+  "cn": "斯卡蒂"
+ },
+ "char_264_f12yin": {
+  "kr": "마운틴",
+  "en": "Mountain",
+  "cn": "山"
+ },
+ "char_265_sophia": {
+  "kr": "위슬래시",
+  "en": "Whislash",
+  "cn": "鞭刃"
+ },
+ "char_271_spikes": {
+  "kr": "아렌",
+  "en": "Arene",
+  "cn": "芳汀"
+ },
+ "char_272_strong": {
+  "kr": "제이",
+  "en": "Jaye",
+  "cn": "孑"
+ },
+ "char_274_astesi": {
+  "kr": "아스테시아",
+  "en": "Astesia",
+  "cn": "星极"
+ },
+ "char_275_breeze": {
+  "kr": "브리즈",
+  "en": "Breeze",
+  "cn": "微风"
+ },
+ "char_277_sqrrel": {
+  "kr": "쇼",
+  "en": "Shaw",
+  "cn": "阿消"
+ },
+ "char_278_orchid": {
+  "kr": "오키드",
+  "en": "Orchid",
+  "cn": "梓兰"
+ },
+ "char_279_excu": {
+  "kr": "이그제큐터",
+  "en": "Executor",
+  "cn": "送葬人"
+ },
+ "char_281_popka": {
+  "kr": "포푸카",
+  "en": "Popukar",
+  "cn": "泡普卡"
+ },
+ "char_282_catap": {
+  "kr": "캐터펄트",
+  "en": "Catapult",
+  "cn": "空爆"
+ },
+ "char_283_midn": {
+  "kr": "미드나이트",
+  "en": "Midnight",
+  "cn": "月见夜"
+ },
+ "char_284_spot": {
+  "kr": "스팟",
+  "en": "Spot",
+  "cn": "斑点"
+ },
+ "char_285_medic2": {
+  "kr": "Lancet-2",
+  "en": "Lancet-2",
+  "cn": "Lancet-2"
+ },
+ "char_286_cast3": {
+  "kr": "Castle-3",
+  "en": "Castle-3",
+  "cn": "Castle-3"
+ },
+ "char_289_gyuki": {
+  "kr": "마토이마루",
+  "en": "Matoimaru",
+  "cn": "缠丸"
+ },
+ "char_290_vigna": {
+  "kr": "비그나",
+  "en": "Vigna",
+  "cn": "红豆"
+ },
+ "char_291_aglina": {
+  "kr": "안젤리나",
+  "en": "Angelina",
+  "cn": "安洁莉娜"
+ },
+ "char_293_thorns": {
+  "kr": "쏜즈",
+  "en": "Thorns",
+  "cn": "棘刺"
+ },
+ "char_294_ayer": {
+  "kr": "에이어스카르페",
+  "en": "Ayerscarpe",
+  "cn": "断崖"
+ },
+ "char_297_hamoni": {
+  "kr": "아르모니",
+  "en": "Harmonie",
+  "cn": "和弦"
+ },
+ "char_298_susuro": {
+  "kr": "수수로",
+  "en": "Sussurro",
+  "cn": "苏苏洛"
+ },
+ "char_300_phenxi": {
+  "kr": "피아메타",
+  "en": "Fiammetta",
+  "cn": "菲亚梅塔"
+ },
+ "char_301_cutter": {
+  "kr": "커터",
+  "en": "Cutter",
+  "cn": "刻刀"
+ },
+ "char_302_glaze": {
+  "kr": "엠브리엘",
+  "en": "Ambriel",
+  "cn": "安比尔"
+ },
+ "char_304_zebra": {
+  "kr": "헤비레인",
+  "en": "Heavyrain",
+  "cn": "暴雨"
+ },
+ "char_306_leizi": {
+  "kr": "레이즈",
+  "en": "Leizi",
+  "cn": "惊蛰"
+ },
+ "char_308_swire": {
+  "kr": "스와이어",
+  "en": "Swire",
+  "cn": "诗怀雅"
+ },
+ "char_311_mudrok": {
+  "kr": "머드락",
+  "en": "Mudrock",
+  "cn": "泥岩"
+ },
+ "char_322_lmlee": {
+  "kr": "리",
+  "en": "Lee",
+  "cn": "老鲤"
+ },
+ "char_325_bison": {
+  "kr": "바이슨",
+  "en": "Bison",
+  "cn": "拜松"
+ },
+ "char_326_glacus": {
+  "kr": "글라우쿠스",
+  "en": "Glaucus",
+  "cn": "格劳克斯"
+ },
+ "char_328_cammou": {
+  "kr": "클릭",
+  "en": "Click",
+  "cn": "卡达"
+ },
+ "char_332_archet": {
+  "kr": "아르케토",
+  "en": "Archetto",
+  "cn": "空弦"
+ },
+ "char_333_sidero": {
+  "kr": "시데로카",
+  "en": "Sideroca",
+  "cn": "铸铁"
+ },
+ "char_336_folivo": {
+  "kr": "씬",
+  "en": "Scene",
+  "cn": "稀音"
+ },
+ "char_337_utage": {
+  "kr": "우타게",
+  "en": "Utage",
+  "cn": "宴"
+ },
+ "char_338_iris": {
+  "kr": "아이리스",
+  "en": "Iris",
+  "cn": "爱丽丝"
+ },
+ "char_340_shwaz": {
+  "kr": "슈바르츠",
+  "en": "Schwarz",
+  "cn": "黑"
+ },
+ "char_341_sntlla": {
+  "kr": "산탈라",
+  "en": "Santalla",
+  "cn": "寒檀"
+ },
+ "char_343_tknogi": {
+  "kr": "츠키노기",
+  "en": "Tsukinogi",
+  "cn": "月禾"
+ },
+ "char_344_beewax": {
+  "kr": "비즈왁스",
+  "en": "Beeswax",
+  "cn": "蜜蜡"
+ },
+ "char_345_folnic": {
+  "kr": "폴리닉",
+  "en": "Folinic",
+  "cn": "亚叶"
+ },
+ "char_346_aosta": {
+  "kr": "아오스타",
+  "en": "Aosta",
+  "cn": "奥斯塔"
+ },
+ "char_347_jaksel": {
+  "kr": "재키",
+  "en": "Jackie",
+  "cn": "杰克"
+ },
+ "char_348_ceylon": {
+  "kr": "실론",
+  "en": "Ceylon",
+  "cn": "锡兰"
+ },
+ "char_349_chiave": {
+  "kr": "키아베",
+  "en": "Chiave",
+  "cn": "贾维"
+ },
+ "char_350_surtr": {
+  "kr": "수르트",
+  "en": "Surtr",
+  "cn": "史尔特尔"
+ },
+ "char_355_ethan": {
+  "kr": "에단",
+  "en": "Ethan",
+  "cn": "伊桑"
+ },
+ "char_356_broca": {
+  "kr": "브로카",
+  "en": "Broca",
+  "cn": "布洛卡"
+ },
+ "char_358_lisa": {
+  "kr": "스즈란",
+  "en": "Suzuran",
+  "cn": "铃兰"
+ },
+ "char_362_saga": {
+  "kr": "사가",
+  "en": "Saga",
+  "cn": "嵯峨"
+ },
+ "char_363_toddi": {
+  "kr": "토디폰스",
+  "en": "Toddifons",
+  "cn": "熔泉"
+ },
+ "char_365_aprl": {
+  "kr": "에이프릴",
+  "en": "April",
+  "cn": "四月"
+ },
+ "char_366_acdrop": {
+  "kr": "애시드드롭",
+  "en": "Aciddrop",
+  "cn": "酸糖"
+ },
+ "char_367_swllow": {
+  "kr": "그레이스롯",
+  "en": "GreyThroat",
+  "cn": "灰喉"
+ },
+ "char_369_bena": {
+  "kr": "베나",
+  "en": "Bena",
+  "cn": "贝娜"
+ },
+ "char_373_lionhd": {
+  "kr": "레온하르트",
+  "en": "Leonhardt",
+  "cn": "莱恩哈特"
+ },
+ "char_376_therex": {
+  "kr": "THRM-EX",
+  "en": "Thermal-EX",
+  "cn": "THRM-EX"
+ },
+ "char_377_gdglow": {
+  "kr": "골든글로우",
+  "en": "Goldenglow",
+  "cn": "澄闪"
+ },
+ "char_378_asbest": {
+  "kr": "아스베스토스",
+  "en": "Asbestos",
+  "cn": "石棉"
+ },
+ "char_379_sesa": {
+  "kr": "세사",
+  "en": "Sesa",
+  "cn": "慑砂"
+ },
+ "char_381_bubble": {
+  "kr": "버블",
+  "en": "Bubble",
+  "cn": "泡泡"
+ },
+ "char_383_snsant": {
+  "kr": "스노우상트",
+  "en": "Snowsant",
+  "cn": "雪雉"
+ },
+ "char_385_finlpp": {
+  "kr": "퓨어스트림",
+  "en": "Purestream",
+  "cn": "清流"
+ },
+ "char_388_mint": {
+  "kr": "민트",
+  "en": "Mint",
+  "cn": "薄绿"
+ },
+ "char_391_rosmon": {
+  "kr": "로즈몬티스",
+  "en": "Rosmontis",
+  "cn": "迷迭香"
+ },
+ "char_394_hadiya": {
+  "kr": "하디야",
+  "en": "Hadiya",
+  "cn": "哈蒂娅"
+ },
+ "char_4000_jnight": {
+  "kr": "저스티스 나이트",
+  "en": "\"Justice Knight\"",
+  "cn": "正义骑士号"
+ },
+ "char_4004_pudd": {
+  "kr": "푸딩",
+  "en": "Pudding",
+  "cn": "布丁"
+ },
+ "char_4006_melnte": {
+  "kr": "멜라나이트",
+  "en": "Melanite",
+  "cn": "玫拉"
+ },
+ "char_4009_irene": {
+  "kr": "아이린",
+  "en": "Irene",
+  "cn": "艾丽妮"
+ },
+ "char_400_weedy": {
+  "kr": "위디",
+  "en": "Weedy",
+  "cn": "温蒂"
+ },
+ "char_4010_etlchi": {
+  "kr": "엔텔레키아",
+  "en": "Entelechia",
+  "cn": "隐德来希"
+ },
+ "char_4011_lessng": {
+  "kr": "레싱",
+  "en": "Lessing",
+  "cn": "止颂"
+ },
+ "char_4013_kjera": {
+  "kr": "쉐라",
+  "en": "Kjera",
+  "cn": "耶拉"
+ },
+ "char_4014_lunacu": {
+  "kr": "루나컵",
+  "en": "Lunacub",
+  "cn": "子月"
+ },
+ "char_4015_spuria": {
+  "kr": "스푸리아",
+  "en": "Spuria",
+  "cn": "空构"
+ },
+ "char_4016_kazema": {
+  "kr": "카제마루",
+  "en": "Kazemaru",
+  "cn": "风丸"
+ },
+ "char_4017_puzzle": {
+  "kr": "퍼즐",
+  "en": "Puzzle",
+  "cn": "谜图"
+ },
+ "char_4019_ncdeer": {
+  "kr": "나인컬러드 디어",
+  "en": "Nine-Colored Deer",
+  "cn": "九色鹿"
+ },
+ "char_401_elysm": {
+  "kr": "엘리시움",
+  "en": "Elysium",
+  "cn": "极境"
+ },
+ "char_4023_rfalcn": {
+  "kr": "케스트럴",
+  "en": "Kestrel",
+  "cn": "红隼"
+ },
+ "char_4025_aprot2": {
+  "kr": "샬렘",
+  "en": "Shalem",
+  "cn": "暮落"
+ },
+ "char_4026_vulpis": {
+  "kr": "불피스폴리아",
+  "en": "Vulpisfoglia",
+  "cn": "忍冬"
+ },
+ "char_4027_heyak": {
+  "kr": "오올헤약",
+  "en": "Ho'olheyak",
+  "cn": "霍尔海雅"
+ },
+ "char_402_tuye": {
+  "kr": "투예",
+  "en": "Tuye",
+  "cn": "图耶"
+ },
+ "char_4031_liesel": {
+  "kr": "리프레사",
+  "en": "Ripresa",
+  "cn": "复奏"
+ },
+ "char_4032_provs": {
+  "kr": "프로바이조",
+  "en": "Proviso",
+  "cn": "但书"
+ },
+ "char_4036_forcer": {
+  "kr": "인포서",
+  "en": "Enforcer",
+  "cn": "见行者"
+ },
+ "char_4037_demetr": {
+  "kr": "벨로네",
+  "en": "Bellone",
+  "cn": "贝洛内"
+ },
+ "char_4039_horn": {
+  "kr": "혼",
+  "en": "Horn",
+  "cn": "号角"
+ },
+ "char_4040_rockr": {
+  "kr": "락락",
+  "en": "Rockrock",
+  "cn": "洛洛"
+ },
+ "char_4041_chnut": {
+  "kr": "체스트넛",
+  "en": "Chestnut",
+  "cn": "褐果"
+ },
+ "char_4042_lumen": {
+  "kr": "루멘",
+  "en": "Lumen",
+  "cn": "流明"
+ },
+ "char_4043_erato": {
+  "kr": "에라토",
+  "en": "Erato",
+  "cn": "埃拉托"
+ },
+ "char_4045_heidi": {
+  "kr": "하이디",
+  "en": "Heidi",
+  "cn": "海蒂"
+ },
+ "char_4046_ebnhlz": {
+  "kr": "에벤홀츠",
+  "en": "Ebenholz",
+  "cn": "黑键"
+ },
+ "char_4047_pianst": {
+  "kr": "체르니",
+  "en": "Czerny",
+  "cn": "车尔尼"
+ },
+ "char_4048_doroth": {
+  "kr": "도로시",
+  "en": "Dorothy",
+  "cn": "多萝西"
+ },
+ "char_4051_akkord": {
+  "kr": "아코르트",
+  "en": "Akkord",
+  "cn": "协律"
+ },
+ "char_4052_surfer": {
+  "kr": "서퍼",
+  "en": "Surfer",
+  "cn": "寻澜"
+ },
+ "char_4054_malist": {
+  "kr": "미니멀리스트",
+  "en": "Minimalist",
+  "cn": "至简"
+ },
+ "char_4055_bgsnow": {
+  "kr": "파죰카",
+  "en": "Позёмка",
+  "cn": "鸿雪"
+ },
+ "char_4056_titi": {
+  "kr": "티티",
+  "en": "Titi",
+  "cn": "缇缇"
+ },
+ "char_4058_pepe": {
+  "kr": "페페",
+  "en": "Pepe",
+  "cn": "佩佩"
+ },
+ "char_405_absin": {
+  "kr": "압생트",
+  "en": "Absinthe",
+  "cn": "苦艾"
+ },
+ "char_4062_totter": {
+  "kr": "토터",
+  "en": "Totter",
+  "cn": "铅踝"
+ },
+ "char_4063_quartz": {
+  "kr": "쿼츠",
+  "en": "Quartz",
+  "cn": "石英"
+ },
+ "char_4064_mlynar": {
+  "kr": "무에나",
+  "en": "Młynar",
+  "cn": "玛恩纳"
+ },
+ "char_4065_judge": {
+  "kr": "페넌스",
+  "en": "Penance",
+  "cn": "斥罪"
+ },
+ "char_4066_highmo": {
+  "kr": "하이모어",
+  "en": "Highmore",
+  "cn": "海沫"
+ },
+ "char_4067_lolxh": {
+  "kr": "나소흑",
+  "en": "Luo Xiaohei",
+  "cn": "罗小黑"
+ },
+ "char_4071_peper": {
+  "kr": "파프리카",
+  "en": "Paprika",
+  "cn": "明椒"
+ },
+ "char_4072_ironmn": {
+  "kr": "스테인리스",
+  "en": "Stainless",
+  "cn": "白铁"
+ },
+ "char_4077_palico": {
+  "kr": "테라 대륙 조사단",
+  "en": "Terra Research Commission",
+  "cn": "泰拉大陆调查团"
+ },
+ "char_4078_bdhkgt": {
+  "kr": "지에윈",
+  "en": "Jieyun",
+  "cn": "截云"
+ },
+ "char_4079_haini": {
+  "kr": "루실라",
+  "en": "Lucilla",
+  "cn": "海霓"
+ },
+ "char_4080_lin": {
+  "kr": "린",
+  "en": "Lin",
+  "cn": "林"
+ },
+ "char_4081_warmy": {
+  "kr": "워미",
+  "en": "Warmy",
+  "cn": "温米"
+ },
+ "char_4082_qiubai": {
+  "kr": "치우바이",
+  "en": "Qiubai",
+  "cn": "仇白"
+ },
+ "char_4083_chimes": {
+  "kr": "윈드차임스",
+  "en": "Wind Chimes",
+  "cn": "铎铃"
+ },
+ "char_4087_ines": {
+  "kr": "이네스",
+  "en": "Ines",
+  "cn": "伊内丝"
+ },
+ "char_4088_hodrer": {
+  "kr": "외드레르",
+  "en": "Hoederer",
+  "cn": "赫德雷"
+ },
+ "char_4091_ulika": {
+  "kr": "U-Official",
+  "en": "U-Official",
+  "cn": "U-Official"
+ },
+ "char_4093_frston": {
+  "kr": "Friston-3",
+  "en": "Friston-3",
+  "cn": "Friston-3"
+ },
+ "char_4098_vvana": {
+  "kr": "비비아나",
+  "en": "Viviana",
+  "cn": "薇薇安娜"
+ },
+ "char_4100_caper": {
+  "kr": "케이퍼",
+  "en": "Caper",
+  "cn": "跃跃"
+ },
+ "char_4102_threye": {
+  "kr": "발라크빈",
+  "en": "Valarqvin",
+  "cn": "凛视"
+ },
+ "char_4104_coldst": {
+  "kr": "콜드샷",
+  "en": "Coldshot",
+  "cn": "冰酿"
+ },
+ "char_4105_almond": {
+  "kr": "아몬드",
+  "en": "Almond",
+  "cn": "杏仁"
+ },
+ "char_4106_bryota": {
+  "kr": "브라이오피타",
+  "en": "Bryophyta",
+  "cn": "苍苔"
+ },
+ "char_4107_vrdant": {
+  "kr": "버던트",
+  "en": "Verdant",
+  "cn": "维荻"
+ },
+ "char_4109_baslin": {
+  "kr": "베이스라인",
+  "en": "Bassline",
+  "cn": "深律"
+ },
+ "char_4110_delphn": {
+  "kr": "델핀",
+  "en": "Delphine",
+  "cn": "戴菲恩"
+ },
+ "char_4114_harold": {
+  "kr": "해럴드",
+  "en": "Harold",
+  "cn": "哈洛德"
+ },
+ "char_4116_blkkgt": {
+  "kr": "데겐블레허",
+  "en": "Degenbrecher",
+  "cn": "锏"
+ },
+ "char_4117_ray": {
+  "kr": "레이",
+  "en": "Ray",
+  "cn": "莱伊"
+ },
+ "char_4119_wanqin": {
+  "kr": "완칭",
+  "en": "Wanqing",
+  "cn": "万顷"
+ },
+ "char_411_tomimi": {
+  "kr": "토미미",
+  "en": "Tomimi",
+  "cn": "特米米"
+ },
+ "char_4121_zuole": {
+  "kr": "좌락",
+  "en": "Zuo Le",
+  "cn": "左乐"
+ },
+ "char_4122_grabds": {
+  "kr": "그레인버즈",
+  "en": "Grain Buds",
+  "cn": "小满"
+ },
+ "char_4123_ela": {
+  "kr": "Ela",
+  "en": "Ela",
+  "cn": "艾拉"
+ },
+ "char_4124_iana": {
+  "kr": "Iana",
+  "en": "Iana",
+  "cn": "双月"
+ },
+ "char_4125_rdoc": {
+  "kr": "Doc",
+  "en": "Doc",
+  "cn": "医生"
+ },
+ "char_4126_fuze": {
+  "kr": "Fuze",
+  "en": "Fuze",
+  "cn": "导火索"
+ },
+ "char_4130_luton": {
+  "kr": "루토나다",
+  "en": "Lutonada",
+  "cn": "露托"
+ },
+ "char_4131_odda": {
+  "kr": "오다",
+  "en": "Odda",
+  "cn": "奥达"
+ },
+ "char_4132_ascln": {
+  "kr": "아스카론",
+  "en": "Ascalon",
+  "cn": "阿斯卡纶"
+ },
+ "char_4133_logos": {
+  "kr": "로고스",
+  "en": "Logos",
+  "cn": "逻各斯"
+ },
+ "char_4134_cetsyr": {
+  "kr": "시빌라이트 에테르나",
+  "en": "Civilight Eterna",
+  "cn": "魔王"
+ },
+ "char_4136_phonor": {
+  "kr": "PhonoR-0",
+  "en": "PhonoR-0",
+  "cn": "PhonoR-0"
+ },
+ "char_4137_udflow": {
+  "kr": "언더플로우",
+  "en": "Underflow",
+  "cn": "深巡"
+ },
+ "char_4138_narant": {
+  "kr": "나란투야",
+  "en": "Narantuya",
+  "cn": "娜仁图亚"
+ },
+ "char_4139_papyrs": {
+  "kr": "파피루스",
+  "en": "Papyrus",
+  "cn": "莎草"
+ },
+ "char_4140_lasher": {
+  "kr": "샌드레코너",
+  "en": "Sand Reckoner",
+  "cn": "衡沙"
+ },
+ "char_4141_marcil": {
+  "kr": "마르실",
+  "en": "Marcille",
+  "cn": "玛露西尔"
+ },
+ "char_4142_laios": {
+  "kr": "라이오스",
+  "en": "Laios",
+  "cn": "莱欧斯"
+ },
+ "char_4143_sensi": {
+  "kr": "센시",
+  "en": "Senshi",
+  "cn": "森西"
+ },
+ "char_4144_chilc": {
+  "kr": "칠책",
+  "en": "Chilchuck",
+  "cn": "齐尔查克"
+ },
+ "char_4145_ulpia": {
+  "kr": "울피아누스",
+  "en": "Ulpianus",
+  "cn": "乌尔比安"
+ },
+ "char_4146_nymph": {
+  "kr": "님프",
+  "en": "Nymph",
+  "cn": "妮芙"
+ },
+ "char_4147_mitm": {
+  "kr": "미틈",
+  "en": "Mitm",
+  "cn": "渡桥"
+ },
+ "char_4148_philae": {
+  "kr": "필라에",
+  "en": "Philae",
+  "cn": "菲莱"
+ },
+ "char_4151_tinman": {
+  "kr": "틴맨",
+  "en": "Tin Man",
+  "cn": "锡人"
+ },
+ "char_4155_talr": {
+  "kr": "피구리노",
+  "en": "Figurino",
+  "cn": "裁度"
+ },
+ "char_415_flint": {
+  "kr": "플린트",
+  "en": "Flint",
+  "cn": "燧石"
+ },
+ "char_4162_cathy": {
+  "kr": "캐서린",
+  "en": "Catherine",
+  "cn": "凯瑟琳"
+ },
+ "char_4163_rosesa": {
+  "kr": "로즈솔트",
+  "en": "Rose Salt",
+  "cn": "瑰盐"
+ },
+ "char_4164_tecno": {
+  "kr": "테크노",
+  "en": "Tecno",
+  "cn": "特克诺"
+ },
+ "char_4165_ctrail": {
+  "kr": "콘트레일",
+  "en": "Contrail",
+  "cn": "云迹"
+ },
+ "char_4166_varkis": {
+  "kr": "바르카리스",
+  "en": "Varkáris",
+  "cn": "摆渡人"
+ },
+ "char_416_zumama": {
+  "kr": "유넥티스",
+  "en": "Eunectes",
+  "cn": "森蚺"
+ },
+ "char_4171_wulfen": {
+  "kr": "울페나이트",
+  "en": "Wulfenite",
+  "cn": "钼铅"
+ },
+ "char_4172_xingzh": {
+  "kr": "싱주",
+  "en": "Xingzhu",
+  "cn": "行箸"
+ },
+ "char_4173_nowell": {
+  "kr": "노웰",
+  "en": "Nowell",
+  "cn": "诺威尔"
+ },
+ "char_4177_brigid": {
+  "kr": "브리지드",
+  "en": "Brigid",
+  "cn": "水灯心"
+ },
+ "char_4178_alanna": {
+  "kr": "알라나",
+  "en": "Alanna",
+  "cn": "阿兰娜"
+ },
+ "char_4179_monstr": {
+  "kr": "Mon3tr",
+  "en": "Mon3tr",
+  "cn": "Mon3tr"
+ },
+ "char_4182_oblvns": {
+  "kr": "토가와 사키코",
+  "en": "Togawa Sakiko",
+  "cn": "丰川祥子"
+ },
+ "char_4183_mortis": {
+  "kr": "와카바 무츠미",
+  "en": "Wakaba Mutsumi",
+  "cn": "若叶睦"
+ },
+ "char_4184_dolris": {
+  "kr": "미스미 우이카",
+  "en": "Misumi Uika",
+  "cn": "三角初华"
+ },
+ "char_4185_amoris": {
+  "kr": "유텐지 냐무",
+  "en": "Yūtenji Nyamu",
+  "cn": "祐天寺若麦"
+ },
+ "char_4186_tmoris": {
+  "kr": "야하타 우미리",
+  "en": "Yahata Umiri",
+  "cn": "八幡海铃"
+ },
+ "char_4187_graceb": {
+  "kr": "그레이스베어러",
+  "en": "Gracebearer",
+  "cn": "聆音"
+ },
+ "char_4188_confes": {
+  "kr": "CONFESS-47",
+  "en": "CONFESS-47",
+  "cn": "CONFESS-47"
+ },
+ "char_4191_tippi": {
+  "kr": "티피",
+  "en": "Tippi",
+  "cn": "蒂比"
+ },
+ "char_4193_lemuen": {
+  "kr": "르무엔",
+  "en": "Lemuen",
+  "cn": "蕾缪安"
+ },
+ "char_4194_rmixer": {
+  "kr": "산크타 믹사파라토",
+  "en": "Sankta Miksaparato",
+  "cn": "信仰搅拌机"
+ },
+ "char_4195_radian": {
+  "kr": "라이디언",
+  "en": "Raidian",
+  "cn": "电弧"
+ },
+ "char_4196_reckpr": {
+  "kr": "레코드키퍼",
+  "en": "Record Keeper",
+  "cn": "录武官"
+ },
+ "char_4198_christ": {
+  "kr": "미스 크리스틴",
+  "en": "Miss.Christine",
+  "cn": "Miss.Christine"
+ },
+ "char_4199_makiri": {
+  "kr": "마츠키리",
+  "en": "Matsukiri",
+  "cn": "松桐"
+ },
+ "char_4202_haruka": {
+  "kr": "하루카",
+  "en": "Haruka",
+  "cn": "遥"
+ },
+ "char_4203_kichi": {
+  "kr": "키치세이",
+  "en": "Kichisei",
+  "cn": "吉星"
+ },
+ "char_4204_mantra": {
+  "kr": "만트라",
+  "en": "Mantra",
+  "cn": "真言"
+ },
+ "char_4207_branch": {
+  "kr": "베토치키",
+  "en": "Веточки",
+  "cn": "折桠"
+ },
+ "char_4208_wintim": {
+  "kr": "스네구로치카",
+  "en": "Снегурочка",
+  "cn": "冬时"
+ },
+ "char_420_flamtl": {
+  "kr": "플레임테일",
+  "en": "Flametail",
+  "cn": "焰尾"
+ },
+ "char_4211_snhunt": {
+  "kr": "스노우헌터",
+  "en": "Snow Hunter",
+  "cn": "雪猎"
+ },
+ "char_4212_nasti": {
+  "kr": "내스티",
+  "en": "Nasti",
+  "cn": "娜斯提"
+ },
+ "char_4213_skybx": {
+  "kr": "스카이박스",
+  "en": "Skybox",
+  "cn": "天空盒"
+ },
+ "char_4214_cairn": {
+  "kr": "케언",
+  "en": "Cairn",
+  "cn": "响石"
+ },
+ "char_4215_buddy": {
+  "kr": "로도스 아일랜드 그림자 부대",
+  "en": "Rhodes Island Recon",
+  "cn": "罗德岛隐秘队"
+ },
+ "char_421_crow": {
+  "kr": "라 플루마",
+  "en": "La Pluma",
+  "cn": "羽毛笔"
+ },
+ "char_4221_ju": {
+  "kr": "쥐",
+  "en": "Ju",
+  "cn": "矩"
+ },
+ "char_4222_taraxa": {
+  "kr": "타락사쿰",
+  "en": "Taraxacum",
+  "cn": "风絮"
+ },
+ "char_4223_botany": {
+  "kr": "보타니",
+  "en": "Ботани",
+  "cn": "伯塔尼"
+ },
+ "char_4224_turdus": {
+  "kr": "우쿠시크",
+  "en": "Укусик",
+  "cn": "乌啾"
+ },
+ "char_4225_tanya": {
+  "kr": "크랙본",
+  "en": "Crackborne",
+  "cn": "裂响"
+ },
+ "char_4226_veen": {
+  "kr": "비이",
+  "en": "Вий",
+  "cn": "维伊"
+ },
+ "char_4227_gallus": {
+  "kr": "GALLUS²",
+  "en": "GALLUS²",
+  "cn": "GALLUS²"
+ },
+ "char_4228_closur": {
+  "kr": "클로저",
+  "en": "Closure",
+  "cn": "可露希尔"
+ },
+ "char_422_aurora": {
+  "kr": "오로라",
+  "en": "Aurora",
+  "cn": "极光"
+ },
+ "char_423_blemsh": {
+  "kr": "블레미샤인",
+  "en": "Blemishine",
+  "cn": "瑕光"
+ },
+ "char_426_billro": {
+  "kr": "카넬리안",
+  "en": "Carnelian",
+  "cn": "卡涅利安"
+ },
+ "char_427_vigil": {
+  "kr": "비질",
+  "en": "Vigil",
+  "cn": "伺夜"
+ },
+ "char_430_fartth": {
+  "kr": "파투스",
+  "en": "Fartooth",
+  "cn": "远牙"
+ },
+ "char_431_ashlok": {
+  "kr": "애쉬락",
+  "en": "Ashlock",
+  "cn": "灰毫"
+ },
+ "char_433_windft": {
+  "kr": "윈드플릿",
+  "en": "Windflit",
+  "cn": "掠风"
+ },
+ "char_436_whispr": {
+  "kr": "위스퍼레인",
+  "en": "Whisperain",
+  "cn": "絮雨"
+ },
+ "char_437_mizuki": {
+  "kr": "미즈키",
+  "en": "Mizuki",
+  "cn": "水月"
+ },
+ "char_440_pinecn": {
+  "kr": "파인콘",
+  "en": "Pinecone",
+  "cn": "松果"
+ },
+ "char_445_wscoot": {
+  "kr": "윈드스쿠트",
+  "en": "Windscoot",
+  "cn": "骋风"
+ },
+ "char_446_aroma": {
+  "kr": "아로마",
+  "en": "Aroma",
+  "cn": "阿罗玛"
+ },
+ "char_449_glider": {
+  "kr": "허니베리",
+  "en": "Honeyberry",
+  "cn": "蜜莓"
+ },
+ "char_450_necras": {
+  "kr": "네크라스",
+  "en": "Necrass",
+  "cn": "死芒"
+ },
+ "char_451_robin": {
+  "kr": "로빈",
+  "en": "Robin",
+  "cn": "罗宾"
+ },
+ "char_452_bstalk": {
+  "kr": "빈스토크",
+  "en": "Beanstalk",
+  "cn": "豆苗"
+ },
+ "char_455_nothin": {
+  "kr": "우요우",
+  "en": "Mr.Nothing",
+  "cn": "乌有"
+ },
+ "char_456_ash": {
+  "kr": "Ash",
+  "en": "Ash",
+  "cn": "灰烬"
+ },
+ "char_457_blitz": {
+  "kr": "Blitz",
+  "en": "Blitz",
+  "cn": "闪击"
+ },
+ "char_458_rfrost": {
+  "kr": "Frost",
+  "en": "Frost",
+  "cn": "霜华"
+ },
+ "char_459_tachak": {
+  "kr": "Tachanka",
+  "en": "Tachanka",
+  "cn": "战车"
+ },
+ "char_464_cement": {
+  "kr": "시멘트",
+  "en": "Cement",
+  "cn": "洋灰"
+ },
+ "char_466_qanik": {
+  "kr": "카니팔라트",
+  "en": "Qanipalaat",
+  "cn": "雪绒"
+ },
+ "char_469_indigo": {
+  "kr": "인디고",
+  "en": "Indigo",
+  "cn": "深靛"
+ },
+ "char_472_pasngr": {
+  "kr": "패신저",
+  "en": "Passenger",
+  "cn": "异客"
+ },
+ "char_473_mberry": {
+  "kr": "멀베리",
+  "en": "Mulberry",
+  "cn": "桑葚"
+ },
+ "char_474_glady": {
+  "kr": "글래디아",
+  "en": "Gladiia",
+  "cn": "歌蕾蒂娅"
+ },
+ "char_475_akafyu": {
+  "kr": "아카후유",
+  "en": "Akafuyu",
+  "cn": "赤冬"
+ },
+ "char_476_blkngt": {
+  "kr": "블랙나이트",
+  "en": "Blacknight",
+  "cn": "夜半"
+ },
+ "char_478_kirara": {
+  "kr": "키라라",
+  "en": "Kirara",
+  "cn": "绮良"
+ },
+ "char_479_sleach": {
+  "kr": "사일라흐",
+  "en": "Saileach",
+  "cn": "琴柳"
+ },
+ "char_484_robrta": {
+  "kr": "로베르타",
+  "en": "Roberta",
+  "cn": "罗比菈塔"
+ },
+ "char_485_pallas": {
+  "kr": "팔라스",
+  "en": "Pallas",
+  "cn": "帕拉斯"
+ },
+ "char_486_takila": {
+  "kr": "테킬라",
+  "en": "Tequila",
+  "cn": "龙舌兰"
+ },
+ "char_487_bobb": {
+  "kr": "보빙",
+  "en": "Bobbing",
+  "cn": "波卜"
+ },
+ "char_488_buildr": {
+  "kr": "폰사이러스",
+  "en": "Poncirus",
+  "cn": "青枳"
+ },
+ "char_489_serum": {
+  "kr": "코로세럼",
+  "en": "Corroserum",
+  "cn": "蚀清"
+ },
+ "char_491_humus": {
+  "kr": "휴머스",
+  "en": "Humus",
+  "cn": "休谟斯"
+ },
+ "char_492_quercu": {
+  "kr": "퀘르쿠스",
+  "en": "Quercus",
+  "cn": "夏栎"
+ },
+ "char_493_firwhl": {
+  "kr": "파이어휘슬",
+  "en": "Firewhistle",
+  "cn": "火哨"
+ },
+ "char_494_vendla": {
+  "kr": "벤델라",
+  "en": "Vendela",
+  "cn": "刺玫"
+ },
+ "char_496_wildmn": {
+  "kr": "와일드메인",
+  "en": "Wild Mane",
+  "cn": "野鬃"
+ },
+ "char_497_ctable": {
+  "kr": "칸타빌레",
+  "en": "Cantabile",
+  "cn": "晓歌"
+ },
+ "char_498_inside": {
+  "kr": "인사이더",
+  "en": "Insider",
+  "cn": "隐现"
+ },
+ "char_499_kaitou": {
+  "kr": "디아만테",
+  "en": "Diamante",
+  "cn": "折光"
+ },
+ "char_500_noirc": {
+  "kr": "느와르 코르네",
+  "en": "Noir Corne",
+  "cn": "黑角"
+ },
+ "char_501_durin": {
+  "kr": "두린",
+  "en": "Durin",
+  "cn": "杜林"
+ },
+ "char_502_nblade": {
+  "kr": "야토",
+  "en": "Yato",
+  "cn": "夜刀"
+ },
+ "char_503_rang": {
+  "kr": "레인저",
+  "en": "Rangers",
+  "cn": "巡林者"
+ }
+}

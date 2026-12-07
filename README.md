@@ -79,6 +79,26 @@ python -m src.main gui
 pytest tests/test_data_integrity.py -v
 ```
 
+### 클리어 기록 · 모델 · 평가 명령어
+```bash
+# MAA copilot 작전 JSON을 클리어 기록으로 가져오기 (같은 파일을 다시 가져오면 "중복 건너뜀")
+python -m src.main copilot-import copilot_1-7.json
+# 편성·배치를 MAA copilot JSON으로 내보내기 (오퍼레이터 이름 또는 char_id, 정예화 2 / 레벨 90 기본값)
+python -m src.main copilot-export 1-7 --squad 두린#S0,char_124_kroos#S1 --place char_501_durin@3,4,0 -o out.json
+# 오퍼레이터 이름 맵(artifacts/operator_names.json) 재생성 (copilot의 중국어 이름 해석용)
+python -m src.main build-names
+# 스코어보드: 스테이지 단위 교차검증 (Brier·log-loss·accuracy, recall@k)
+python -m src.main eval --k 10 --json artifacts/scoreboard.json
+# Simplex 모델: 체크포인트 조회 / 클리어 기록으로 학습 / 편성 하나 평가 / 물리 사전분포로 초기화
+python -m src.main model-info
+python -m src.main model-train --epochs 80
+python -m src.main model-eval 1-7 --squad 두린#S0,켈시#S2:2:90
+python -m src.main model-reset
+```
+
+> MAA 좌표: copilot의 `location` 규약은 공식 문서가 없어서 zoot.plus 작업 3,767개 배치로 확인했습니다.
+> `[x, y] = [열, 위에서부터의 행]` (Stonefish의 행 0 = 맵 상단)이며, 이 규약일 때 98.9%가 배치 가능 타일에 놓입니다.
+
 # 기여
 
 이 프로젝트에 기여하고 싶은 분은 문제점을 발견하시면 알려주세요.

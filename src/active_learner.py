@@ -22,7 +22,7 @@ import numpy as np
 
 from src.clear_records import ClearRecord, ClearSquadMember
 from src.danger_zone import StageDangerMap, compute_stage_danger_map
-from src.gui_map_renderer import DIR_VECTORS, route_passes_cell
+from src.geometry import DIR_VECTORS, route_passes_cell
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.placement_transformer import PlacementModelManager, get_default_placement_manager
 from src.map_patterns import (
@@ -218,6 +218,26 @@ def _classify_unit_role(lo: OperatorLoadout) -> str:
 def _roster_fingerprint(roster: UserRoster) -> str:
     raw = roster.model_dump_json()
     return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def build_stage_lookup(
+    records: Sequence[ClearRecord], stage_repo: StageRepository
+) -> dict[str, StageProfile]:
+    """Map stage_id and lower-cased stage code to the StageProfile of every loadable record stage."""
+    lookup: dict[str, StageProfile] = {}
+    for rec in records:
+        if rec.stage_id in lookup:
+            continue
+        try:
+            st = stage_repo.load_stage(rec.stage_id)
+        except Exception:
+            try:
+                st = stage_repo.load_stage(rec.stage_code)
+            except Exception:
+                continue
+        lookup[st.stage_id] = st
+        lookup[st.code.lower()] = st
+    return lookup
 
 
 class ActiveLearningController:

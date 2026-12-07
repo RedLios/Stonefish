@@ -211,6 +211,7 @@ def test_contributor_quarantine_block_purge_and_clean_model_rollback(tmp_path: P
 
 
 def test_ai_panel_contributor_trust_and_quarantine_ui(tmp_path: Path) -> None:
+    pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
     from src.map_viewer_ai_panel import MapAiCoachPanel

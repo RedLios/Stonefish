@@ -17,7 +17,7 @@ import sys
 
 from pathlib import Path
 
-from src.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
+from src.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
 from src.combat import evaluate_loadout_cycle
 from src.config import ARTIFACTS_DIR, CLEAR_RECORDS_FILE, LOCK_FILE, SUPPORTED_SERVERS
 from src.loadout import LoadoutSimilarityEngine, VALID_LOADOUT_MODES
@@ -276,6 +276,149 @@ def _cmd_detail(args: argparse.Namespace) -> int:
     if op.potentials:
         pot_text = " | ".join(f"잠재{p.rank}: {p.description}" for p in op.potentials)
         print(f"\n[잠재능력]\n  {pot_text}")
+    return 0
+
+
+def _model_manager(args: argparse.Namespace):
+    from src.config import SIMPLEX_MODEL_FILE
+    from src.squad_transformer import SimplexModelManager
+
+    return SimplexModelManager(Path(args.model_file) if args.model_file else SIMPLEX_MODEL_FILE)
+
+
+def _cmd_model_info(args: argparse.Namespace) -> int:
+    mgr = _model_manager(args)
+    print("=== Simplex 모델 체크포인트 ===")
+    print(f"  경로: {mgr.model_path}")
+    if not mgr.model_path.exists():
+        print("  상태: 체크포인트 없음 (물리 사전분포 초기 상태)")
+        return 0
+    print(f"  학습 기록 수: {mgr.trained_record_count}")
+    print(f"  마지막 손실: {mgr.last_loss:.4f}")
+    print(f"  마지막 정확도: {mgr.last_accuracy:.3f}")
+    return 0
+
+
+def _cmd_model_train(args: argparse.Namespace) -> int:
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    records, weights = store.load_for_training()
+    if not records:
+        print("오류: 학습할 클리어 기록이 없습니다. 체크포인트는 변경되지 않았습니다.", file=sys.stderr)
+        return 1
+    from src.active_learner import ActiveLearningController, build_stage_lookup
+
+    loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    stage_repo = StageRepository()
+    ctrl = ActiveLearningController(loadout_engine, stage_repo, _model_manager(args))
+    summary = ctrl.model_manager.train_from_records(
+        records,
+        build_stage_lookup(records, stage_repo),
+        ctrl.loadout_by_id,
+        contributor_weights=weights,
+        epochs=args.epochs,
+    )
+    if summary.real_record_count == 0:
+        print(
+            "오류: 학습에 사용할 수 있는 기록이 없습니다 (스테이지 데이터 또는 편성 로드아웃을 찾지 못함). "
+            "`python -m src.main sync`로 게임 데이터를 받은 뒤 다시 시도하세요. 체크포인트는 변경되지 않았습니다.",
+            file=sys.stderr,
+        )
+        return 1
+    ctrl.model_manager.save()
+    print(
+        f"[학습 완료] 에폭 {summary.epochs} | 기록 {summary.real_record_count}건 "
+        f"(클리어 {summary.clear_count} / 실패 {summary.fail_count}) | "
+        f"손실 {summary.final_loss:.4f} | 정확도 {summary.real_accuracy:.3f}"
+    )
+    print(f"  저장: {summary.model_path}")
+    return 0
+
+
+_SQUAD_FORMAT = "id_or_name#S<슬롯>[:정예화:레벨] (쉼표로 구분, 예: 두린#S0,char_124_kroos#S1:2:90)"
+_PLACE_FORMAT = "char_id@row,col,dir (예: char_501_durin@3,4,0)"
+
+
+def _parse_squad_arg(text: str, *, names_loader) -> list[ClearSquadMember]:
+    """Parse 'id_or_name#S<slot>[:phase:level],...' (defaults: slot 1, phase 2, level 90).
+
+    `names_loader` is called lazily (only when a non-`char_` name needs resolving).
+    """
+    from src.copilot import DEFAULT_LEVEL, DEFAULT_PHASE
+
+    names = None
+    squad: list[ClearSquadMember] = []
+    for token in (t.strip() for t in text.split(",") if t.strip()):
+        head, _, slot_part = token.partition("#S")
+        parts = slot_part.split(":") if slot_part else []
+        try:
+            slot = int(parts[0]) if parts and parts[0] else 1
+            phase = int(parts[1]) if len(parts) > 1 and parts[1] else DEFAULT_PHASE
+            level = int(parts[2]) if len(parts) > 2 and parts[2] else DEFAULT_LEVEL
+        except ValueError:
+            raise ValueError(f"편성 형식 오류 '{token}': {_SQUAD_FORMAT}") from None
+        if head.startswith("char_"):
+            cid = head
+        else:
+            if names is None:
+                names = names_loader()
+            cid = names.resolve(head)
+        squad.append(ClearSquadMember(char_id=cid, skill_slot=slot, phase=phase, level=level))
+    if not squad:
+        raise ValueError(f"편성이 비어 있습니다: {_SQUAD_FORMAT}")
+    return squad
+
+
+def _load_operator_names():
+    from src.operator_names import OperatorNameIndex
+
+    return OperatorNameIndex.load()
+
+
+def _squad_loadout_problems(squad: list[ClearSquadMember], loadout_by_id: dict) -> list[str]:
+    problems: list[str] = []
+    for m in squad:
+        if m.loadout_id in loadout_by_id:
+            continue
+        slots = sorted(
+            lid.rsplit("#S", 1)[1] for lid in loadout_by_id if lid.startswith(f"{m.char_id}#S")
+        )
+        if slots:
+            problems.append(f"{m.char_id}: 스킬 슬롯 S{m.skill_slot} 없음 (사용 가능: {', '.join('S' + x for x in slots)})")
+        else:
+            problems.append(f"{m.char_id}: 알 수 없는 오퍼레이터")
+    return problems
+
+
+def _cmd_model_eval(args: argparse.Namespace) -> int:
+    from src.active_learner import ActiveLearningController
+
+    try:
+        squad = _parse_squad_arg(args.squad, names_loader=_load_operator_names)
+        stage = StageRepository().load_stage(args.stage)
+    except (ValueError, LookupError, RuntimeError) as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    ctrl = ActiveLearningController(loadout_engine, StageRepository(), _model_manager(args))
+    problems = _squad_loadout_problems(squad, ctrl.loadout_by_id)
+    if problems:
+        print("오류: 편성에 사용할 수 없는 멤버가 있습니다.\n  " + "\n  ".join(problems), file=sys.stderr)
+        return 1
+    evaluation, _rec, _placements = ctrl.evaluate_custom_squad(stage, squad)
+    print(f"스테이지: {stage.code} ({stage.stage_id}) | 편성 {len(squad)}명")
+    print(f"  클리어 확률: {evaluation.clear_prob:.1%}")
+    print(f"  불확실성: {evaluation.uncertainty:.3f}")
+    print(f"  병목 게이트: {evaluation.bottleneck_gate_name} (마진 {evaluation.bottleneck_margin:+.3f})")
+    print(f"  {'게이트':<20} {'비율':>7} {'마진':>8}  활성")
+    for g in evaluation.gates:
+        print(f"  {g.gate_name:<20} {g.ratio:>7.3f} {g.margin:>+8.3f}  {'O' if g.active else '-'}")
+    return 0
+
+
+def _cmd_model_reset(args: argparse.Namespace) -> int:
+    mgr = _model_manager(args)
+    mgr.reset_to_physics_prior()
+    print(f"모델을 물리 사전분포로 초기화했습니다 (체크포인트 삭제: {mgr.model_path})")
     return 0
 
 
@@ -818,6 +961,97 @@ def _cmd_clear_import(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_copilot_import(args: argparse.Namespace) -> int:
+    import json
+    import uuid
+
+    from src.copilot import parse_copilot
+    from src.operator_names import OperatorNameIndex
+
+    names = OperatorNameIndex.load()
+    repo = StageRepository()
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    local_ids = {"", "local", store.get_local_profile().contributor_id}
+    batch_id = f"imp_{uuid.uuid4().hex[:8]}"  # same scheme as ClearRecordStore.import_bundle
+    imported = 0
+    skipped = 0
+    for fname in args.files:
+        try:
+            data = json.loads(Path(fname).read_text(encoding="utf-8"))
+            rec = parse_copilot(data, names=names, stage_repo=repo)
+            # Duplicate = same contributor + same content hash + identical placements
+            # (content_hash ignores placements, so different routes for one squad are kept).
+            chash = rec.content_hash()
+            if any(
+                e.contributor_id in local_ids and e.content_hash() == chash and e.placements == rec.placements
+                for e in store.load_all(include_excluded=True)
+            ):
+                skipped += 1
+                print(f"중복 건너뜀: {fname}")
+                continue
+            store.add(rec.model_copy(update={"import_batch_id": batch_id}))
+        except (OSError, ValueError, LookupError, RuntimeError) as exc:
+            print(f"오류 ({fname}): {exc}", file=sys.stderr)
+            continue
+        imported += 1
+        print(f"가져옴: {fname} -> {rec.stage_code} 편성 {len(rec.squad)}명, 배치 {len(rec.placements)}건")
+    print(f"총 {imported}/{len(args.files)}개 파일 가져오기 완료 | 중복 건너뜀 {skipped}건")
+    return 0 if imported or skipped else 1
+
+
+def _parse_place_arg(token: str, order: int) -> ClearPlacement:
+    try:
+        cid, sep, rest = token.partition("@")
+        if not sep or not cid:
+            raise ValueError
+        row, col, direction = (int(v) for v in rest.split(","))
+        if direction not in (0, 1, 2, 3):
+            raise ValueError
+    except ValueError:
+        raise ValueError(f"--place 형식 오류 '{token}': {_PLACE_FORMAT}, 방향 0=우 1=하 2=좌 3=상") from None
+    return ClearPlacement(char_id=cid, row=row, col=col, direction=direction, order=order)
+
+
+def _cmd_copilot_export(args: argparse.Namespace) -> int:
+    import json
+
+    from src.copilot import export_copilot
+    from src.operator_names import OperatorNameIndex
+
+    try:
+        names = OperatorNameIndex.load()
+        stage = StageRepository().load_stage(args.stage)
+        squad = _parse_squad_arg(args.squad, names_loader=lambda: names)
+        placements = [_parse_place_arg(tok, order) for order, tok in enumerate(args.place or [])]
+        loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+        problems = _squad_loadout_problems(
+            squad, {lo.loadout_id: lo for lo in loadout_engine.bundle.loadouts}
+        )
+        if problems:
+            print("오류: 편성에 사용할 수 없는 멤버가 있습니다.\n  " + "\n  ".join(problems), file=sys.stderr)
+            return 1
+        data = export_copilot(stage, squad, placements, names=names)
+    except (ValueError, LookupError, RuntimeError) as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    if args.output:
+        Path(args.output).write_text(text + "\n", encoding="utf-8")
+        print(f"MAA copilot JSON 저장: {args.output}")
+    else:
+        print(text)
+    return 0
+
+
+def _cmd_build_names(args: argparse.Namespace) -> int:
+    from src.operator_names import NAMES_ARTIFACT, build_operator_names
+
+    out = Path(args.output) if args.output else NAMES_ARTIFACT
+    count = build_operator_names(out)
+    print(f"오퍼레이터 이름 맵 생성: {count}명 -> {out}")
+    return 0
+
+
 def _cmd_clear_contributors(args: argparse.Namespace) -> int:
     store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
     items = store.list_contributors()
@@ -862,6 +1096,54 @@ def _cmd_clear_rollback_batch(args: argparse.Namespace) -> int:
     store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
     removed = store.rollback_import_batch(args.batch_id)
     print(f"[배치 롤백 완료] batch_id={args.batch_id} | 제거된 기록 {removed}건")
+    return 0
+
+
+def _cmd_eval(args: argparse.Namespace) -> int:
+    import json
+    from src.evaluation import (
+        BaseRateModel,
+        PopularityRanker,
+        SimplexOutcomeModel,
+        StageRecommenderRanker,
+        report_to_jsonable,
+        run_scoreboard,
+    )
+
+    store = ClearRecordStore(Path(args.records_file) if args.records_file else None)
+    records, weights = store.load_for_training()
+    loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    stage_repo = StageRepository()
+    report = run_scoreboard(
+        records,
+        [BaseRateModel(), SimplexOutcomeModel(loadout_engine, stage_repo, contributor_weights=weights)],
+        [PopularityRanker(), StageRecommenderRanker(loadout_engine, stage_repo)],
+        k=args.k,
+    )
+
+    print("=== 스코어보드 (스테이지 단위 교차검증) ===")
+    print(f"  기록 {report.n_records}건 / 스테이지 {report.n_stages}개 / 폴드 {report.n_folds}개 / k={report.k}")
+    if report.insufficient_data:
+        print(f"  데이터 부족: {report.reason} 평가를 건너뜁니다.")
+    else:
+        if report.n_records < 50:
+            print("  주의: 기록이 적어 수치는 참고용입니다.")
+        for task, title in (("outcome", "[클리어 확률 예측] brier·log_loss는 낮을수록, accuracy(임계값 0.5)는 높을수록 좋음"), ("ranking", f"[오퍼레이터 추천 순위] recall@{report.k}, 높을수록 좋음")):
+            rows = [r for r in report.results if r.task == task]
+            print(f"\n{title}")
+            for r in rows:
+                if r.error == "데이터 부족":
+                    print(f"  {r.name:<20} 데이터 부족")
+                elif r.error:
+                    print(f"  {r.name:<20} 오류: {r.error}")
+                else:
+                    vals = "  ".join(f"{m}={v:.4f}" for m, v in r.metrics.items())
+                    print(f"  {r.name:<20} n={r.n:<4} {vals}")
+    if args.json:
+        out = Path(args.json)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report_to_jsonable(report), ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        print(f"\nJSON 저장: {out}")
     return 0
 
 
@@ -1284,6 +1566,55 @@ def build_parser() -> argparse.ArgumentParser:
     p_crb.add_argument("batch_id", help="롤백할 import_batch_id")
     p_crb.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
     p_crb.set_defaults(func=_cmd_clear_rollback_batch)
+
+    p_cpi = sub.add_parser("copilot-import", help="MAA copilot JSON 파일을 클리어 기록으로 가져오기")
+    p_cpi.add_argument("files", nargs="+", help="가져올 copilot JSON 파일 경로 (여러 개 가능)")
+    p_cpi.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_cpi.set_defaults(func=_cmd_copilot_import)
+
+    p_cpe = sub.add_parser("copilot-export", help="편성·배치를 MAA copilot JSON으로 내보내기")
+    p_cpe.add_argument("stage", help="스테이지 코드(예: 1-7) 또는 stageId")
+    p_cpe.add_argument("--squad", required=True, help="편성 목록 id_or_name#S슬롯[:정예화:레벨] (예: 두린#S0,char_124_kroos#S1:2:90; 기본 정예화2·레벨90)")
+    p_cpe.add_argument(
+        "--place", action="append", default=[],
+        help="배치 순서대로 지정 char_id@행,열,방향 (방향 0=우 1=하 2=좌 3=상, 행 0=맵 상단, 여러 번 지정 가능)",
+    )
+    p_cpe.add_argument("-o", "--output", default=None, help="저장할 JSON 경로 (생략 시 표준 출력)")
+    p_cpe.set_defaults(func=_cmd_copilot_export)
+
+    p_bn = sub.add_parser("build-names", help="CN/KR 캐릭터 테이블에서 오퍼레이터 이름 맵(artifacts/operator_names.json) 생성")
+    p_bn.add_argument("-o", "--output", default=None, help="저장 경로 (기본 artifacts/operator_names.json)")
+    p_bn.set_defaults(func=_cmd_build_names)
+
+    p_eval = sub.add_parser("eval", help="스코어보드: 스테이지 단위 교차검증으로 모델 평가 (클리어 확률·추천 순위)")
+    p_eval.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_eval.add_argument("--k", type=int, default=10, help="recall@k 의 k (기본 10)")
+    p_eval.add_argument("--json", default=None, help="결과를 JSON 파일로 저장할 경로")
+    p_eval.set_defaults(func=_cmd_eval)
+
+    mf_help = "모델 체크포인트 경로 (기본 records/simplex_transformer.pt)"
+    p_mi = sub.add_parser("model-info", help="Simplex 모델 체크포인트 상태 조회")
+    p_mi.add_argument("--model-file", default=None, help=mf_help)
+    p_mi.set_defaults(func=_cmd_model_info)
+
+    p_mt = sub.add_parser("model-train", help="저장된 클리어 기록으로 Simplex 모델 학습 후 체크포인트 저장")
+    p_mt.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
+    p_mt.add_argument("--epochs", type=int, default=80, help="학습 에폭 수 (기본 80)")
+    p_mt.add_argument("--model-file", default=None, help=mf_help)
+    p_mt.set_defaults(func=_cmd_model_train)
+
+    p_me = sub.add_parser("model-eval", help="편성 하나의 클리어 확률·불확실성·게이트별 비율/마진 평가")
+    p_me.add_argument("stage", help="스테이지 코드(예: 1-7) 또는 stageId")
+    p_me.add_argument(
+        "--squad", required=True,
+        help="편성 목록 id#S슬롯[:정예화:레벨],... (예: char_501_durin#S1,켈시#S2:2:90; 이름은 한/영/중 가능)",
+    )
+    p_me.add_argument("--model-file", default=None, help=mf_help)
+    p_me.set_defaults(func=_cmd_model_eval)
+
+    p_mr = sub.add_parser("model-reset", help="Simplex 모델 체크포인트를 삭제하고 물리 사전분포로 초기화")
+    p_mr.add_argument("--model-file", default=None, help=mf_help)
+    p_mr.set_defaults(func=_cmd_model_reset)
 
     p_info = sub.add_parser("info", help="현재 Lock 파일 및 벡터 아티팩트 상태 확인")
     p_info.set_defaults(func=_cmd_info)

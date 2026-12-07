@@ -53,6 +53,7 @@ jobs:
       - name: Rebuild operator vectors & run integrity tests
         run: |
           python -m src.vectorizer
+          python -m src.main build-names
           pytest tests/test_data_integrity.py -v
 
       - name: Create Pull Request if lockfile or artifacts changed
