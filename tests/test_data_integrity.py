@@ -1037,8 +1037,8 @@ class TestStageRecommendationModel:
             stage_id="main_07-16",
             stage_code="7-18",
             squad=[
-                ClearSquadMember(char_id="char_003_kalts", skill_slot=3, is_core=True),
-                ClearSquadMember(char_id="char_172_svrash", skill_slot=3, is_core=True),
+                ClearSquadMember(char_id="char_003_kalts", skill_slot=3),
+                ClearSquadMember(char_id="char_172_svrash", skill_slot=3),
                 ClearSquadMember(char_id="char_151_myrtle", skill_slot=1),
             ],
             stars=3,
@@ -1139,8 +1139,8 @@ class TestStageRecommendationModel:
                     stage_id=boss_stage.stage_id,
                     stage_code=boss_stage.code,
                     squad=[
-                        ClearSquadMember(char_id=kal_s3.operator.char_id, skill_slot=3, is_core=True),
-                        ClearSquadMember(char_id=sa_s3.operator.char_id, skill_slot=3, is_core=True),
+                        ClearSquadMember(char_id=kal_s3.operator.char_id, skill_slot=3),
+                        ClearSquadMember(char_id=sa_s3.operator.char_id, skill_slot=3),
                         ClearSquadMember(char_id=myr_s1.operator.char_id, skill_slot=1),
                     ],
                     stars=3,

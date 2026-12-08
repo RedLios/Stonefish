@@ -29,6 +29,12 @@ import cv2
 import numpy as np
 
 from src.models import OperatorStats
+from src.ocr_backend import (
+    get_default_lv_recognizer,
+    is_winrt_ocr_supported,
+    run_winrt_ocr_images,
+    run_winrt_ocr_paths,
+)
 from src.portrait_matcher import PortraitMatch, PortraitMatcher, get_default_portrait_matcher
 from src.roster import RosterEntry, UserRoster
 
@@ -547,7 +553,7 @@ ConvertTo-Json -InputObject @($results) -Depth 5 -Compress
 
 def is_windows_ocr_available() -> bool:
     """Return True if Windows native WinRT OCR is usable on this host."""
-    return sys.platform == "win32" and shutil.which("powershell") is not None
+    return is_winrt_ocr_supported()
 
 
 def _run_winrt_ocr_batch(
@@ -556,49 +562,22 @@ def _run_winrt_ocr_batch(
     mode: str = "card",
     timeout_sec: int = 45,
 ) -> list[dict]:
-    """Run Windows native WinRT OCR on a batch of image paths in one PowerShell call."""
+    """Run Windows native WinRT OCR on a batch of image paths via the keep-alive worker."""
     if not image_paths or not is_windows_ocr_available():
         return []
-    with tempfile.TemporaryDirectory(prefix="sf_ocr_") as td:
-        ps_file = os.path.join(td, "ocr_batch.ps1")
-        list_file = os.path.join(td, "files.txt")
-        Path(ps_file).write_text(_WINRT_BATCH_PS, encoding="utf-8")
-        Path(list_file).write_text("\n".join(str(p) for p in image_paths), encoding="utf-8")
-        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                ps_file,
-                mode,
-                list_file,
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec,
-            creationflags=creation_flags,
-        )
-        raw_out = (proc.stdout or "").strip()
-        if not raw_out:
-            return []
-        # Extract JSON array from output (skip any stray startup lines)
-        start = raw_out.find("[")
-        if start < 0:
-            start = raw_out.find("{")
-        if start < 0:
-            return []
-        parsed = json.loads(raw_out[start:])
-        if isinstance(parsed, dict):
-            return [parsed]
-        if isinstance(parsed, list):
-            return parsed
+    return run_winrt_ocr_paths(image_paths, mode=mode, timeout_sec=float(timeout_sec))
+
+
+def _run_winrt_ocr_images(
+    images: Sequence[np.ndarray],
+    *,
+    mode: str = "card",
+    timeout_sec: int = 45,
+) -> list[dict]:
+    """Run Windows native WinRT OCR directly on in-memory OpenCV arrays (zero temp disk I/O)."""
+    if not images or not is_windows_ocr_available():
         return []
+    return run_winrt_ocr_images(images, mode=mode, timeout_sec=float(timeout_sec))
 
 
 # ------------------------------------------------------------------ Image Loading (Unicode-safe)
@@ -1061,71 +1040,114 @@ def _extract_card_level(
         if bw / max(1.0, float(bh)) >= 0.95:
             has_two_digit_geometry = True
 
-    if not (tess_cmd and pytesseract is not None):
-        return (None, "")
-
-    pytesseract.pytesseract.tesseract_cmd = tess_cmd
+    # Primary ultrafast in-process LV digit recognizer (<1ms/card, zero subprocesses, no Tesseract required)
     cands: list[tuple[int, str]] = []
+    fast_cands: list[tuple[int, float, str]] = []
+    lv_rec = get_default_lv_recognizer()
+    fast_best_conf = 0.0
 
-    def _run_tess(bin_img: np.ndarray, psms: tuple[int, ...]) -> None:
-        for psm in psms:
-            raw = pytesseract.image_to_string(
-                bin_img,
-                config=f"--psm {psm} -c tessedit_char_whitelist=0123456789",
-            ).strip()
-            for m in re.finditer(r"(\d{1,2})", raw):
-                val = int(m.group(1))
-                if 1 <= val <= 90:
-                    cands.append((val, raw))
+    def _boxes_overlap_x(boxes: Sequence[tuple[int, int, int, int]]) -> bool:
+        return len(boxes) >= 2 and (boxes[0][0] + boxes[0][2]) > boxes[1][0]
 
-    _run_tess(lpad, (7, 8))
+    def _run_fast_lv(bin_img: np.ndarray, boxes: Sequence[tuple[int, int, int, int]]) -> None:
+        nonlocal fast_best_conf
+        fv, fconf, fraw = lv_rec.recognize_from_padded_binary(bin_img, boxes)
+        if fv is not None:
+            # Penalize overlapping/fused boxes so cleaner threshold pass wins
+            eff_conf = fconf - (0.14 if _boxes_overlap_x(boxes) else 0.0)
+            fast_cands.append((fv, eff_conf, fraw))
+            if eff_conf > fast_best_conf:
+                fast_best_conf = eff_conf
 
-    # If primary pass returned '70' or '7' (classic thin-font '9' confusion) or missed 2 digits,
-    # run a softer threshold pass (114) that keeps thin curved '9' loops closed!
+    _run_fast_lv(lpad, digit_boxes)
+    if fast_best_conf < 0.88 or _boxes_overlap_x(digit_boxes):
+        lpad_hi_f, boxes_hi_f = _clean_lv_digit_binary(l_gray, l_hsv, val_thresh=152)
+        _run_fast_lv(lpad_hi_f, boxes_hi_f)
+    if fast_best_conf < 0.82 or any(v in (7, 70) for v, _, _ in fast_cands):
+        lpad_soft_f, boxes_soft_f = _clean_lv_digit_binary(l_gray, l_hsv, val_thresh=114)
+        _run_fast_lv(lpad_soft_f, boxes_soft_f)
+
+    # Keep the highest-confidence in-process reading(s) (preferring 2-digit when geometry/ring indicates 2 digits)
+    if fast_cands:
+        fast_two = [fc for fc in fast_cands if fc[0] >= 10]
+        if fast_two:
+            best_fc = max(fast_two, key=lambda x: x[1])
+            cands.append((best_fc[0], best_fc[2]))
+        else:
+            best_fc = max(fast_cands, key=lambda x: x[1])
+            cands.append((best_fc[0], best_fc[2]))
+
     two_digit_cands = [c for c in cands if c[0] >= 10]
     suspicious_seven = any(c[0] in (7, 70) for c in cands) and not any(c[0] == 90 for c in cands)
-    if suspicious_seven or (not two_digit_cands and (has_two_digit_geometry or full_gold_ring)):
-        lpad_soft, boxes_soft = _clean_lv_digit_binary(l_gray, l_hsv, val_thresh=114)
-        _run_tess(lpad_soft, (7, 8))
-        two_digit_cands = [c for c in cands if c[0] >= 10]
 
-    # If geometry clearly shows 2 digits (e.g. '90') but Tesseract STILL only returned 1 digit (e.g. '9'),
-    # run stricter threshold (152) + per-blob single-character (`--psm 10`) OCR pass!
-    if not two_digit_cands and (has_two_digit_geometry or full_gold_ring):
-        lpad2, digit_boxes2 = _clean_lv_digit_binary(l_gray, l_hsv, val_thresh=152)
-        _run_tess(lpad2, (7, 8, 6))
-        two_digit_cands = [c for c in cands if c[0] >= 10]
+    # Only fall back to external Tesseract subprocesses if the in-process recognizer was uncertain
+    need_tess_fallback = (
+        not cands
+        or fast_best_conf < 0.65
+        or (not two_digit_cands and (has_two_digit_geometry or full_gold_ring))
+    )
+    if need_tess_fallback and tess_cmd and pytesseract is not None:
+        pytesseract.pytesseract.tesseract_cmd = tess_cmd
 
-        # Per-digit split OCR when 2 separate connected digit blobs were isolated
-        boxes_use = digit_boxes2 if len(digit_boxes2) == 2 else (digit_boxes if len(digit_boxes) == 2 else [])
-        if not two_digit_cands and len(boxes_use) == 2:
-            src_pad = lpad2 if len(digit_boxes2) == 2 else lpad
-            x0 = min(b[0] for b in boxes_use)
-            y0 = min(b[1] for b in boxes_use)
-            digs: list[str] = []
-            for bx, by, bw, bh in boxes_use:
-                rx1 = 28 + (bx - x0)
-                ry1 = 26 + (by - y0)
-                sub = src_pad[max(0, ry1 - 4) : ry1 + bh + 4, max(0, rx1 - 4) : rx1 + bw + 4]
-                if sub.size == 0:
-                    continue
-                sub_p = cv2.copyMakeBorder(sub, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
-                d_txt = pytesseract.image_to_string(
-                    sub_p,
-                    config="--psm 10 -c tessedit_char_whitelist=0123456789",
+        def _run_tess(bin_img: np.ndarray, psms: tuple[int, ...]) -> None:
+            for psm in psms:
+                raw = pytesseract.image_to_string(
+                    bin_img,
+                    config=f"--psm {psm} -c tessedit_char_whitelist=0123456789",
                 ).strip()
-                dm = re.search(r"(\d)", d_txt)
-                if dm:
-                    digs.append(dm.group(1))
-                elif len(digs) == 1 and (bw / max(1.0, float(bh))) >= 0.45:
-                    # Second blob failed psm 10 (e.g. slightly chipped '0' ring) — check hollow interior for '0'
-                    inner = sub[max(1, sub.shape[0] // 4) : (sub.shape[0] * 3) // 4, max(1, sub.shape[1] // 4) : (sub.shape[1] * 3) // 4]
-                    if inner.size > 0 and float((inner > 128).mean()) >= 0.30:
-                        digs.append("0")
-            if len(digs) == 2:
-                val = int("".join(digs))
-                if 10 <= val <= 90:
-                    two_digit_cands.append((val, "".join(digs)))
+                for m in re.finditer(r"(\d{1,2})", raw):
+                    val = int(m.group(1))
+                    if 1 <= val <= 90:
+                        cands.append((val, raw))
+
+        _run_tess(lpad, (7, 8))
+
+        # If primary pass returned '70' or '7' (classic thin-font '9' confusion) or missed 2 digits,
+        # run a softer threshold pass (114) that keeps thin curved '9' loops closed!
+        two_digit_cands = [c for c in cands if c[0] >= 10]
+        suspicious_seven = any(c[0] in (7, 70) for c in cands) and not any(c[0] == 90 for c in cands)
+        if suspicious_seven or (not two_digit_cands and (has_two_digit_geometry or full_gold_ring)):
+            lpad_soft, boxes_soft = _clean_lv_digit_binary(l_gray, l_hsv, val_thresh=114)
+            _run_tess(lpad_soft, (7, 8))
+            two_digit_cands = [c for c in cands if c[0] >= 10]
+
+        # If geometry clearly shows 2 digits (e.g. '90') but Tesseract STILL only returned 1 digit (e.g. '9'),
+        # run stricter threshold (152) + per-blob single-character (`--psm 10`) OCR pass!
+        if not two_digit_cands and (has_two_digit_geometry or full_gold_ring):
+            lpad2, digit_boxes2 = _clean_lv_digit_binary(l_gray, l_hsv, val_thresh=152)
+            _run_tess(lpad2, (7, 8, 6))
+            two_digit_cands = [c for c in cands if c[0] >= 10]
+
+            # Per-digit split OCR when 2 separate connected digit blobs were isolated
+            boxes_use = digit_boxes2 if len(digit_boxes2) == 2 else (digit_boxes if len(digit_boxes) == 2 else [])
+            if not two_digit_cands and len(boxes_use) == 2:
+                src_pad = lpad2 if len(digit_boxes2) == 2 else lpad
+                x0 = min(b[0] for b in boxes_use)
+                y0 = min(b[1] for b in boxes_use)
+                digs: list[str] = []
+                for bx, by, bw, bh in boxes_use:
+                    rx1 = 28 + (bx - x0)
+                    ry1 = 26 + (by - y0)
+                    sub = src_pad[max(0, ry1 - 4) : ry1 + bh + 4, max(0, rx1 - 4) : rx1 + bw + 4]
+                    if sub.size == 0:
+                        continue
+                    sub_p = cv2.copyMakeBorder(sub, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+                    d_txt = pytesseract.image_to_string(
+                        sub_p,
+                        config="--psm 10 -c tessedit_char_whitelist=0123456789",
+                    ).strip()
+                    dm = re.search(r"(\d)", d_txt)
+                    if dm:
+                        digs.append(dm.group(1))
+                    elif len(digs) == 1 and (bw / max(1.0, float(bh))) >= 0.45:
+                        # Second blob failed psm 10 (e.g. slightly chipped '0' ring) — check hollow interior for '0'
+                        inner = sub[max(1, sub.shape[0] // 4) : (sub.shape[0] * 3) // 4, max(1, sub.shape[1] // 4) : (sub.shape[1] * 3) // 4]
+                        if inner.size > 0 and float((inner > 128).mean()) >= 0.30:
+                            digs.append("0")
+                if len(digs) == 2:
+                    val = int("".join(digs))
+                    if 10 <= val <= 90:
+                        two_digit_cands.append((val, "".join(digs)))
 
     def _first_digit_is_geometrically_nine(*, require_two_boxes: bool = False) -> bool:
         # Stay strictly above gray non-max LV ring luminance (~115..120) so circle arcs never leak in
@@ -1348,73 +1370,90 @@ def _scan_grid_image(
     #    (e.g. when portrait DB isn't synced yet, or a brand-new skin isn't indexed yet)
     if ocr_needed_indices:
         ocr_cards = [cards[i] for i in ocr_needed_indices]
-        with tempfile.TemporaryDirectory(prefix="sf_cards_") as td:
-            strips_soft = [_prep_card_name_strip(gray, c, binary=False, tight_x=False, target_h=56.0) for c in ocr_cards]
-            strips_bin = [_prep_card_name_strip(gray, c, binary=True, tight_x=True, target_h=56.0) for c in ocr_cards]
-            strips_compact = [_prep_card_name_strip(gray, c, binary=False, tight_x=False, target_h=34.0) for c in ocr_cards]
-            sheet_soft, pad1, step1 = _build_stitched_sheet(strips_soft, slot_h=68, pad=36, bg_value=255)
-            sheet_bin, pad2, step2 = _build_stitched_sheet(strips_bin, slot_h=68, pad=36, bg_value=255)
-            sheet_compact, pad3, step3 = _build_stitched_sheet(strips_compact, slot_h=40, pad=32, bg_value=255)
-            p_soft = os.path.join(td, "sheet_soft.png")
-            p_bin = os.path.join(td, "sheet_bin.png")
-            p_compact = os.path.join(td, "sheet_compact.png")
-            cv2.imwrite(p_soft, sheet_soft)
-            cv2.imwrite(p_bin, sheet_bin)
-            cv2.imwrite(p_compact, sheet_compact)
+        strips_soft = [_prep_card_name_strip(gray, c, binary=False, tight_x=False, target_h=56.0) for c in ocr_cards]
+        sheet_soft, pad1, step1 = _build_stitched_sheet(strips_soft, slot_h=68, pad=36, bg_value=255)
 
-            if use_winrt:
-                batch = _run_winrt_ocr_batch([p_soft, p_bin, p_compact], mode="lines")
-                sheet_candidates: list[list[str]] = [[] for _ in ocr_cards]
-                for b_idx, (pad_t, step_t) in enumerate(((pad1, step1), (pad2, step2), (pad3, step3))):
-                    if b_idx >= len(batch):
+        if use_winrt:
+            # Progressive Pass 1: single Korean-only stitched sheet (resolves ~90%+ of cards in 1 fast call)
+            batch1 = _run_winrt_ocr_images([sheet_soft], mode="lines_ko")
+            unresolved_local: list[int] = []
+            ko_slots_1 = (
+                _assign_lines_to_slots(batch1[0].get("lines_ko") or [], len(ocr_cards), pad1, step1)
+                if batch1
+                else [""] * len(ocr_cards)
+            )
+            for local_i, cand in enumerate(ko_slots_1):
+                orig_idx = ocr_needed_indices[local_i]
+                if cand:
+                    op, conf = matcher.match(cand, isolated_card=True)
+                    matched_ops[orig_idx] = (op, conf, cand)
+                    if op is None or conf < 0.86:
+                        unresolved_local.append(local_i)
+                else:
+                    unresolved_local.append(local_i)
+
+            # Progressive Pass 2: ONLY for cards still unresolved or low-confidence (binary + compact + EN)
+            if unresolved_local:
+                sub_cards = [ocr_cards[li] for li in unresolved_local]
+                sub_soft = [strips_soft[li] for li in unresolved_local]
+                sub_bin = [_prep_card_name_strip(gray, c, binary=True, tight_x=True, target_h=56.0) for c in sub_cards]
+                sub_compact = [_prep_card_name_strip(gray, c, binary=False, tight_x=False, target_h=34.0) for c in sub_cards]
+                s_soft2, p_s2, st_s2 = _build_stitched_sheet(sub_soft, slot_h=68, pad=36, bg_value=255)
+                s_bin2, p_b2, st_b2 = _build_stitched_sheet(sub_bin, slot_h=68, pad=36, bg_value=255)
+                s_cmp2, p_c2, st_c2 = _build_stitched_sheet(sub_compact, slot_h=40, pad=32, bg_value=255)
+                batch2 = _run_winrt_ocr_images([s_soft2, s_bin2, s_cmp2], mode="lines")
+                sub_cands: list[list[str]] = [[] for _ in sub_cards]
+                for b_idx, (pad_t, step_t) in enumerate(((p_s2, st_s2), (p_b2, st_b2), (p_c2, st_c2))):
+                    if b_idx >= len(batch2):
                         continue
-                    rec = batch[b_idx]
-                    ko_slots = _assign_lines_to_slots(rec.get("lines_ko") or [], len(ocr_cards), pad_t, step_t)
-                    en_slots = _assign_lines_to_slots(rec.get("lines_en") or [], len(ocr_cards), pad_t, step_t)
-                    for local_i in range(len(ocr_cards)):
-                        if ko_slots[local_i]:
-                            sheet_candidates[local_i].append(ko_slots[local_i])
-                        if en_slots[local_i] and en_slots[local_i] != ko_slots[local_i]:
-                            sheet_candidates[local_i].append(en_slots[local_i])
+                    rec = batch2[b_idx]
+                    ko_s = _assign_lines_to_slots(rec.get("lines_ko") or [], len(sub_cards), pad_t, step_t)
+                    en_s = _assign_lines_to_slots(rec.get("lines_en") or [], len(sub_cards), pad_t, step_t)
+                    for si in range(len(sub_cards)):
+                        if ko_s[si]:
+                            sub_cands[si].append(ko_s[si])
+                        if en_s[si] and en_s[si] != ko_s[si]:
+                            sub_cands[si].append(en_s[si])
 
-                for local_i, cands in enumerate(sheet_candidates):
-                    orig_idx = ocr_needed_indices[local_i]
-                    best_op, best_conf, best_raw = None, 0.0, (cands[0] if cands else "")
+                for si, cands in enumerate(sub_cands):
+                    orig_idx = ocr_needed_indices[unresolved_local[si]]
+                    best_op, best_conf, best_raw = matched_ops[orig_idx]
                     for cand in cands:
                         op, conf = matcher.match(cand, isolated_card=True)
                         if op is not None and conf > best_conf:
                             best_op, best_conf, best_raw = op, conf, cand
                     matched_ops[orig_idx] = (best_op, best_conf, best_raw)
-            elif tess_cmd and pytesseract is not None:
-                pytesseract.pytesseract.tesseract_cmd = tess_cmd
-                lang = "kor+eng" if _tesseract_has_lang(tess_cmd, "kor") else "eng"
-                engine_label = f"Tesseract ({lang})"
-                for local_i, strip in enumerate(strips_soft):
-                    orig_idx = ocr_needed_indices[local_i]
-                    padded = cv2.copyMakeBorder(strip, 32, 32, 40, 40, cv2.BORDER_CONSTANT, value=255)
-                    txt = pytesseract.image_to_string(padded, lang=lang, config="--psm 7").strip()
-                    op, conf = matcher.match(txt, isolated_card=True) if txt else (None, 0.0)
-                    matched_ops[orig_idx] = (op, conf, txt)
+        elif tess_cmd and pytesseract is not None:
+            pytesseract.pytesseract.tesseract_cmd = tess_cmd
+            lang = "kor+eng" if _tesseract_has_lang(tess_cmd, "kor") else "eng"
+            engine_label = f"Tesseract ({lang})"
+            for local_i, strip in enumerate(strips_soft):
+                orig_idx = ocr_needed_indices[local_i]
+                padded = cv2.copyMakeBorder(strip, 32, 32, 40, 40, cv2.BORDER_CONSTANT, value=255)
+                txt = pytesseract.image_to_string(padded, lang=lang, config="--psm 7").strip()
+                op, conf = matcher.match(txt, isolated_card=True) if txt else (None, 0.0)
+                matched_ops[orig_idx] = (op, conf, txt)
 
-            # Final short-Latin rescue (e.g. single-letter 'W', 'Ash') via Tesseract eng
-            if tess_cmd and pytesseract is not None:
-                pytesseract.pytesseract.tesseract_cmd = tess_cmd
-                for local_i, orig_idx in enumerate(ocr_needed_indices):
-                    if matched_ops[orig_idx][0] is not None:
+        # Final short-Latin rescue (e.g. single-letter 'W', 'Ash') via Tesseract eng
+        if tess_cmd and pytesseract is not None:
+            pytesseract.pytesseract.tesseract_cmd = tess_cmd
+            for local_i, orig_idx in enumerate(ocr_needed_indices):
+                if matched_ops[orig_idx][0] is not None:
+                    continue
+                strip_b = _prep_card_name_strip(gray, ocr_cards[local_i], binary=True, tight_x=True, target_h=56.0)
+                padded = cv2.copyMakeBorder(strip_b, 36, 36, 48, 48, cv2.BORDER_CONSTANT, value=255)
+                for psm in (7, 8, 10):
+                    raw_e = pytesseract.image_to_string(
+                        padded,
+                        lang="eng",
+                        config=f"--psm {psm} -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-",
+                    ).strip()
+                    if not raw_e:
                         continue
-                    padded = cv2.copyMakeBorder(strips_bin[local_i], 36, 36, 48, 48, cv2.BORDER_CONSTANT, value=255)
-                    for psm in (7, 8, 10):
-                        raw_e = pytesseract.image_to_string(
-                            padded,
-                            lang="eng",
-                            config=f"--psm {psm} -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-",
-                        ).strip()
-                        if not raw_e:
-                            continue
-                        op, conf = matcher.match(raw_e, isolated_card=True)
-                        if op is not None:
-                            matched_ops[orig_idx] = (op, conf, raw_e)
-                            break
+                    op, conf = matcher.match(raw_e, isolated_card=True)
+                    if op is not None:
+                        matched_ops[orig_idx] = (op, conf, raw_e)
+                        break
     elif portrait_matcher is not None and portrait_matcher.count > 0:
         engine_label = f"초상화 시각 매칭({portrait_matcher.count}종) + LV OCR"
 
@@ -1509,22 +1548,19 @@ def _ocr_freeform_words(img_bgr: np.ndarray, tess_cmd: str | None) -> tuple[list
 
     words: list[OcrWord] = []
     if is_windows_ocr_available():
-        with tempfile.TemporaryDirectory(prefix="sf_free_") as td:
-            p = os.path.join(td, "full.png")
-            cv2.imwrite(p, proc_img)
-            batch = _run_winrt_ocr_batch([p], mode="words")
-            if batch:
-                for w in batch[0].get("words", []):
-                    words.append(
-                        OcrWord(
-                            text=str(w.get("text") or ""),
-                            x=float(w.get("x", 0.0)) / scale,
-                            y=float(w.get("y", 0.0)) / scale,
-                            w=float(w.get("w", 0.0)) / scale,
-                            h=float(w.get("h", 0.0)) / scale,
-                            conf=0.90,
-                        )
+        batch = _run_winrt_ocr_images([proc_img], mode="words")
+        if batch:
+            for w in batch[0].get("words", []):
+                words.append(
+                    OcrWord(
+                        text=str(w.get("text") or ""),
+                        x=float(w.get("x", 0.0)) / scale,
+                        y=float(w.get("y", 0.0)) / scale,
+                        w=float(w.get("w", 0.0)) / scale,
+                        h=float(w.get("h", 0.0)) / scale,
+                        conf=0.90,
                     )
+                )
         return (words, "Windows OCR (freeform)")
 
     if tess_cmd and pytesseract is not None:

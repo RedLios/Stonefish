@@ -42,7 +42,6 @@ def _make_record(
                 skill_slot=skill_slot,
                 phase=phase,
                 level=level,
-                is_core=True,
             )
         ],
         cleared=cleared,
@@ -63,6 +62,14 @@ def test_sharded_per_contributor_files_and_legacy_auto_migration(tmp_path: Path)
     assert len(loaded) == 1
     assert not legacy.exists()
     assert (tmp_path / "clear_records.jsonl.migrated.bak").exists()
+    assert "is_core" not in loaded[0].squad[0].model_dump()
+
+    # Legacy payloads containing deprecated `is_core` must still deserialize cleanly
+    legacy_member = ClearSquadMember.model_validate(
+        {"char_id": "char_103_angel", "skill_slot": 3, "phase": 2, "level": 60, "is_core": True}
+    )
+    assert legacy_member.char_id == "char_103_angel"
+    assert "is_core" not in legacy_member.model_dump()
     local_cid = store.get_local_profile().contributor_id
     assert (tmp_path / "contributors" / f"{local_cid}.jsonl").exists()
 

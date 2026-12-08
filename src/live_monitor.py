@@ -33,10 +33,12 @@ import cv2
 import numpy as np
 from PIL import ImageGrab
 
-from src.clear_records import ClearRecord, ClearSquadMember
+from src.battle_tracker import BattlePlacementTracker
+from src.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
 from src.models import OperatorStats
 from src.portrait_matcher import PortraitMatch, PortraitMatcher, get_default_portrait_matcher
 from src.roster import UserRoster
+from src.skill_matcher import SkillIconMatcher, get_default_skill_icon_matcher
 from src.roster_scanner import (
     DetectedCard,
     OcrWord,
@@ -52,6 +54,7 @@ from src.roster_scanner import (
     _ocr_freeform_words,
     _prep_card_name_strip,
     _run_winrt_ocr_batch,
+    _run_winrt_ocr_images,
     _scan_bgr_frames,
     apply_scanned_roster,
     detect_arknights_card_grid,
@@ -637,6 +640,7 @@ class LiveRecordDraft:
     captured_at: str
     notes: str = ""
     saved: bool = False
+    placements: list[ClearPlacement] = field(default_factory=list)
 
     def to_clear_record(self) -> ClearRecord:
         return ClearRecord(
@@ -649,6 +653,7 @@ class LiveRecordDraft:
             fail_reason="" if self.cleared else "실시간 모니터 자동 감지",
             source="live_monitor",
             notes=self.notes or "실시간 창 모니터 자동 기록",
+            placements=list(self.placements),
         )
 
 
@@ -769,14 +774,11 @@ def _ocr_header_strip(bgr: np.ndarray, tess_cmd: str | None) -> str:
     up = cv2.resize(roi, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
     if is_windows_ocr_available():
-        with tempfile.TemporaryDirectory(prefix="sf_hdr_") as td:
-            p = os.path.join(td, "hdr.png")
-            cv2.imwrite(p, up)
-            batch = _run_winrt_ocr_batch([p], mode="both")
-            if batch:
-                ko = str(batch[0].get("ko") or "").strip()
-                en = str(batch[0].get("en") or "").strip()
-                return f"{ko} {en}".strip()
+        batch = _run_winrt_ocr_images([up], mode="both")
+        if batch:
+            ko = str(batch[0].get("ko") or "").strip()
+            en = str(batch[0].get("en") or "").strip()
+            return f"{ko} {en}".strip()
         return ""
 
     if tess_cmd:
@@ -1173,25 +1175,18 @@ def _ocr_selected_stage_code_roi(
     title_cands: list[str] = []
 
     if is_windows_ocr_available():
-        with tempfile.TemporaryDirectory(prefix="sf_stg_") as td:
-            fc = os.path.join(td, "code.png")
-            cv2.imwrite(fc, p_code)
-            paths = [fc]
-            if p_title is not None:
-                ft = os.path.join(td, "title.png")
-                cv2.imwrite(ft, p_title)
-                paths.append(ft)
-            batch = _run_winrt_ocr_batch(paths, mode="both")
-            if batch:
-                for key in ("en", "ko"):
-                    txt = str(batch[0].get(key) or "").strip()
-                    if txt:
-                        code_cands.append(txt)
-            if len(batch) >= 2:
-                for key in ("ko", "en"):
-                    txt = str(batch[1].get(key) or "").strip()
-                    if txt:
-                        title_cands.append(txt)
+        imgs = [p_code] if p_title is None else [p_code, p_title]
+        batch = _run_winrt_ocr_images(imgs, mode="both")
+        if batch:
+            for key in ("en", "ko"):
+                txt = str(batch[0].get(key) or "").strip()
+                if txt:
+                    code_cands.append(txt)
+        if len(batch) >= 2:
+            for key in ("ko", "en"):
+                txt = str(batch[1].get(key) or "").strip()
+                if txt:
+                    title_cands.append(txt)
 
     # Check WinRT code candidates first (strip any 'OPERATION' prefix)
     for raw in code_cands:
@@ -1527,6 +1522,8 @@ def scan_squad_prep_cards(
     *,
     portrait_matcher: PortraitMatcher | None = None,
     tess_cmd: str | None = None,
+    skill_matcher: SkillIconMatcher | None = None,
+    detected_skills_out: dict[str, int] | None = None,
 ) -> list[tuple[OperatorStats, int, int]]:
     """Recognize filled operator cards on a Battle Prep screen using PortraitMatcher + stitched OCR.
 
@@ -1562,33 +1559,50 @@ def scan_squad_prep_cards(
         else:
             ocr_indices.append(idx)
 
-    # 2. Stitched clean footer-name OCR for any cards not resolved by portrait DB
+    # 2. Stitched clean footer-name OCR for any cards not resolved by portrait DB (progressive 2-pass)
     if ocr_indices and is_windows_ocr_available():
         sub_cards = [cards[i] for i in ocr_indices]
         strips_a = [_prep_card_name_strip(gray, c, binary=False, tight_x=False, target_h=54.0) for c in sub_cards]
-        strips_b = [_prep_card_name_strip(gray, c, binary=True, tight_x=True, target_h=54.0) for c in sub_cards]
         sheet_a, pad_a, step_a = _build_stitched_sheet(strips_a, slot_h=66, pad=34, bg_value=255)
-        sheet_b, pad_b, step_b = _build_stitched_sheet(strips_b, slot_h=66, pad=34, bg_value=255)
-        with tempfile.TemporaryDirectory(prefix="sf_sq_") as td:
-            pa = os.path.join(td, "sq_a.png")
-            pb = os.path.join(td, "sq_b.png")
-            cv2.imwrite(pa, sheet_a)
-            cv2.imwrite(pb, sheet_b)
-            batch = _run_winrt_ocr_batch([pa, pb], mode="lines")
-            cands_per_slot: list[list[str]] = [[] for _ in sub_cards]
-            for bi, (pt, st) in enumerate(((pad_a, step_a), (pad_b, step_b))):
-                if bi >= len(batch):
+        batch1 = _run_winrt_ocr_images([sheet_a], mode="lines_ko")
+        ko_s1 = (
+            _assign_lines_to_slots(batch1[0].get("lines_ko") or [], len(sub_cards), pad_a, step_a)
+            if batch1
+            else [""] * len(sub_cards)
+        )
+        unresolved_li: list[int] = []
+        for li, cand in enumerate(ko_s1):
+            orig_idx = ocr_indices[li]
+            if cand:
+                op, conf = matcher.match(cand, isolated_card=True)
+                if op is not None:
+                    matched_ops[orig_idx] = (op, conf)
+                if op is None or conf < 0.86:
+                    unresolved_li.append(li)
+            else:
+                unresolved_li.append(li)
+
+        if unresolved_li:
+            rem_cards = [sub_cards[li] for li in unresolved_li]
+            rem_a = [strips_a[li] for li in unresolved_li]
+            rem_b = [_prep_card_name_strip(gray, c, binary=True, tight_x=True, target_h=54.0) for c in rem_cards]
+            sa2, pa2, sta2 = _build_stitched_sheet(rem_a, slot_h=66, pad=34, bg_value=255)
+            sb2, pb2, stb2 = _build_stitched_sheet(rem_b, slot_h=66, pad=34, bg_value=255)
+            batch2 = _run_winrt_ocr_images([sa2, sb2], mode="lines")
+            cands_per_slot: list[list[str]] = [[] for _ in rem_cards]
+            for bi, (pt, st) in enumerate(((pa2, sta2), (pb2, stb2))):
+                if bi >= len(batch2):
                     continue
-                ko_s = _assign_lines_to_slots(batch[bi].get("lines_ko") or [], len(sub_cards), pt, st)
-                en_s = _assign_lines_to_slots(batch[bi].get("lines_en") or [], len(sub_cards), pt, st)
-                for li in range(len(sub_cards)):
-                    if ko_s[li]:
-                        cands_per_slot[li].append(ko_s[li])
-                    if en_s[li] and en_s[li] != ko_s[li]:
-                        cands_per_slot[li].append(en_s[li])
-            for li, cands in enumerate(cands_per_slot):
-                orig_idx = ocr_indices[li]
-                best_op, best_c = None, 0.0
+                ko_s = _assign_lines_to_slots(batch2[bi].get("lines_ko") or [], len(rem_cards), pt, st)
+                en_s = _assign_lines_to_slots(batch2[bi].get("lines_en") or [], len(rem_cards), pt, st)
+                for si in range(len(rem_cards)):
+                    if ko_s[si]:
+                        cands_per_slot[si].append(ko_s[si])
+                    if en_s[si] and en_s[si] != ko_s[si]:
+                        cands_per_slot[si].append(en_s[si])
+            for si, cands in enumerate(cands_per_slot):
+                orig_idx = ocr_indices[unresolved_li[si]]
+                best_op, best_c = matched_ops[orig_idx]
                 for cand in cands:
                     op, conf = matcher.match(cand, isolated_card=True)
                     if op is not None and conf > best_c:
@@ -1596,7 +1610,8 @@ def scan_squad_prep_cards(
                 if best_op is not None:
                     matched_ops[orig_idx] = (best_op, best_c)
 
-    # 3. Secondary portrait rescue for borderline cards & resolve (phase, level)
+    # 3. Secondary portrait rescue for borderline cards & resolve (phase, level, equipped skill icon)
+    sk_matcher = skill_matcher if skill_matcher is not None else get_default_skill_icon_matcher()
     out: list[tuple[OperatorStats, int, int]] = []
     seen_cids: set[str] = set()
     for idx, card in enumerate(cards):
@@ -1609,6 +1624,13 @@ def scan_squad_prep_cards(
         if op is None or op.char_id in seen_cids:
             continue
         seen_cids.add(op.char_id)
+
+        if detected_skills_out is not None:
+            sk_m = sk_matcher.match_squad_card_skill(
+                img_bgr, (card.x1, card.y1, card.x2, card.y2), op
+            )
+            if sk_m is not None and sk_m.skill_slot > 0:
+                detected_skills_out[op.char_id] = sk_m.skill_slot
 
         if op.char_id in roster.entries:
             eff_p, eff_lv = roster.effective_phase_level(op)
@@ -1736,7 +1758,6 @@ def parse_squad_prep_from_words(
                 skill_slot=sk_slot,
                 phase=eff_p,
                 level=eff_lv,
-                is_core=False,
             )
         )
         names.append(op.name)
@@ -1768,6 +1789,8 @@ class LiveMonitorSession:
         known_stage_names: dict[str, tuple[str, str, str]] | None = None,
         enable_roster_watch: bool = True,
         enable_battle_watch: bool = True,
+        enable_battle_placement_watch: bool = True,
+        stage_repo: object | None = None,
         require_roster_header_ocr: bool = True,
         min_scene_diff: float = 5.0,
         max_motion_diff: float = 5.5,
@@ -1781,6 +1804,8 @@ class LiveMonitorSession:
         self.known_stage_names: dict[str, tuple[str, str, str]] = dict(known_stage_names or {})
         self.enable_roster_watch = enable_roster_watch
         self.enable_battle_watch = enable_battle_watch
+        self.enable_battle_placement_watch = enable_battle_placement_watch
+        self.stage_repo = stage_repo
         self.require_roster_header_ocr = require_roster_header_ocr
         self.min_scene_diff = min_scene_diff
         self.max_motion_diff = max_motion_diff
@@ -1789,6 +1814,7 @@ class LiveMonitorSession:
         self._tess_cmd = _find_tesseract_cmd()
         self._prev_thumb: np.ndarray | None = None
         self._last_analyzed_thumb: np.ndarray | None = None
+        self.last_frame_changed: bool = False
         self.last_screen_kind: ScreenKind = ScreenKind.UNKNOWN
         self.last_classification: ScreenClassification = ScreenClassification(
             kind=ScreenKind.UNKNOWN,
@@ -1797,6 +1823,8 @@ class LiveMonitorSession:
         )
         self.last_stage_hint: tuple[str, str] = ("", "")
         self.active_squad_prep: DetectedSquadPrep | None = None
+        self.active_battle_tracker: BattlePlacementTracker | None = None
+        self.placement_examples: list = []
         self._last_outcome_key: tuple[str, bool] | None = None
         self._last_outcome_ts: float = -1e9
         self._draft_seq: int = 0
@@ -1846,6 +1874,7 @@ class LiveMonitorSession:
                 motion = float(np.mean(np.abs(th - self._prev_thumb)))
                 if motion > self.max_motion_diff:
                     self._prev_thumb = th
+                    self.last_frame_changed = True
                     return []
             if self._last_analyzed_thumb is not None:
                 abs_d = np.abs(th - self._last_analyzed_thumb)
@@ -1857,11 +1886,19 @@ class LiveMonitorSession:
                     or float(np.mean(right_d)) >= max(3.0, self.min_scene_diff * 0.65)
                 )
                 if not changed:
-                    self._prev_thumb = th
-                    return []
+                    deck_changed = (
+                        self.last_screen_kind == ScreenKind.IN_BATTLE
+                        and self.active_battle_tracker is not None
+                        and self.active_battle_tracker.deck_tracker.deck_strip_changed(frame_bgr)
+                    )
+                    if not deck_changed:
+                        self._prev_thumb = th
+                        self.last_frame_changed = False
+                        return []
 
         self._prev_thumb = th
         self._last_analyzed_thumb = th
+        self.last_frame_changed = True
         events: list[LiveMonitorEvent] = []
 
         # 2. Explicit Screen State Classification FIRST!
@@ -2023,6 +2060,17 @@ class LiveMonitorSession:
             squad = [m.model_copy() for m in prep.members] if prep is not None else []
             op_names = list(prep.operator_names) if prep is not None else []
 
+            tracked_placements: list[ClearPlacement] = []
+            if self.active_battle_tracker is not None:
+                tracked_placements = self.active_battle_tracker.to_clear_placements()
+                pl_ex = self.active_battle_tracker.to_placement_example(
+                    cleared=outcome.cleared,
+                    stars=outcome.stars,
+                )
+                if pl_ex is not None:
+                    self.placement_examples.insert(0, pl_ex)
+                self.active_battle_tracker = None
+
             self._draft_seq += 1
             now_iso = datetime.now(timezone.utc).astimezone().strftime("%H:%M:%S")
             res_txt = f"성공 {outcome.stars}★" if outcome.cleared else "실패"
@@ -2037,15 +2085,17 @@ class LiveMonitorSession:
                 operator_names=op_names,
                 captured_at=now_iso,
                 notes=f"실시간 감지 ({outcome.raw_banner})",
+                placements=tracked_placements,
             )
             self.drafts.insert(0, draft)
             sq_txt = f"편성 {len(squad)}명" if squad else "편성 미감지(편집 필요)"
+            pl_txt = f" · 배치 {len(tracked_placements)}건" if tracked_placements else ""
             events.append(
                 LiveMonitorEvent(
                     kind="record_draft",
                     screen_kind=ScreenKind.BATTLE_RESULT,
                     classification=cls,
-                    message=f"전투 결과 감지: [{draft.stage_code}] {res_txt} · {sq_txt}",
+                    message=f"전투 결과 감지: [{draft.stage_code}] {res_txt} · {sq_txt}{pl_txt}",
                     record_draft=draft,
                 )
             )
@@ -2062,13 +2112,15 @@ class LiveMonitorSession:
                 has_start_button=True,
                 now_ts=ts,
             )
-            # 2. Visual 2x6 Squad Card scan (PortraitMatcher 1346 skins + clean stitched footer OCR!)
+            # 2. Visual 2x6 Squad Card scan (PortraitMatcher 1346 skins + SkillIconMatcher + clean footer OCR!)
             #    Dramatically outperforms raw whole-image OCR on dark battle-prep screens.
+            visual_skills: dict[str, int] = {}
             card_hits = scan_squad_prep_cards(
                 frame_bgr,
                 self.matcher,
                 self.roster,
                 tess_cmd=self._tess_cmd,
+                detected_skills_out=visual_skills,
             )
             if card_hits:
                 existing_skill = {m.char_id: m.skill_slot for m in (prep.members if prep else [])}
@@ -2079,7 +2131,7 @@ class LiveMonitorSession:
                     seen_cids.add(op.char_id)
                     max_slot = len(op.skills) if op.skills else 0
                     def_slot = min(max_slot, eff_p + 1) if max_slot > 0 else 0
-                    sk_slot = existing_skill.get(op.char_id, def_slot)
+                    sk_slot = visual_skills.get(op.char_id, existing_skill.get(op.char_id, def_slot))
                     if max_slot > 0:
                         sk_slot = max(1, min(max_slot, sk_slot))
                     else:
@@ -2090,7 +2142,6 @@ class LiveMonitorSession:
                             skill_slot=sk_slot,
                             phase=eff_p,
                             level=eff_lv,
-                            is_core=False,
                         )
                     )
                     fused_names.append(op.name)
@@ -2114,6 +2165,7 @@ class LiveMonitorSession:
 
             if prep is not None and (prep.members or prep.stage_code):
                 self.active_squad_prep = prep
+                self.active_battle_tracker = None
                 if prep.stage_code:
                     self.last_stage_hint = (prep.stage_id or prep.stage_code, prep.stage_code)
                 nm_preview = ", ".join(prep.operator_names[:6])
@@ -2133,5 +2185,65 @@ class LiveMonitorSession:
                 )
             return events
 
-        # IN_BATTLE / OTHER_MENU / UNKNOWN: intentional no-op
+        # Stage 2 In-Battle Placement Tracking (when stage_repo & active_squad_prep are available)
+        if (
+            cls.kind == ScreenKind.IN_BATTLE
+            and self.enable_battle_watch
+            and self.enable_battle_placement_watch
+            and self.active_squad_prep is not None
+            and self.active_squad_prep.members
+            and self.stage_repo is not None
+        ):
+            if self.active_battle_tracker is None:
+                st_query = self.active_squad_prep.stage_id or self.active_squad_prep.stage_code
+                if st_query:
+                    try:
+                        stage_prof = self.stage_repo.load_stage(st_query)  # type: ignore[attr-defined]
+                        self.active_battle_tracker = BattlePlacementTracker(
+                            stage_prof,
+                            self.active_squad_prep.members,
+                            self._op_by_id,
+                        )
+                    except Exception:
+                        self.active_battle_tracker = None
+            if self.active_battle_tracker is not None:
+                new_pls = self.active_battle_tracker.process_battle_frame(frame_bgr, ts)
+                for tp in new_pls:
+                    op_nm = self._op_by_id[tp.char_id].name if tp.char_id in self._op_by_id else tp.char_id
+                    events.append(
+                        LiveMonitorEvent(
+                            kind="placement_detected",
+                            screen_kind=ScreenKind.IN_BATTLE,
+                            classification=cls,
+                            message=(
+                                f"배치 #{tp.order} 감지: {op_nm} → ({tp.col},{tp.row}) "
+                                f"dir={tp.direction} [{tp.direction_source}]"
+                            ),
+                        )
+                    )
+            return events
+
+        # OTHER_MENU / UNKNOWN: intentional no-op
         return events
+
+
+def compute_adaptive_poll_interval(
+    screen_kind: ScreenKind,
+    *,
+    idle_sec: float = 0.0,
+    had_events: bool = False,
+    track_placements: bool = False,
+) -> float:
+    """Return an adaptive polling interval (seconds) balancing responsiveness and low CPU usage."""
+    if screen_kind == ScreenKind.IN_BATTLE:
+        return 0.20 if track_placements else 3.0
+    if had_events and screen_kind in (ScreenKind.ROSTER_LIST, ScreenKind.SQUAD_PREP):
+        return 0.35
+    if idle_sec >= 5.0:
+        return 2.0
+    if screen_kind in (ScreenKind.ROSTER_LIST, ScreenKind.SQUAD_PREP):
+        return 0.40
+    if screen_kind == ScreenKind.BATTLE_RESULT:
+        return 1.0
+    return 0.75
+

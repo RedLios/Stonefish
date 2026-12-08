@@ -122,13 +122,12 @@ class RecommendedSquadMember:
     synergy_scale: float
     role_tag: str
 
-    def to_clear_member(self, *, is_core: bool = False) -> ClearSquadMember:
+    def to_clear_member(self) -> ClearSquadMember:
         return ClearSquadMember(
             char_id=self.loadout.operator.char_id,
             skill_slot=self.loadout.skill_slot,
             phase=self.phase,
             level=self.level,
-            is_core=is_core,
         )
 
 

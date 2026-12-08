@@ -387,8 +387,6 @@ def test_lv90_vs_lv9_no_trailing_zero_drop(all_operators: list[OperatorStats], t
     from src.roster_scanner import _extract_card_level, _find_tesseract_cmd
 
     tess = _find_tesseract_cmd()
-    if tess is None:
-        pytest.skip("Tesseract not installed")
 
     specs = [
         ("머드락", 2, 90),
@@ -424,8 +422,6 @@ def test_e2_vs_e1_emblem_template_and_lv90_vs_lv70_hd(all_operators: list[Operat
     )
 
     tess = _find_tesseract_cmd()
-    if tess is None:
-        pytest.skip("Tesseract not installed")
 
     by_name = {o.name: o for o in all_operators}
     # 12 cards (2 full rows): tests Row 0 AND Row 1 at crisp 1080p HD scale!

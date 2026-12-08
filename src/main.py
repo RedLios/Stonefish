@@ -828,7 +828,6 @@ def _cmd_clear_add(args: argparse.Namespace) -> int:
         print(f"오류: {exc}", file=sys.stderr)
         return 1
 
-    core_queries = {q.strip().lower() for q in (args.core or []) if q.strip()}
     members: list[ClearSquadMember] = []
     seen_char_ids: set[str] = set()
     resolved_labels: list[str] = []
@@ -843,22 +842,15 @@ def _cmd_clear_add(args: argparse.Namespace) -> int:
         if cid in seen_char_ids:
             continue
         seen_char_ids.add(cid)
-        is_core = (
-            token.strip().lower() in core_queries
-            or lo.operator.name.lower() in core_queries
-            or lo.operator.char_id.lower() in core_queries
-            or lo.loadout_id.lower() in core_queries
-        )
         members.append(
             ClearSquadMember(
                 char_id=cid,
                 skill_slot=lo.skill_slot,
                 phase=lo.operator.max_phase,
                 level=lo.operator.max_level,
-                is_core=is_core,
             )
         )
-        resolved_labels.append(f"{lo.operator.name} S{lo.skill_slot}" + ("*" if is_core else ""))
+        resolved_labels.append(f"{lo.operator.name} S{lo.skill_slot}")
 
     record = ClearRecord(
         stage_id=str(stage_meta["stageId"]),
@@ -904,7 +896,7 @@ def _cmd_clear_list(args: argparse.Namespace) -> int:
     print(f"=== 저장된 클리어 기록 ({len(records)}건) [{store.path}] ===")
     for r in records:
         squad_txt = ", ".join(
-            f"{name_map.get(m.char_id, m.char_id)} S{m.skill_slot}{'*' if m.is_core else ''}"
+            f"{name_map.get(m.char_id, m.char_id)} S{m.skill_slot}"
             for m in r.squad
         )
         tr = store.get_contributor_trust(r.contributor_id, registry=reg)
@@ -1209,9 +1201,16 @@ def _cmd_sync_portraits(args: argparse.Namespace) -> int:
 def _cmd_sync_icons(args: argparse.Namespace) -> int:
     from src.unit_icons import sync_unit_icons
 
-    inc_allies = not bool(args.enemies_only)
-    inc_enemies = not bool(args.allies_only)
-    print("ArknightsGameResource 인게임 아바타/적 아이콘 로컬 동기화 시작...")
+    only_flags = [bool(args.allies_only), bool(args.enemies_only), bool(args.skills_only)]
+    if any(only_flags):
+        inc_allies = bool(args.allies_only)
+        inc_enemies = bool(args.enemies_only)
+        inc_skills = bool(args.skills_only)
+    else:
+        inc_allies = True
+        inc_enemies = True
+        inc_skills = True
+    print("ArknightsGameResource 인게임 아바타/적/스킬 아이콘 로컬 동기화 시작...")
 
     def _prog(done: int, tot: int, new_c: int, reuse_c: int, fail_c: int) -> None:
         print(f"  [{done}/{tot}] 신규={new_c}, 캐시재사용={reuse_c}, 미존재/실패={fail_c}", flush=True)
@@ -1219,15 +1218,16 @@ def _cmd_sync_icons(args: argparse.Namespace) -> int:
     summary = sync_unit_icons(
         include_allies=inc_allies,
         include_enemies=inc_enemies,
+        include_skills=inc_skills,
         workers=int(args.workers),
         force=bool(args.force),
         progress_cb=_prog,
     )
     print(
         f"[UNIT ICONS SYNCED] total={summary.total_requested} "
-        f"(allies={summary.ally_count}, enemies={summary.enemy_count}) | "
+        f"(allies={summary.ally_count}, enemies={summary.enemy_count}, skills={summary.skill_count}) | "
         f"new={summary.newly_downloaded}, reused={summary.reused_count}, missing={summary.failed_count} | "
-        f"time={summary.elapsed_sec:.1f}s -> {summary.avatar_dir}, {summary.enemy_dir}"
+        f"time={summary.elapsed_sec:.1f}s -> {summary.avatar_dir}, {summary.enemy_dir}, {summary.skill_dir}"
     )
     return 0
 
@@ -1538,7 +1538,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_cadd = sub.add_parser("clear-add", help="실제 스테이지 클리어 편성 기록 추가 (학습 데이터 축적)")
     p_cadd.add_argument("stage", help="스테이지 코드(예: 7-18) 또는 stageId")
     p_cadd.add_argument("loadouts", nargs="+", help="클리어 편성 로드아웃 목록 (예: '실버애쉬 S3' '켈시 S3' '머틀 S1')")
-    p_cadd.add_argument("--core", action="append", default=[], help="핵심(캐리) 오퍼레이터 지정 (여러 번 지정 가능)")
     p_cadd.add_argument("--stars", type=int, choices=(1, 2, 3), default=3, help="클리어 성급 (기본 3)")
     p_cadd.add_argument("--cm", action="store_true", help="강습 작전 클리어 여부")
     p_cadd.add_argument("--unstable", action="store_true", help="자동 지휘 불안정 클리어 표시")
@@ -1664,10 +1663,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_icons = sub.add_parser(
         "sync-icons",
-        help="맵 뷰어용 인게임 오퍼레이터·소환물·적 아이콘 PNG를 로컬 data/에 일괄 사전 다운로드",
+        help="맵 뷰어·스캐너용 인게임 오퍼레이터·소환물·적·스킬 아이콘 PNG를 로컬 data/에 일괄 사전 다운로드",
     )
     p_icons.add_argument("--allies-only", action="store_true", help="아군(오퍼레이터·소환물) 아이콘만 동기화")
     p_icons.add_argument("--enemies-only", action="store_true", help="적 유닛 아이콘만 동기화")
+    p_icons.add_argument("--skills-only", action="store_true", help="오퍼레이터 스킬 아이콘만 동기화")
     p_icons.add_argument("--workers", type=int, default=12, help="병렬 다운로드 워커 수 (기본 12)")
     p_icons.add_argument("--force", action="store_true", help="이미 캐시된 아이콘도 다시 다운로드")
     p_icons.set_defaults(func=_cmd_sync_icons)

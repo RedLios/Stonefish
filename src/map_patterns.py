@@ -797,7 +797,7 @@ def transfer_clear_affinity_from_patterns(
         w = (sim ** 2) * rec.quality_weight()
         for mem in rec.squad:
             lid = mem.loadout_id
-            scores[lid] = scores.get(lid, 0.0) + w * (1.35 if mem.is_core else 1.0)
+            scores[lid] = scores.get(lid, 0.0) + w
 
     if not scores:
         return {}

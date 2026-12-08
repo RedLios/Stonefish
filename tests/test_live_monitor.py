@@ -486,4 +486,31 @@ def test_single_process_capture_isolation_and_no_full_desktop(monkeypatch) -> No
     assert res_ok.frame is not None
 
 
+def test_adaptive_poll_interval_and_dialog_options(all_operators: list[OperatorStats]) -> None:
+    pytest.importorskip("PyQt5")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt5.QtWidgets import QApplication
+
+    from src.live_monitor import compute_adaptive_poll_interval
+    from src.loadout import build_all_loadouts
+    from src.map_viewer_ai_panel import LiveMonitorDialog
+
+    assert compute_adaptive_poll_interval(ScreenKind.IN_BATTLE, idle_sec=0.0) == 3.0
+    assert compute_adaptive_poll_interval(ScreenKind.ROSTER_LIST, idle_sec=0.0, had_events=True) == 0.35
+    assert compute_adaptive_poll_interval(ScreenKind.SQUAD_PREP, idle_sec=1.0, had_events=False) == 0.40
+    assert compute_adaptive_poll_interval(ScreenKind.OTHER_MENU, idle_sec=6.0) == 2.0
+    assert compute_adaptive_poll_interval(ScreenKind.BATTLE_RESULT, idle_sec=0.0) == 1.0
+    assert compute_adaptive_poll_interval(ScreenKind.UNKNOWN, idle_sec=0.0) == 0.75
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    subset = all_operators[:3]
+    dlg = LiveMonitorDialog(subset, build_all_loadouts(subset), UserRoster())
+    assert dlg.interval_combo.currentData() == "auto"
+    vals = [dlg.interval_combo.itemData(i) for i in range(dlg.interval_combo.count())]
+    assert "auto" in vals and 0.35 in vals
+    dlg.close()
+
+
+
 

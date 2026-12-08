@@ -15,6 +15,7 @@ import json
 import re
 import threading
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,9 +30,11 @@ from src.config import (
     ENEMY_ICON_CACHE_DIR,
     ENEMY_ICON_IMAGE_BASE_URL,
     OPERATORS_ARTIFACT,
+    SKILL_ICON_CACHE_DIR,
+    SKILL_ICON_IMAGE_BASE_URL,
 )
 
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_+#.-]+$")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_+#.\[\]-]+$")
 _VARIANT_SUFFIX_RE = re.compile(r"^(enemy_[0-9]+_[a-z0-9]+)_[a-z0-9]+$", re.IGNORECASE)
 
 IconReadyCallback = Callable[[str, str], None]
@@ -53,13 +56,18 @@ def build_icon_candidate_urls(
     *,
     avatar_base_url: str = AVATAR_IMAGE_BASE_URL,
     enemy_base_url: str = ENEMY_ICON_IMAGE_BASE_URL,
+    skill_base_url: str = SKILL_ICON_IMAGE_BASE_URL,
 ) -> list[str]:
     """Return ordered remote PNG candidate URLs for `(icon_id, kind)`."""
     safe_id = sanitize_icon_id(icon_id)
     if not safe_id:
         return []
     urls: list[str] = []
-    if kind == "enemy":
+    if kind == "skill":
+        q_id = urllib.parse.quote(safe_id, safe="_-.")
+        fname = q_id if safe_id.startswith("skill_icon_") else f"skill_icon_{q_id}"
+        urls.append(f"{skill_base_url.rstrip('/')}/{fname}.png")
+    elif kind == "enemy":
         urls.append(f"{enemy_base_url.rstrip('/')}/{safe_id}.png")
         m = _VARIANT_SUFFIX_RE.match(safe_id)
         if m:
@@ -69,8 +77,29 @@ def build_icon_candidate_urls(
         urls.append(f"{avatar_base_url.rstrip('/')}/{safe_id}.png")
     else:
         urls.append(f"{avatar_base_url.rstrip('/')}/{safe_id}.png")
-        # Some operator/token IDs might have an E2/skin suffix or alternate token key; keep primary clean.
     return urls
+
+
+def load_skill_icon_id_map(
+    *,
+    data_dir: Path = DATA_DIR,
+    server: str = "kr",
+) -> dict[str, str]:
+    """Return `{skill_id: icon_key}` using `skill_table.json` (`iconId` override when present)."""
+    out: dict[str, str] = {}
+    st_path = data_dir / server / "gamedata" / "excel" / "skill_table.json"
+    if not st_path.exists():
+        return out
+    try:
+        raw = json.loads(st_path.read_text(encoding="utf-8"))
+        for sid, entry in raw.items():
+            if not isinstance(entry, dict):
+                continue
+            iid = str(entry.get("iconId") or "").strip()
+            out[str(sid)] = iid if iid else str(sid)
+    except Exception:
+        pass
+    return out
 
 
 class UnitIconCache:
@@ -81,16 +110,20 @@ class UnitIconCache:
         *,
         avatar_dir: Path = AVATAR_CACHE_DIR,
         enemy_dir: Path = ENEMY_ICON_CACHE_DIR,
+        skill_dir: Path = SKILL_ICON_CACHE_DIR,
         avatar_base_url: str = AVATAR_IMAGE_BASE_URL,
         enemy_base_url: str = ENEMY_ICON_IMAGE_BASE_URL,
+        skill_base_url: str = SKILL_ICON_IMAGE_BASE_URL,
         allow_network: bool = True,
         max_workers: int = 4,
         timeout_sec: float = 5.0,
     ):
         self.avatar_dir = Path(avatar_dir)
         self.enemy_dir = Path(enemy_dir)
+        self.skill_dir = Path(skill_dir)
         self.avatar_base_url = avatar_base_url
         self.enemy_base_url = enemy_base_url
+        self.skill_base_url = skill_base_url
         self.allow_network = bool(allow_network)
         self.timeout_sec = float(timeout_sec)
 
@@ -118,6 +151,8 @@ class UnitIconCache:
         safe_id = sanitize_icon_id(icon_id)
         if not safe_id:
             return None
+        if kind == "skill":
+            return self.skill_dir / f"{safe_id}.png"
         root = self.enemy_dir if kind == "enemy" else self.avatar_dir
         return root / f"{safe_id}.png"
 
@@ -132,7 +167,7 @@ class UnitIconCache:
         safe_id = sanitize_icon_id(icon_id)
         if not safe_id:
             return None
-        norm_kind = "enemy" if kind == "enemy" else "ally"
+        norm_kind = kind if kind in ("enemy", "skill") else "ally"
         path = self.cache_path_for(safe_id, norm_kind)
         if path is not None and path.exists() and path.stat().st_size > 32:
             return path
@@ -161,7 +196,7 @@ class UnitIconCache:
         safe_id = sanitize_icon_id(icon_id)
         if not safe_id:
             return None
-        norm_kind = "enemy" if kind == "enemy" else "ally"
+        norm_kind = kind if kind in ("enemy", "skill") else "ally"
         dest = self.cache_path_for(safe_id, norm_kind)
         if dest is None:
             return None
@@ -178,6 +213,7 @@ class UnitIconCache:
             norm_kind,
             avatar_base_url=self.avatar_base_url,
             enemy_base_url=self.enemy_base_url,
+            skill_base_url=self.skill_base_url,
         )
         headers = {"User-Agent": "Stonefish-MapViewer/1.0"}
         for url in urls:
@@ -240,17 +276,20 @@ class UnitIconSyncSummary:
     avatar_dir: str
     enemy_dir: str
     elapsed_sec: float
+    skill_count: int = 0
+    skill_dir: str = ""
 
 
 def collect_known_unit_icon_ids(
     *,
     include_allies: bool = True,
     include_enemies: bool = True,
+    include_skills: bool = False,
     operators_artifact: Path = OPERATORS_ARTIFACT,
     data_dir: Path = DATA_DIR,
     server: str = "kr",
 ) -> list[tuple[str, str]]:
-    """Collect deduplicated `(icon_id, kind)` pairs from local operator artifacts, enemy handbook, and cached maps."""
+    """Collect deduplicated `(icon_id, kind)` pairs from local operator artifacts, skill table, enemy handbook, and cached maps."""
     items: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
 
@@ -263,15 +302,27 @@ def collect_known_unit_icon_ids(
             seen.add(k)
             items.append(k)
 
-    if include_allies and operators_artifact.exists():
+    ops_cache: list[dict] | None = None
+    if (include_allies or include_skills) and operators_artifact.exists():
         try:
-            ops = json.loads(operators_artifact.read_text(encoding="utf-8"))
-            for op in ops:
-                _add(str(op.get("char_id") or ""), "ally")
-                for tok in op.get("tokens") or ():
-                    _add(str(tok.get("token_id") or ""), "ally")
+            ops_cache = json.loads(operators_artifact.read_text(encoding="utf-8"))
         except Exception:
-            pass
+            ops_cache = None
+
+    if include_allies and ops_cache is not None:
+        for op in ops_cache:
+            _add(str(op.get("char_id") or ""), "ally")
+            for tok in op.get("tokens") or ():
+                _add(str(tok.get("token_id") or ""), "ally")
+
+    if include_skills and ops_cache is not None:
+        sk_map = load_skill_icon_id_map(data_dir=data_dir, server=server)
+        for op in ops_cache:
+            for sk in op.get("skills") or ():
+                sid = str(sk.get("skill_id") or "").strip()
+                if not sid:
+                    continue
+                _add(sk_map.get(sid, sid), "skill")
 
     if include_enemies:
         hb_path = data_dir / server / "gamedata" / "excel" / "enemy_handbook_table.json"
@@ -301,16 +352,19 @@ def sync_unit_icons(
     *,
     include_allies: bool = True,
     include_enemies: bool = True,
+    include_skills: bool = False,
     avatar_dir: Path = AVATAR_CACHE_DIR,
     enemy_dir: Path = ENEMY_ICON_CACHE_DIR,
+    skill_dir: Path = SKILL_ICON_CACHE_DIR,
     avatar_base_url: str = AVATAR_IMAGE_BASE_URL,
     enemy_base_url: str = ENEMY_ICON_IMAGE_BASE_URL,
+    skill_base_url: str = SKILL_ICON_IMAGE_BASE_URL,
     workers: int = 12,
     timeout_sec: float = 6.0,
     force: bool = False,
     progress_cb: Callable[[int, int, int, int, int], None] | None = None,
 ) -> UnitIconSyncSummary:
-    """Pre-download operator, summon token, and enemy PNG icons into local cache with HTTP keep-alive pooling."""
+    """Pre-download operator, summon token, enemy, and skill PNG icons into local cache with HTTP keep-alive pooling."""
     t0 = time.perf_counter()
     target_items = (
         list(items)
@@ -318,15 +372,20 @@ def sync_unit_icons(
         else collect_known_unit_icon_ids(
             include_allies=include_allies,
             include_enemies=include_enemies,
+            include_skills=include_skills,
         )
     )
-    ally_cnt = sum(1 for _, k in target_items if k != "enemy")
+    ally_cnt = sum(1 for _, k in target_items if k not in ("enemy", "skill"))
     enemy_cnt = sum(1 for _, k in target_items if k == "enemy")
+    skill_cnt = sum(1 for _, k in target_items if k == "skill")
 
     av_dir = Path(avatar_dir)
     en_dir = Path(enemy_dir)
+    sk_dir = Path(skill_dir)
     av_dir.mkdir(parents=True, exist_ok=True)
     en_dir.mkdir(parents=True, exist_ok=True)
+    if skill_cnt > 0 or include_skills:
+        sk_dir.mkdir(parents=True, exist_ok=True)
 
     reused = 0
     to_fetch: list[tuple[str, str, Path]] = []
@@ -334,8 +393,9 @@ def sync_unit_icons(
         sid = sanitize_icon_id(raw_id)
         if not sid:
             continue
-        nk = "enemy" if kind == "enemy" else "ally"
-        dest = (en_dir if nk == "enemy" else av_dir) / f"{sid}.png"
+        nk = kind if kind in ("enemy", "skill") else "ally"
+        root = sk_dir if nk == "skill" else (en_dir if nk == "enemy" else av_dir)
+        dest = root / f"{sid}.png"
         if not force and dest.exists() and dest.stat().st_size > 32:
             reused += 1
         else:
@@ -358,6 +418,7 @@ def sync_unit_icons(
             nk,
             avatar_base_url=avatar_base_url,
             enemy_base_url=enemy_base_url,
+            skill_base_url=skill_base_url,
         )
         for url in urls:
             try:
@@ -409,4 +470,6 @@ def sync_unit_icons(
         avatar_dir=str(av_dir),
         enemy_dir=str(en_dir),
         elapsed_sec=round(time.perf_counter() - t0, 2),
+        skill_count=skill_cnt,
+        skill_dir=str(sk_dir),
     )

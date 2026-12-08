@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.config import (
     CLEAR_RECORDS_DIR,
@@ -67,7 +67,15 @@ class ClearSquadMember(BaseModel):
     skill_slot: int = Field(ge=0, le=3)
     phase: int = Field(default=2, ge=0, le=2)
     level: int = Field(default=60, ge=1, le=90)
-    is_core: bool = Field(default=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_is_core(cls, data: object) -> object:
+        if isinstance(data, dict) and "is_core" in data:
+            cleaned = dict(data)
+            cleaned.pop("is_core", None)
+            return cleaned
+        return data
 
     @property
     def loadout_id(self) -> str:

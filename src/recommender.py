@@ -386,7 +386,7 @@ class StageRecommender:
                 m_idx = id_to_idx.get(member.loadout_id)
                 if m_idx is None:
                     continue
-                m_w = q_w * (1.45 if member.is_core else 1.0)
+                m_w = q_w
                 if is_direct:
                     direct_weights[m_idx] += m_w
                     direct_hits[m_idx] += 1

@@ -106,6 +106,7 @@ try:
         ProcessCaptureResult,
         WindowInfo,
         capture_process_window,
+        compute_adaptive_poll_interval,
         list_visible_windows,
     )
     from src.portrait_matcher import (
@@ -1577,13 +1578,13 @@ class RecordLogDialog(QDialog):
         root.addWidget(add_box)
 
         # Current squad table
-        self.sq_table = QTableWidget(0, 6)
-        self.sq_table.setHorizontalHeaderLabels(["오퍼레이터", "스킬", "정예화", "레벨", "핵심", "삭제"])
+        self.sq_table = QTableWidget(0, 5)
+        self.sq_table.setHorizontalHeaderLabels(["오퍼레이터", "스킬", "정예화", "레벨", "삭제"])
         self.sq_table.verticalHeader().setVisible(False)
         self.sq_table.setAlternatingRowColors(True)
         hdr = self.sq_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.Stretch)
-        for c in range(1, 6):
+        for c in range(1, 5):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         root.addWidget(self.sq_table, stretch=1)
 
@@ -1660,7 +1661,6 @@ class RecordLogDialog(QDialog):
                 skill_slot=lo.skill_slot,
                 phase=eff_p,
                 level=eff_lv,
-                is_core=False,
             )
         )
         self._refresh_squad_table()
@@ -1694,20 +1694,10 @@ class RecordLogDialog(QDialog):
             lv_sp.valueChanged.connect(lambda v, i=idx: self._set_member_field(i, level=int(v)))
             self.sq_table.setCellWidget(idx, 3, lv_sp)
 
-            c_chk = QCheckBox()
-            c_chk.setChecked(mem.is_core)
-            c_chk.toggled.connect(lambda b, i=idx: self._set_member_field(i, is_core=bool(b)))
-            cw = QWidget()
-            cl = QHBoxLayout(cw)
-            cl.setContentsMargins(4, 0, 4, 0)
-            cl.setAlignment(Qt.AlignCenter)
-            cl.addWidget(c_chk)
-            self.sq_table.setCellWidget(idx, 4, cw)
-
             btn_del = QPushButton("×")
             btn_del.setFixedWidth(28)
             btn_del.clicked.connect(lambda _b, i=idx: self._remove_member(i))
-            self.sq_table.setCellWidget(idx, 5, btn_del)
+            self.sq_table.setCellWidget(idx, 4, btn_del)
 
     def _set_member_field(self, idx: int, **kwargs) -> None:
         if 0 <= idx < len(self._squad):
@@ -1768,6 +1758,7 @@ class _LiveCaptureWorker(QThread):
         pid: int = 0,
         process_name: str = "",
         interval_sec: float = 1.0,
+        adaptive: bool = False,
         prefer_screen_grab: bool = False,
     ):
         super().__init__()
@@ -1775,7 +1766,8 @@ class _LiveCaptureWorker(QThread):
         self._hwnd = int(hwnd)
         self._pid = int(pid)
         self._process_name = str(process_name or "")
-        self._interval_sec = max(0.35, float(interval_sec))
+        self._interval_sec = max(0.25, float(interval_sec))
+        self._adaptive = bool(adaptive)
         self._prefer_screen_grab = bool(prefer_screen_grab)
         self._stop_ev = threading.Event()
         self._force_once = threading.Event()
@@ -1788,8 +1780,10 @@ class _LiveCaptureWorker(QThread):
 
     def run(self) -> None:
         last_err_status = ""
+        last_activity_ts = time.monotonic()
         while not self._stop_ev.is_set():
             t0 = time.monotonic()
+            had_events = False
             force = self._force_once.is_set()
             if force:
                 self._force_once.clear()
@@ -1834,7 +1828,10 @@ class _LiveCaptureWorker(QThread):
 
                 try:
                     events = self._session.process_frame(bgr, force_analyze=force)
+                    if events or self._session.last_frame_changed:
+                        last_activity_ts = time.monotonic()
                     if events:
+                        had_events = True
                         self.events_ready.emit(events)
                         if any(ev.kind == "roster_update" for ev in events):
                             self.roster_updated.emit(self._session.roster.model_copy(deep=True))
@@ -1842,7 +1839,22 @@ class _LiveCaptureWorker(QThread):
                     self.status_changed.emit(f"분석 오류: {exc}")
 
             elapsed = time.monotonic() - t0
-            wait_s = max(0.08, self._interval_sec - elapsed)
+            if self._adaptive:
+                idle_sec = max(0.0, time.monotonic() - last_activity_ts)
+                track_pl = bool(
+                    self._session.enable_battle_placement_watch
+                    and self._session.stage_repo is not None
+                    and self._session.active_squad_prep is not None
+                )
+                target_iv = compute_adaptive_poll_interval(
+                    self._session.last_screen_kind,
+                    idle_sec=idle_sec,
+                    had_events=had_events,
+                    track_placements=track_pl,
+                )
+            else:
+                target_iv = self._interval_sec
+            wait_s = max(0.08, target_iv - elapsed)
             self._stop_ev.wait(wait_s)
 
 
@@ -1859,10 +1871,11 @@ class LiveMonitorDialog(QDialog):
         roster: UserRoster,
         *,
         known_stage_map: dict[str, tuple[str, str]] | None = None,
+        stage_repo: object | None = None,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("실시간 명일방주 화면 모니터 (1단계: 로스터 자동 누적 · 편성/승패 기록)")
+        self.setWindowTitle("실시간 명일방주 화면 모니터 (로스터 · 편성/스킬 · 전투 배치 · 승패 자동 추출)")
         self.resize(860, 620)
         self.setModal(False)
 
@@ -1873,6 +1886,7 @@ class LiveMonitorDialog(QDialog):
             self._operators,
             roster,
             known_stage_map=self._known_stage_map,
+            stage_repo=stage_repo,
         )
         self._worker: _LiveCaptureWorker | None = None
         self._windows: list[WindowInfo] = []
@@ -1916,9 +1930,19 @@ class LiveMonitorDialog(QDialog):
 
         win_row.addWidget(QLabel("주기:"))
         self.interval_combo = QComboBox()
-        for sec, lbl in ((0.7, "0.7초"), (1.0, "1.0초"), (1.5, "1.5초"), (2.0, "2.0초")):
-            self.interval_combo.addItem(lbl, sec)
-        self.interval_combo.setCurrentIndex(1)
+        for val, lbl in (
+            ("auto", "자동 (적응형)"),
+            (0.35, "0.35초 (고속)"),
+            (0.7, "0.7초"),
+            (1.0, "1.0초"),
+            (1.5, "1.5초"),
+            (2.0, "2.0초"),
+        ):
+            self.interval_combo.addItem(lbl, val)
+        self.interval_combo.setCurrentIndex(0)
+        self.interval_combo.setToolTip(
+            "자동(적응형): 로스터/편성 0.35~0.4초 · 메뉴 0.75초 · 유휴 2초 · 전투중 3초"
+        )
         win_row.addWidget(self.interval_combo)
 
         self.btn_toggle = QPushButton("▶ 모니터링 시작")
@@ -2116,13 +2140,16 @@ class LiveMonitorDialog(QDialog):
         self._session.enable_roster_watch = self.chk_watch_roster.isChecked()
         self._session.enable_battle_watch = self.chk_watch_battle.isChecked()
         self._session.reset_capture_diff()
-        interval = float(self.interval_combo.currentData() or 1.0)
+        raw_iv = self.interval_combo.currentData()
+        adaptive = raw_iv == "auto"
+        interval = 0.75 if adaptive else float(raw_iv or 1.0)
         worker = _LiveCaptureWorker(
             self._session,
             hwnd=target.hwnd,
             pid=target.pid,
             process_name=target.process_name,
             interval_sec=interval,
+            adaptive=adaptive,
             prefer_screen_grab=self.chk_screen_grab.isChecked(),
         )
         worker.preview_ready.connect(self._on_preview_ready)
@@ -4650,7 +4677,6 @@ class MapAiCoachPanel(QWidget):
                         skill_slot=lo.skill_slot,
                         phase=eff_p,
                         level=eff_lv,
-                        is_core=False,
                     )
                 )
             stage_id = self._current_stage.stage_id
@@ -4814,6 +4840,7 @@ class MapAiCoachPanel(QWidget):
             self.loadout_engine.bundle.loadouts,
             self.roster,
             known_stage_map=self._build_known_stage_map(),
+            stage_repo=self.repo,
             parent=self,
         )
         dlg.roster_committed.connect(self._apply_saved_roster)
