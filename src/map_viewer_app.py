@@ -26,8 +26,10 @@ from PyQt5.QtGui import QColor, QImage, QKeySequence, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -51,6 +53,18 @@ from PyQt5.QtWidgets import (
 
 from src.config import MAP_THUMB_CACHE_DIR
 from src.danger_zone import StageDangerMap, compute_stage_danger_map
+from src.gui_roguelike_copilot import RoguelikeDraftDialog
+from src.gui_roguelike_hub import (
+    RoguelikeHubPage,
+    RoguelikeRelicPickerDialog,
+    RoguelikeThemeSessionState,
+)
+from src.roguelike import (
+    RoguelikeRelicAggregate,
+    aggregate_relic_buffs,
+    apply_relic_debuffs_to_profile,
+)
+from src.roguelike_copilot import DraftSquadMember
 from src.gui_map_renderer import (
     BUILDABLE_KR,
     DEFAULT_PITCH_DEG,
@@ -73,6 +87,7 @@ STAGE_TYPE_LABELS: dict[str, str] = {
     "DAILY": "물자/칩셋 (DAILY)",
     "CAMPAIGN": "섬멸작전 (CAMPAIGN)",
     "ACTIVITY": "이벤트/사이드 (ACTIVITY)",
+    "ROGUELIKE": "통합전략 (록라 IS2~6)",
     "CLIMB_TOWER": "보안파견 (CLIMB_TOWER)",
 }
 
@@ -231,15 +246,27 @@ class _ProfileWorker(QThread):
     loaded = pyqtSignal(int, object)  # seq, StageProfile
     failed = pyqtSignal(int, str)
 
-    def __init__(self, repo: StageRepository, query: str, seq: int):
+    def __init__(
+        self,
+        repo: StageRepository,
+        query: str,
+        seq: int,
+        *,
+        roguelike_grade: int | None = None,
+        roguelike_relics: RoguelikeRelicAggregate | None = None,
+    ):
         super().__init__()
         self.repo = repo
         self.query = query
         self.seq = seq
+        self.roguelike_grade = roguelike_grade
+        self.roguelike_relics = roguelike_relics
 
     def run(self) -> None:
         try:
-            profile = self.repo.load_stage(self.query)
+            profile = self.repo.load_stage(self.query, roguelike_grade=self.roguelike_grade)
+            if self.roguelike_relics is not None:
+                profile = apply_relic_debuffs_to_profile(profile, self.roguelike_relics)
             self.loaded.emit(self.seq, profile)
         except Exception as exc:
             self.failed.emit(self.seq, str(exc))
@@ -255,7 +282,7 @@ _SAFE_FILE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
 def _thumb_cache_path(stage_id: str, thumb_dir: Path = MAP_THUMB_CACHE_DIR) -> Path:
     safe = _SAFE_FILE_RE.sub("_", stage_id.strip())
-    return thumb_dir / f"{safe}.png"
+    return thumb_dir / f"{safe}_v2.png"
 
 
 class _LayoutTask(QRunnable):
@@ -769,6 +796,7 @@ class MapDetailPage(QWidget):
     back_requested = pyqtSignal()
     step_requested = pyqtSignal(int)
     status_changed = pyqtSignal(str)
+    roguelike_theme_state_changed = pyqtSignal(str, int, list, int)  # topic_id, grade, relic_ids, ingots
 
     def __init__(self, repo: StageRepository, parent: QWidget | None = None):
         super().__init__(parent)
@@ -816,6 +844,43 @@ class MapDetailPage(QWidget):
             "font-size: 16px; font-weight: 700; color: #f8fafc; padding-left: 6px; border: none;"
         )
         row1.addWidget(self.stage_title_label, stretch=1)
+
+        # Integrated Strategies (Roguelike) Ascension selector, per-theme Relics & Draft Copilot (visible on IS stages)
+        self.is_grade_combo = QComboBox()
+        self.is_grade_combo.setToolTip("통합전략 승천 난이도 (적 HP/ATK/DEF/RES 및 구역 스케일링 즉시 반영)")
+        self.is_grade_combo.setStyleSheet(
+            "QComboBox { background-color: #2e1065; color: #e9d5ff; border: 1px solid #a855f7; "
+            "border-radius: 5px; padding: 4px 10px; font-weight: 700; }"
+        )
+        self.is_grade_combo.setVisible(False)
+        self.is_grade_combo.currentIndexChanged.connect(self._on_is_grade_changed)
+        row1.addWidget(self.is_grade_combo)
+        self._current_is_grade: int = 0
+        self._current_is_topic_id: str | None = None
+        self._current_is_relic_ids: list[str] = []
+        self._current_is_ingots: int = 0
+
+        self.btn_is_relics = QPushButton("소장품 (0)")
+        self.btn_is_relics.setToolTip("현재 통합전략 테마의 시작 분대·소장품·각뿔을 설정해 적 디버프와 배치 인원을 반영합니다")
+        self.btn_is_relics.setStyleSheet(
+            "QPushButton { background-color: #3b0764; color: #f3e8ff; border: 1px solid #a855f7; "
+            "border-radius: 5px; padding: 5px 10px; font-weight: 700; } "
+            "QPushButton:hover { background-color: #581c87; }"
+        )
+        self.btn_is_relics.setVisible(False)
+        self.btn_is_relics.clicked.connect(self._on_open_is_relics)
+        row1.addWidget(self.btn_is_relics)
+
+        self.btn_is_copilot = QPushButton("🎲 록라 픽 추천")
+        self.btn_is_copilot.setToolTip("보유 희망·모집권·소장품·분대 버프를 반영해 최적의 모집/2정예화 픽을 추천합니다")
+        self.btn_is_copilot.setStyleSheet(
+            "QPushButton { background-color: #6b21a8; color: #faf5ff; border: 1px solid #c084fc; "
+            "border-radius: 5px; padding: 5px 12px; font-weight: 700; } "
+            "QPushButton:hover { background-color: #7e22ce; }"
+        )
+        self.btn_is_copilot.setVisible(False)
+        self.btn_is_copilot.clicked.connect(self._on_open_is_copilot)
+        row1.addWidget(self.btn_is_copilot)
 
         self.btn_toolbar_sim = QPushButton("▶ 전투 시뮬레이션")
         self.btn_toolbar_sim.setToolTip("현재 추천 편성·배치로 실제 웨이브·경로 기반 3D 전투 시뮬레이션 실행")
@@ -871,7 +936,8 @@ class MapDetailPage(QWidget):
             "<span style='color:#93c5fd;'>▣ 방어</span> "
             "<span style='color:#fb923c;'>▲ 위험</span> "
             "<span style='color:#34d399;'>＋ 버프</span> "
-            "<span style='color:#fbbf24;'>× 구멍</span>"
+            "<span style='color:#fbbf24;'>× 구멍</span> "
+            "<span style='color:#f97316;'>◆ 기믹</span>"
         )
         legend.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         legend.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -1049,6 +1115,9 @@ class MapDetailPage(QWidget):
         self.btn_prev_stage.setEnabled(can_prev)
         self.btn_next_stage.setEnabled(can_next)
 
+    def set_back_button_text(self, text: str) -> None:
+        self.btn_back.setText(text)
+
     def load_stage(
         self,
         stage_query: str,
@@ -1056,10 +1125,44 @@ class MapDetailPage(QWidget):
         instant_layout: StageMapLayout | None = None,
         display_hint: str = "",
         auto_recommend: bool = False,
+        roguelike_grade: int | None = None,
+        roguelike_relic_ids: list[str] | tuple[str, ...] | None = None,
+        roguelike_ingots: int | None = None,
     ) -> None:
         self._load_seq += 1
         seq = self._load_seq
         self._pending_auto_recommend = bool(auto_recommend)
+
+        rl_info = self.repo.get_roguelike_stage_info(stage_query)
+        new_topic = rl_info.topic_id if rl_info is not None else None
+        # Isolate per-theme relics: reset if switching to a different theme (or non-IS stage) unless explicitly supplied
+        if roguelike_relic_ids is not None:
+            self._current_is_relic_ids = list(roguelike_relic_ids)
+        elif new_topic != self._current_is_topic_id:
+            self._current_is_relic_ids = []
+        if roguelike_ingots is not None:
+            self._current_is_ingots = max(0, int(roguelike_ingots))
+        elif new_topic != self._current_is_topic_id:
+            self._current_is_ingots = 0
+        self._current_is_topic_id = new_topic
+
+        if roguelike_grade is not None:
+            self._current_is_grade = max(0, int(roguelike_grade))
+        elif new_topic is None:
+            self._current_is_grade = 0
+
+        relic_agg: RoguelikeRelicAggregate | None = None
+        if new_topic and self._current_is_relic_ids:
+            rl_tbl = self.repo.get_roguelike_table()
+            if rl_tbl is not None:
+                relic_agg = aggregate_relic_buffs(
+                    rl_tbl,
+                    new_topic,
+                    self._current_is_relic_ids,
+                    ingots=self._current_is_ingots,
+                    grade=self._current_is_grade,
+                )
+
         self.stage_title_label.setText(display_hint or f"불러오는 중: {stage_query} ...")
         if instant_layout is not None:
             self._current_rows = instant_layout.rows
@@ -1073,17 +1176,133 @@ class MapDetailPage(QWidget):
         )
         self.status_changed.emit(f"스테이지 '{stage_query}' 로딩 중...")
 
-        worker = _ProfileWorker(self.repo, stage_query, seq)
+        worker = _ProfileWorker(
+            self.repo,
+            stage_query,
+            seq,
+            roguelike_grade=self._current_is_grade,
+            roguelike_relics=relic_agg,
+        )
         worker.loaded.connect(self._on_profile_loaded)
         worker.failed.connect(self._on_profile_failed)
         self._worker = worker
         worker.start()
+
+    def _sync_roguelike_grade_control(self, stage_id: str) -> None:
+        rl_info = self.repo.get_roguelike_stage_info(stage_id)
+        if rl_info is None:
+            self._current_is_topic_id = None
+            self.is_grade_combo.setVisible(False)
+            self.btn_is_relics.setVisible(False)
+            self.btn_is_copilot.setVisible(False)
+            return
+        self._current_is_topic_id = rl_info.topic_id
+        rl_tbl = self.repo.get_roguelike_table()
+        topic = rl_tbl.get_topic(rl_info.topic_id) if rl_tbl is not None else None
+        max_g = topic.max_grade if topic is not None else 15
+        cur_g = min(self._current_is_grade, max_g)
+        self.is_grade_combo.blockSignals(True)
+        self.is_grade_combo.clear()
+        for g in range(max_g + 1):
+            self.is_grade_combo.addItem(f"승천 N{g}", g)
+        self.is_grade_combo.setCurrentIndex(cur_g)
+        self.is_grade_combo.blockSignals(False)
+        self.is_grade_combo.setVisible(True)
+        t_code = topic.short_code if topic is not None else rl_info.topic_id
+        self.btn_is_relics.setText(f"{t_code} 소장품 ({len(self._current_is_relic_ids)})")
+        self.btn_is_relics.setVisible(True)
+        self.btn_is_copilot.setVisible(True)
+
+    def _on_open_is_relics(self) -> None:
+        if not self._current_is_topic_id:
+            return
+        rl_tbl = self.repo.get_roguelike_table()
+        if rl_tbl is None:
+            return
+        st = RoguelikeThemeSessionState(
+            topic_id=self._current_is_topic_id,
+            grade=self._current_is_grade,
+            relic_ids=list(self._current_is_relic_ids),
+            ingots=self._current_is_ingots,
+        )
+        dlg = RoguelikeRelicPickerDialog(rl_tbl, st, parent=self)
+        if dlg.exec_() == QDialog.Accepted:
+            self._current_is_relic_ids = dlg.selected_relic_ids()
+            self._current_is_ingots = dlg.selected_ingots()
+            self.roguelike_theme_state_changed.emit(
+                self._current_is_topic_id,
+                self._current_is_grade,
+                list(self._current_is_relic_ids),
+                self._current_is_ingots,
+            )
+            if self._current_stage is not None:
+                self.load_stage(
+                    self._current_stage.stage_id,
+                    instant_layout=self._current_stage.to_map_layout(),
+                    display_hint=f"{self._current_stage.code} {self._current_stage.name} (소장품 반영 중...)",
+                    roguelike_grade=self._current_is_grade,
+                    roguelike_relic_ids=self._current_is_relic_ids,
+                    roguelike_ingots=self._current_is_ingots,
+                )
+
+    def _on_open_is_copilot(self) -> None:
+        if self.ai_panel.loadout_engine is None:
+            return
+        sid = self._current_stage.stage_id if self._current_stage is not None else None
+        rl_info = self.repo.get_roguelike_stage_info(sid) if sid else None
+        tid = rl_info.topic_id if rl_info is not None else self._current_is_topic_id
+        init_sq: list[DraftSquadMember] = []
+        for lo in self.ai_panel._custom_squad:
+            op = lo.operator
+            ph = 2 if (lo.skill_slot >= 3 and op.max_phase >= 2) else min(op.max_phase, 1)
+            init_sq.append(DraftSquadMember(char_id=op.char_id, skill_slot=lo.skill_slot, phase=ph))
+        mm = getattr(self.ai_panel.controller, "model_manager", None)
+        dlg = RoguelikeDraftDialog(
+            self.repo,
+            self.ai_panel.loadout_engine,
+            model_manager=mm,
+            roster=self.ai_panel.roster,
+            initial_topic_id=tid,
+            initial_stage_id=sid,
+            initial_grade=self._current_is_grade,
+            initial_relic_ids=self._current_is_relic_ids,
+            initial_ingots=self._current_is_ingots,
+            initial_squad=init_sq,
+            on_apply_to_map=self.ai_panel.apply_custom_squad,
+            parent=self,
+        )
+        dlg.exec_()
+
+    def _on_is_grade_changed(self, _idx: int) -> None:
+        if self._current_stage is None:
+            return
+        g = int(self.is_grade_combo.currentData() or 0)
+        if g == self._current_is_grade:
+            return
+        self._current_is_grade = g
+        if self._current_is_topic_id:
+            self.roguelike_theme_state_changed.emit(
+                self._current_is_topic_id,
+                g,
+                list(self._current_is_relic_ids),
+                self._current_is_ingots,
+            )
+        sid = self._current_stage.stage_id
+        self.load_stage(
+            sid,
+            instant_layout=self._current_stage.to_map_layout(),
+            display_hint=f"{self._current_stage.code} {self._current_stage.name} (승천 N{g} 계산 중...)",
+            roguelike_grade=g,
+            roguelike_relic_ids=self._current_is_relic_ids,
+            roguelike_ingots=self._current_is_ingots,
+        )
 
     def _on_profile_loaded(self, seq: int, profile: StageProfile) -> None:
         if seq != self._load_seq:
             return
         self._current_stage = profile
         self._current_rows = profile.tiles.rows
+        self._sync_roguelike_grade_control(profile.stage_id)
         danger = f" · 권장 {profile.danger_level}" if profile.danger_level else ""
         self.stage_title_label.setText(
             f"{profile.code} {profile.name}  [{profile.stage_id}]{danger}"
@@ -1268,13 +1487,31 @@ class MapDetailPage(QWidget):
                 f"<br/><b>위험 영역:</b> 적 위협도 <span style='color:{th_c};font-weight:700;'>{th_v:.0f}%</span>"
                 f" · 아군 피격위험 <span style='color:{ex_c};font-weight:700;'>{ex_v:.0f}%</span>"
             )
+        dev_txt = ""
+        if self._current_stage is not None and self._current_stage.predefined_devices:
+            cell_devs = [
+                d
+                for d in self._current_stage.predefined_devices
+                if not d.hidden and not d.is_card and d.row == cell.row and d.col == cell.col
+            ]
+            if cell_devs:
+                trap_info = self.repo.get_trap_info()
+                parts: list[str] = []
+                for d in cell_devs:
+                    d_name, d_desc = trap_info.get(d.device_id, (d.alias or d.device_id, ""))
+                    d_dir = f" ({DIR_LABELS[d.direction % 4]})" if d.direction in (0, 1, 2, 3) else ""
+                    line = f"<span style='color:#fb923c;font-weight:700;'>{d_name}</span>{d_dir}"
+                    if d_desc:
+                        line += f" — <span style='color:#cbd5e1;'>{d_desc}</span>"
+                    parts.append(line)
+                dev_txt = "<br/><b>기믹 장치:</b> " + "<br/>".join(parts)
         self.tile_info_label.setText(
             f"<b style='color:#f8fafc;'>{title}</b> "
             f"<span style='color:#7dd3fc;'>({cell.col}, {unity_row})</span> "
             f"<span style='color:#64748b;'>[{cell.tile_key}]</span><br/>"
             f"<b>배치/높이:</b> {b_kr} · {h_kr}<br/>"
             f"<b>통과 속성:</b> {p_kr} · <b>통과 경로:</b> {route_hits}개<br/>"
-            f"<span style='color:#94a3b8;'>{desc}</span>{dz_txt}{marker_txt}{ai_txt}"
+            f"<span style='color:#94a3b8;'>{desc}</span>{dev_txt}{dz_txt}{marker_txt}{ai_txt}"
         )
         can_deploy = cell.buildable_type != "NONE"
         self.btn_place_marker.setEnabled(can_deploy)
@@ -1320,6 +1557,7 @@ class MapGalleryWindow(QMainWindow):
         self.repo = stage_repo or StageRepository()
         self._initial_stage = initial_stage
         self._current_stage_id: str | None = None
+        self._viewer_mode: str = "NORMAL"  # "NORMAL" | "ROGUELIKE"
         self._index_worker: _IndexWorker | None = None
 
         self.setWindowTitle("Stonefish — 명일방주 인터랙티브 스테이지 맵 갤러리 & 뷰어")
@@ -1349,6 +1587,37 @@ class MapGalleryWindow(QMainWindow):
         self.meta_badge = QLabel("2.5D 벡터 타일 렌더러 · 로딩 중...")
         self.meta_badge.setObjectName("MetaBadge")
         hb.addWidget(self.meta_badge)
+
+        # Primary Mode Switcher: Normal Operations Gallery (keeps legacy IS filter!) vs Dedicated Integrated Strategies Mode
+        self._mode_btn_group = QButtonGroup(self)
+        self._mode_btn_group.setExclusive(True)
+
+        self.btn_mode_normal = QPushButton("일반 작전")
+        self.btn_mode_normal.setCheckable(True)
+        self.btn_mode_normal.setChecked(True)
+        self.btn_mode_normal.setToolTip("전체 작전 갤러리 (메인·이벤트·섬멸·기존 방식의 통합전략 필터 포함)")
+        self.btn_mode_normal.setStyleSheet(
+            "QPushButton { background-color: #1e293b; color: #cbd5e1; border: 1px solid #334155; "
+            "border-radius: 5px; padding: 5px 12px; font-weight: 600; } "
+            "QPushButton:checked { background-color: #0369a1; color: #f0f9ff; border: 1px solid #38bdf8; font-weight: 700; }"
+        )
+        self.btn_mode_normal.clicked.connect(self.show_normal_mode)
+        self._mode_btn_group.addButton(self.btn_mode_normal)
+        hb.addWidget(self.btn_mode_normal)
+
+        self.btn_mode_roguelike = QPushButton("🎲 통합전략 모드")
+        self.btn_mode_roguelike.setCheckable(True)
+        self.btn_mode_roguelike.setToolTip("IS2~IS6 테마별로 승천·소장품·패시브 컨텍스트를 분리해 탐색·시뮬레이션합니다")
+        self.btn_mode_roguelike.setStyleSheet(
+            "QPushButton { background-color: #1e293b; color: #d8b4fe; border: 1px solid #4c1d95; "
+            "border-radius: 5px; padding: 5px 12px; font-weight: 600; } "
+            "QPushButton:hover { background-color: #2e1065; } "
+            "QPushButton:checked { background-color: #7e22ce; color: #faf5ff; border: 1px solid #c084fc; font-weight: 700; }"
+        )
+        self.btn_mode_roguelike.clicked.connect(lambda: self.show_roguelike_mode())
+        self._mode_btn_group.addButton(self.btn_mode_roguelike)
+        hb.addWidget(self.btn_mode_roguelike)
+
         hb.addStretch(1)
 
         self.btn_roster_hdr = QPushButton("로스터 설정")
@@ -1364,8 +1633,8 @@ class MapGalleryWindow(QMainWindow):
         self.btn_al_hdr.clicked.connect(self._open_active_learning_view)
         hb.addWidget(self.btn_al_hdr)
 
-        self.btn_mode_gallery = QPushButton("갤러리 보기")
-        self.btn_mode_gallery.clicked.connect(self.show_gallery)
+        self.btn_mode_gallery = QPushButton("목록 보기")
+        self.btn_mode_gallery.clicked.connect(self.show_active_browser)
         self.btn_mode_gallery.setVisible(False)
         hb.addWidget(self.btn_mode_gallery)
 
@@ -1375,12 +1644,18 @@ class MapGalleryWindow(QMainWindow):
         self.gallery_page = MapGalleryPage(self.repo)
         self.gallery_page.stage_selected.connect(self._open_stage_from_gallery)
 
+        self.roguelike_hub_page = RoguelikeHubPage(self.repo)
+        self.roguelike_hub_page.stage_selected.connect(self._open_stage_from_roguelike_hub)
+        self.roguelike_hub_page.copilot_requested.connect(self._open_copilot_from_hub)
+
         self.detail_page = MapDetailPage(self.repo)
-        self.detail_page.back_requested.connect(self.show_gallery)
+        self.detail_page.back_requested.connect(self.show_active_browser)
         self.detail_page.step_requested.connect(self._step_stage)
         self.detail_page.status_changed.connect(self.statusBar().showMessage)
+        self.detail_page.roguelike_theme_state_changed.connect(self._on_detail_is_state_changed)
 
         self.stack.addWidget(self.gallery_page)
+        self.stack.addWidget(self.roguelike_hub_page)
         self.stack.addWidget(self.detail_page)
         layout.addWidget(self.stack, stretch=1)
 
@@ -1396,7 +1671,7 @@ class MapGalleryWindow(QMainWindow):
             if self.detail_page.map_canvas.is_aiming():
                 self.detail_page.map_canvas.cancel_aiming()
                 return
-            self.show_gallery()
+            self.show_active_browser()
 
     def _load_stage_index(self) -> None:
         self._index_worker = _IndexWorker(self.repo)
@@ -1407,6 +1682,7 @@ class MapGalleryWindow(QMainWindow):
     def _on_index_loaded(self, entries: list[StageListEntry]) -> None:
         self.detail_page.map_canvas.set_tile_info(self.repo.get_tile_info())
         self.gallery_page.set_entries(entries)
+        self.roguelike_hub_page.set_entries(entries)
         self.meta_badge.setText(f"2.5D 벡터 타일 렌더러 · 총 {len(entries):,}개 스테이지")
         self.statusBar().showMessage(
             f"총 {len(entries):,}개 스테이지 로드 완료 — 맵 카드를 클릭해 인터랙티브 뷰어를 여세요."
@@ -1419,6 +1695,31 @@ class MapGalleryWindow(QMainWindow):
     def _on_index_failed(self, err: str) -> None:
         self.meta_badge.setText("로드 오류")
         self.statusBar().showMessage(f"스테이지 목록 로드 실패: {err}")
+
+    def show_normal_mode(self) -> None:
+        self._viewer_mode = "NORMAL"
+        self.btn_mode_normal.setChecked(True)
+        self.show_gallery()
+
+    def show_roguelike_mode(self, topic_id: str | None = None) -> None:
+        self._viewer_mode = "ROGUELIKE"
+        self.btn_mode_roguelike.setChecked(True)
+        if topic_id:
+            self.roguelike_hub_page.select_theme(topic_id)
+        self.detail_page.ai_panel.set_active_learning_mode(False)
+        self.stack.setCurrentWidget(self.roguelike_hub_page)
+        self.btn_mode_gallery.setVisible(False)
+        st = self.roguelike_hub_page.active_theme_state()
+        t_lbl = st.topic_id if st is not None else ""
+        self.statusBar().showMessage(
+            f"통합전략 모드 ({t_lbl}) — 테마별로 승천·소장품·패시브가 독립 적용됩니다."
+        )
+
+    def show_active_browser(self) -> None:
+        if self._viewer_mode == "ROGUELIKE":
+            self.show_roguelike_mode()
+        else:
+            self.show_gallery()
 
     def show_gallery(self) -> None:
         self.detail_page.ai_panel.set_active_learning_mode(False)
@@ -1448,8 +1749,11 @@ class MapGalleryWindow(QMainWindow):
     def _open_stage_from_gallery(
         self, entry: StageListEntry, cached_layout: StageMapLayout | None
     ) -> None:
+        self._viewer_mode = "NORMAL"
+        self.btn_mode_normal.setChecked(True)
         self._current_stage_id = entry.stage_id
         self._update_step_buttons()
+        self.detail_page.set_back_button_text("← 갤러리로 돌아가기")
         self.detail_page.ai_panel.set_active_learning_mode(False)
         if hasattr(self.detail_page.ai_panel, "sub_tabs") and self.detail_page.ai_panel.sub_tabs.currentIndex() == 1:
             self.detail_page.ai_panel.sub_tabs.setCurrentIndex(0)
@@ -1460,6 +1764,72 @@ class MapGalleryWindow(QMainWindow):
             instant_layout=cached_layout,
             display_hint=f"{entry.code} {entry.name}  [{entry.stage_id}]",
             auto_recommend=False,
+        )
+
+    def _open_stage_from_roguelike_hub(
+        self,
+        entry: StageListEntry,
+        cached_layout: StageMapLayout | None,
+        theme_state: RoguelikeThemeSessionState,
+    ) -> None:
+        self._viewer_mode = "ROGUELIKE"
+        self.btn_mode_roguelike.setChecked(True)
+        self._current_stage_id = entry.stage_id
+        self._update_step_buttons()
+        rl_tbl = self.repo.get_roguelike_table()
+        topic = rl_tbl.get_topic(theme_state.topic_id) if rl_tbl is not None else None
+        t_code = topic.short_code if topic is not None else theme_state.topic_id
+        self.detail_page.set_back_button_text(f"← {t_code} 테마로 돌아가기")
+        self.detail_page.ai_panel.set_active_learning_mode(False)
+        if hasattr(self.detail_page.ai_panel, "sub_tabs") and self.detail_page.ai_panel.sub_tabs.currentIndex() == 1:
+            self.detail_page.ai_panel.sub_tabs.setCurrentIndex(0)
+        self.stack.setCurrentWidget(self.detail_page)
+        self.btn_mode_gallery.setVisible(True)
+        self.detail_page.load_stage(
+            entry.stage_id,
+            instant_layout=cached_layout,
+            display_hint=f"{entry.code} {entry.name}  [{t_code} · N{theme_state.grade}]",
+            auto_recommend=False,
+            roguelike_grade=theme_state.grade,
+            roguelike_relic_ids=theme_state.relic_ids,
+            roguelike_ingots=theme_state.ingots,
+        )
+
+    def _open_copilot_from_hub(self, theme_state: RoguelikeThemeSessionState) -> None:
+        if self.detail_page.ai_panel.loadout_engine is None:
+            return
+        entries = self.roguelike_hub_page.filtered_entries()
+        first_sid = entries[0].stage_id if entries else None
+        init_sq: list[DraftSquadMember] = []
+        for lo in self.detail_page.ai_panel._custom_squad:
+            op = lo.operator
+            ph = 2 if (lo.skill_slot >= 3 and op.max_phase >= 2) else min(op.max_phase, 1)
+            init_sq.append(DraftSquadMember(char_id=op.char_id, skill_slot=lo.skill_slot, phase=ph))
+        mm = getattr(self.detail_page.ai_panel.controller, "model_manager", None)
+        dlg = RoguelikeDraftDialog(
+            self.repo,
+            self.detail_page.ai_panel.loadout_engine,
+            model_manager=mm,
+            roster=self.detail_page.ai_panel.roster,
+            initial_topic_id=theme_state.topic_id,
+            initial_stage_id=first_sid,
+            initial_grade=theme_state.grade,
+            initial_relic_ids=theme_state.relic_ids,
+            initial_ingots=theme_state.ingots,
+            initial_squad=init_sq,
+            on_apply_to_map=self.detail_page.ai_panel.apply_custom_squad,
+            parent=self,
+        )
+        dlg.exec_()
+
+    def _on_detail_is_state_changed(
+        self, topic_id: str, grade: int, relic_ids: list, ingots: int
+    ) -> None:
+        self.roguelike_hub_page.update_theme_state(
+            topic_id,
+            grade=grade,
+            relic_ids=list(relic_ids),
+            ingots=ingots,
         )
 
     def open_stage_by_query(self, query: str, *, active_learning: bool = False) -> None:
@@ -1476,10 +1846,15 @@ class MapGalleryWindow(QMainWindow):
         self.btn_mode_gallery.setVisible(True)
         self.detail_page.load_stage(query, auto_recommend=active_learning)
 
+    def _current_browser_entries(self) -> list[StageListEntry]:
+        if self._viewer_mode == "ROGUELIKE":
+            return self.roguelike_hub_page.filtered_entries()
+        return self.gallery_page.filtered_entries()
+
     def _current_filtered_index(self) -> int:
         if not self._current_stage_id:
             return -1
-        items = self.gallery_page.filtered_entries()
+        items = self._current_browser_entries()
         for idx, ent in enumerate(items):
             if (
                 ent.stage_id == self._current_stage_id
@@ -1489,12 +1864,12 @@ class MapGalleryWindow(QMainWindow):
         return -1
 
     def _update_step_buttons(self) -> None:
-        items = self.gallery_page.filtered_entries()
+        items = self._current_browser_entries()
         idx = self._current_filtered_index()
         self.detail_page.set_step_enabled(idx > 0, 0 <= idx < len(items) - 1)
 
     def _step_stage(self, delta: int) -> None:
-        items = self.gallery_page.filtered_entries()
+        items = self._current_browser_entries()
         idx = self._current_filtered_index()
         if idx < 0:
             return
@@ -1503,6 +1878,12 @@ class MapGalleryWindow(QMainWindow):
             in_al = self.detail_page.ai_panel.is_active_learning_mode()
             if in_al:
                 self.open_stage_by_query(items[nxt].stage_id, active_learning=True)
+            elif self._viewer_mode == "ROGUELIKE":
+                st = self.roguelike_hub_page.active_theme_state()
+                if st is not None:
+                    self._open_stage_from_roguelike_hub(items[nxt], None, st)
+                else:
+                    self._open_stage_from_gallery(items[nxt], None)
             else:
                 self._open_stage_from_gallery(items[nxt], None)
 

@@ -35,6 +35,7 @@ from src.stage import (
     HAZARD_TILE_KEYS,
     StageEnemyEntry,
     StageMapLayout,
+    StagePredefinedDevice,
     StageProfile,
     StageRoutePreview,
     StageTileCell,
@@ -1032,6 +1033,455 @@ def _draw_3d_wireframe_cube(
         painter.drawLine(p_tr, p_bl)
 
 
+_NON_TILE_NPC_TRAP_TOKENS: tuple[str, ...] = (
+    "npcsld",
+    "bgarm",
+    "npc_",
+    "civ",
+    "hostage",
+)
+
+_FLAT_GIMMICK_KINDS = frozenset({"BRIDGE", "MINE"})
+
+
+def classify_tile_gimmick_device(device_id: str) -> str | None:
+    """Classify a `predefines.tokenInsts` device into a tile-like 3D graphic archetype.
+
+    Returns `None` for mobile/NPC combat units (e.g. Shieldguards, Power Armors) that
+    are not stationary tile structures.
+    """
+    k = (device_id or "").lower()
+    if not k:
+        return None
+    if any(tok in k for tok in _NON_TILE_NPC_TRAP_TOKENS):
+        return None
+    if any(tok in k for tok in ("duelwal", "dyffgd", "dyffdd", "duelcdt", "mufrwl", "mpweak", "bridge", "plat")):
+        return "BRIDGE"
+    if any(tok in k for tok in ("mine", "bomb", "outset", "rift")):
+        return "MINE"
+    if any(tok in k for tok in ("frost", "blizzard", "smtree", "ice")):
+        return "FROST"
+    if any(tok in k for tok in ("tower", "giatow", "giacan")):
+        return "GRAMOPHONE"
+    if any(tok in k for tok in ("ballis", "gunctrl", "lrlgun", "emp", "electric", "cannon")):
+        return "TURRET"
+    if any(tok in k for tok in ("bonore", "dqore", "altar", "lrcage", "skztzs", "skzthx", "lhdoor")) or k.endswith("_ore") or "_ore_" in k:
+        return "ALTAR"
+    if any(tok in k for tok in ("crate", "roadblock", "mufrst", "hstone", "mound", "stone", "nomstn", "dupilr", "wall", "barricade")):
+        return "OBSTACLE"
+    if any(tok in k for tok in ("tree", "larva", "dhdcr", "mush", "plant")):
+        return "FLORA"
+    if any(tok in k for tok in ("fowstn", "spawnp", "pollut")):
+        return "HAZARD"
+    if any(tok in k for tok in ("farm", "neonlamp", "ctrl", "dhtl", "buftrp", "sensor", "condtr", "toolore", "lamp", "beacon")):
+        return "TERMINAL"
+    return "GENERIC"
+
+
+def _index_tile_gimmick_devices(
+    layout: StageMapLayout,
+) -> tuple[
+    dict[tuple[int, int], list[tuple[str, StagePredefinedDevice]]],
+    dict[tuple[int, int], list[tuple[str, StagePredefinedDevice]]],
+]:
+    """Partition visible placed tile-like gimmick devices into `(flat_surface_map, tall_3d_map)`."""
+    flat_map: dict[tuple[int, int], list[tuple[str, StagePredefinedDevice]]] = {}
+    tall_map: dict[tuple[int, int], list[tuple[str, StagePredefinedDevice]]] = {}
+    if not layout.devices:
+        return flat_map, tall_map
+    rows, cols = layout.rows, layout.cols
+    for dev in layout.devices:
+        if dev.hidden or dev.is_card:
+            continue
+        if not (0 <= dev.row < rows and 0 <= dev.col < cols):
+            continue
+        kind = classify_tile_gimmick_device(dev.device_id)
+        if kind is None:
+            continue
+        target = flat_map if kind in _FLAT_GIMMICK_KINDS else tall_map
+        target.setdefault((dev.row, dev.col), []).append((kind, dev))
+    return flat_map, tall_map
+
+
+def _draw_3d_mini_box(
+    painter: QPainter,
+    cam: MapCamera3D,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    z0: float,
+    z1: float,
+    top_c: QColor,
+    front_c: QColor,
+    side_c: QColor,
+    border_c: QColor,
+    *,
+    is_thumbnail: bool = False,
+) -> QPolygonF:
+    """Draw an extruded 3D box inside a tile footprint and return its top-face QPolygonF."""
+    top_poly = QPolygonF(
+        [
+            cam.tile_pt(x0, y0, z1),
+            cam.tile_pt(x1, y0, z1),
+            cam.tile_pt(x1, y1, z1),
+            cam.tile_pt(x0, y1, z1),
+        ]
+    )
+    pw = 0.7 if is_thumbnail else 1.1
+    if cam.pitch_deg < 88.0 and (z1 - z0) > 0.01:
+        b0, b1, b2, b3 = (
+            cam.tile_pt(x0, y0, z0),
+            cam.tile_pt(x1, y0, z0),
+            cam.tile_pt(x1, y1, z0),
+            cam.tile_pt(x0, y1, z0),
+        )
+        t0, t1, t2, t3 = top_poly[0], top_poly[1], top_poly[2], top_poly[3]
+        painter.setPen(QPen(border_c, pw * 0.85))
+        mid_x = (x0 + x1) * 0.5
+        if mid_x > cam.cols * 0.5:
+            painter.setBrush(side_c)
+            painter.drawPolygon(QPolygonF([b0, b3, t3, t0]))
+        else:
+            painter.setBrush(side_c)
+            painter.drawPolygon(QPolygonF([b1, b2, t2, t1]))
+        painter.setBrush(front_c)
+        painter.drawPolygon(QPolygonF([b3, b2, t2, t3]))
+
+    painter.setBrush(top_c)
+    painter.setPen(QPen(border_c, pw))
+    painter.drawPolygon(top_poly)
+    return top_poly
+
+
+def _draw_tile_gimmick_device(
+    painter: QPainter,
+    cam: MapCamera3D,
+    col: int,
+    row: int,
+    z: float,
+    kind: str,
+    dev: StagePredefinedDevice,
+    *,
+    is_thumbnail: bool = False,
+) -> None:
+    """Render one stationary tile-like gimmick device in tilted 2.5D/3D world space."""
+    lw = 0.9 if is_thumbnail else 1.5
+    h_scale = 1.0 if cam.pitch_deg < 85.0 else 0.18
+    cx, cy = col + 0.50, row + 0.50
+    did_low = dev.device_id.lower()
+
+    if kind == "BRIDGE":
+        is_steel = "mufrwl" in did_low or "mpweak" in did_low or "plat" in did_low
+        deck_c = QColor("#475569") if is_steel else QColor("#92623a")
+        rail_c = QColor("#38bdf8") if is_steel else QColor("#eab308")
+        rib_c = QColor("#1e293b") if is_steel else QColor("#5c3a1e")
+        deck = cam.tile_quad(col, row, z + 0.02, inset=0.05)
+        painter.setBrush(deck_c)
+        painter.setPen(QPen(rail_c, lw))
+        painter.drawPolygon(deck)
+        painter.setPen(QPen(rib_c, 0.8 if is_thumbnail else 1.2))
+        for t in (0.24, 0.42, 0.60, 0.78):
+            painter.drawLine(
+                cam.tile_pt(col + 0.09, row + t, z + 0.025),
+                cam.tile_pt(col + 0.91, row + t, z + 0.025),
+            )
+        return
+
+    if kind == "MINE":
+        is_rift = "rift" in did_low
+        core_c = QColor("#c084fc") if is_rift else QColor("#f97316")
+        ring_c = QColor("#a855f7") if is_rift else QColor("#ef4444")
+        pad = cam.tile_quad(col, row, z + 0.015, inset=0.18)
+        painter.setBrush(QColor("#1e293b"))
+        painter.setPen(QPen(ring_c, lw))
+        painter.drawPolygon(pad)
+        dia = QPolygonF(
+            [
+                cam.tile_pt(cx, row + 0.28, z + 0.025),
+                cam.tile_pt(col + 0.72, cy, z + 0.025),
+                cam.tile_pt(cx, row + 0.72, z + 0.025),
+                cam.tile_pt(col + 0.28, cy, z + 0.025),
+            ]
+        )
+        painter.setBrush(core_c)
+        painter.setPen(QPen(QColor("#fef08a"), 0.8 if is_thumbnail else 1.2))
+        painter.drawPolygon(dia)
+        return
+
+    if kind == "ALTAR":
+        is_friend = "friend" in did_low
+        glow_c = QColor("#38bdf8") if is_friend else QColor("#f97316")
+        core_c = QColor("#7dd3fc") if is_friend else QColor("#fb923c")
+        edge_c = QColor("#0284c7") if is_friend else QColor("#dc2626")
+
+        aura = cam.tile_quad(col, row, z + 0.012, inset=0.07)
+        painter.setBrush(QColor(glow_c.red(), glow_c.green(), glow_c.blue(), 42))
+        painter.setPen(QPen(QColor(glow_c.red(), glow_c.green(), glow_c.blue(), 190), lw))
+        painter.drawPolygon(aura)
+
+        pz = z + 0.20 * h_scale
+        _draw_3d_mini_box(
+            painter,
+            cam,
+            col + 0.18,
+            row + 0.18,
+            col + 0.82,
+            row + 0.82,
+            z + 0.01,
+            pz,
+            QColor("#3f3a44"),
+            QColor("#27232c"),
+            QColor("#1c1921"),
+            edge_c,
+            is_thumbnail=is_thumbnail,
+        )
+
+        apex = cam.tile_pt(cx, cy, pz + 0.56 * h_scale)
+        p_n = cam.tile_pt(cx, row + 0.30, pz + 0.04 * h_scale)
+        p_e = cam.tile_pt(col + 0.70, cy, pz + 0.04 * h_scale)
+        p_s = cam.tile_pt(cx, row + 0.70, pz + 0.04 * h_scale)
+        p_w = cam.tile_pt(col + 0.30, cy, pz + 0.04 * h_scale)
+
+        painter.setPen(QPen(QColor("#fef3c7"), 0.7 if is_thumbnail else 1.1))
+        painter.setBrush(edge_c)
+        painter.drawPolygon(QPolygonF([apex, p_e, p_s]))
+        painter.setBrush(glow_c)
+        painter.drawPolygon(QPolygonF([apex, p_s, p_w]))
+        painter.setBrush(core_c)
+        painter.drawPolygon(QPolygonF([apex, p_w, p_n]))
+        painter.drawPolygon(QPolygonF([apex, p_n, p_e]))
+        return
+
+    if kind == "FROST":
+        aura = cam.tile_quad(col, row, z + 0.012, inset=0.08)
+        painter.setBrush(QColor(56, 189, 248, 42))
+        painter.setPen(QPen(QColor("#67e8f9"), lw))
+        painter.drawPolygon(aura)
+
+        pz = z + 0.14 * h_scale
+        _draw_3d_mini_box(
+            painter,
+            cam,
+            col + 0.22,
+            row + 0.22,
+            col + 0.78,
+            row + 0.78,
+            z + 0.01,
+            pz,
+            QColor("#bae6fd"),
+            QColor("#38bdf8"),
+            QColor("#0284c7"),
+            QColor("#e0f2fe"),
+            is_thumbnail=is_thumbnail,
+        )
+        apex = cam.tile_pt(cx, cy, pz + 0.50 * h_scale)
+        p_e = cam.tile_pt(col + 0.68, cy, pz + 0.03 * h_scale)
+        p_s = cam.tile_pt(cx, row + 0.68, pz + 0.03 * h_scale)
+        p_w = cam.tile_pt(col + 0.32, cy, pz + 0.03 * h_scale)
+        painter.setPen(QPen(QColor("#f0f9ff"), 0.7 if is_thumbnail else 1.1))
+        painter.setBrush(QColor("#0ea5e9"))
+        painter.drawPolygon(QPolygonF([apex, p_e, p_s]))
+        painter.setBrush(QColor("#7dd3fc"))
+        painter.drawPolygon(QPolygonF([apex, p_s, p_w]))
+        return
+
+    if kind == "GRAMOPHONE":
+        aura = cam.tile_quad(col, row, z + 0.012, inset=0.08)
+        painter.setBrush(QColor(234, 179, 8, 36))
+        painter.setPen(QPen(QColor("#facc15"), lw))
+        painter.drawPolygon(aura)
+
+        pz = z + 0.28 * h_scale
+        _draw_3d_mini_box(
+            painter,
+            cam,
+            col + 0.20,
+            row + 0.20,
+            col + 0.80,
+            row + 0.80,
+            z + 0.01,
+            pz,
+            QColor("#78552b"),
+            QColor("#52391b"),
+            QColor("#3b2812"),
+            QColor("#fbbf24"),
+            is_thumbnail=is_thumbnail,
+        )
+        dish_c = cam.tile_pt(cx, cy, pz + 0.22 * h_scale)
+        rad = max(3.2, cam.approx_cell_px * (0.20 if not is_thumbnail else 0.24))
+        painter.setBrush(QColor("#f59e0b"))
+        painter.setPen(QPen(QColor("#fef08a"), lw))
+        painter.drawEllipse(dish_c, rad, rad * 0.82)
+        painter.setBrush(QColor("#fef9c3"))
+        painter.setPen(Qt.NoPen)
+        painter.drawEllipse(dish_c, rad * 0.38, rad * 0.32)
+        return
+
+    if kind == "TURRET":
+        pz = z + 0.34 * h_scale
+        _draw_3d_mini_box(
+            painter,
+            cam,
+            col + 0.16,
+            row + 0.16,
+            col + 0.84,
+            row + 0.84,
+            z + 0.01,
+            pz,
+            QColor("#475569"),
+            QColor("#334155"),
+            QColor("#1e293b"),
+            QColor("#f59e0b"),
+            is_thumbnail=is_thumbnail,
+        )
+        vx, vy = DIR_VECTORS[dev.direction % 4]
+        tip = cam.tile_pt(cx + vx * 0.42, cy + vy * 0.42, pz + 0.06 * h_scale)
+        left = cam.tile_pt(cx - vx * 0.14 - vy * 0.22, cy - vy * 0.14 + vx * 0.22, pz + 0.06 * h_scale)
+        right = cam.tile_pt(cx - vx * 0.14 + vy * 0.22, cy - vy * 0.14 - vx * 0.22, pz + 0.06 * h_scale)
+        painter.setBrush(QColor("#fbbf24"))
+        painter.setPen(QPen(QColor("#dc2626"), 0.8 if is_thumbnail else 1.2))
+        painter.drawPolygon(QPolygonF([tip, left, right]))
+        return
+
+    if kind == "OBSTACLE":
+        is_stone = any(tok in did_low for tok in ("stone", "nomstn", "mound", "dupilr"))
+        if is_stone:
+            top_c, front_c, side_c, border_c = (
+                QColor("#78716c"),
+                QColor("#57534e"),
+                QColor("#44403c"),
+                QColor("#a8a29e"),
+            )
+        else:
+            top_c, front_c, side_c, border_c = (
+                QColor("#ca8a04"),
+                QColor("#854d0e"),
+                QColor("#5c3409"),
+                QColor("#facc15"),
+            )
+        pz = z + 0.42 * h_scale
+        _draw_3d_mini_box(
+            painter,
+            cam,
+            col + 0.12,
+            row + 0.12,
+            col + 0.88,
+            row + 0.88,
+            z + 0.01,
+            pz,
+            top_c,
+            front_c,
+            side_c,
+            border_c,
+            is_thumbnail=is_thumbnail,
+        )
+        painter.setPen(QPen(QColor("#1c1917"), lw))
+        painter.drawLine(cam.tile_pt(col + 0.22, row + 0.22, pz + 0.01), cam.tile_pt(col + 0.78, row + 0.78, pz + 0.01))
+        painter.drawLine(cam.tile_pt(col + 0.78, row + 0.22, pz + 0.01), cam.tile_pt(col + 0.22, row + 0.78, pz + 0.01))
+        return
+
+    if kind == "FLORA":
+        is_withered = "larva" in did_low
+        cap_c = QColor("#7c3aed") if is_withered else QColor("#10b981")
+        cap_hi = QColor("#c4b5fd") if is_withered else QColor("#6ee7b7")
+        stem_z = z + 0.24 * h_scale
+        _draw_3d_mini_box(
+            painter,
+            cam,
+            col + 0.36,
+            row + 0.36,
+            col + 0.64,
+            row + 0.64,
+            z + 0.01,
+            stem_z,
+            QColor("#78552b"),
+            QColor("#52391b"),
+            QColor("#3b2812"),
+            QColor("#291d0e"),
+            is_thumbnail=is_thumbnail,
+        )
+        cap_c_pt = cam.tile_pt(cx, cy, stem_z + 0.20 * h_scale)
+        rad = max(3.6, cam.approx_cell_px * (0.28 if not is_thumbnail else 0.31))
+        painter.setBrush(cap_c)
+        painter.setPen(QPen(cap_hi, lw))
+        painter.drawEllipse(cap_c_pt, rad, rad * 0.74)
+        return
+
+    if kind == "HAZARD":
+        aura = cam.tile_quad(col, row, z + 0.012, inset=0.07)
+        painter.setBrush(QColor(168, 85, 247, 45))
+        painter.setPen(QPen(QColor("#c084fc"), lw))
+        painter.drawPolygon(aura)
+        pz = z + 0.38 * h_scale
+        _draw_3d_mini_box(
+            painter,
+            cam,
+            col + 0.20,
+            row + 0.20,
+            col + 0.80,
+            row + 0.80,
+            z + 0.01,
+            pz,
+            QColor("#581c87"),
+            QColor("#3b0764"),
+            QColor("#2e1065"),
+            QColor("#e879f9"),
+            is_thumbnail=is_thumbnail,
+        )
+        pt = cam.tile_pt(cx, cy, pz + 0.08 * h_scale)
+        rad = max(2.8, cam.approx_cell_px * 0.14)
+        painter.setBrush(QColor("#f472b6"))
+        painter.setPen(Qt.NoPen)
+        painter.drawEllipse(pt, rad, rad * 0.85)
+        return
+
+    if kind == "TERMINAL":
+        pz = z + 0.34 * h_scale
+        _draw_3d_mini_box(
+            painter,
+            cam,
+            col + 0.20,
+            row + 0.20,
+            col + 0.80,
+            row + 0.80,
+            z + 0.01,
+            pz,
+            QColor("#1e3a5f"),
+            QColor("#172554"),
+            QColor("#0f172a"),
+            QColor("#38bdf8"),
+            is_thumbnail=is_thumbnail,
+        )
+        core = cam.tile_quad(col, row, pz + 0.02, inset=0.32)
+        painter.setBrush(QColor("#2dd4bf"))
+        painter.setPen(QPen(QColor("#ccfbf1"), 0.7 if is_thumbnail else 1.1))
+        painter.drawPolygon(core)
+        return
+
+    pz = z + 0.26 * h_scale
+    _draw_3d_mini_box(
+        painter,
+        cam,
+        col + 0.22,
+        row + 0.22,
+        col + 0.78,
+        row + 0.78,
+        z + 0.01,
+        pz,
+        QColor("#475569"),
+        QColor("#334155"),
+        QColor("#1e293b"),
+        QColor("#94a3b8"),
+        is_thumbnail=is_thumbnail,
+    )
+    pt = cam.tile_pt(cx, cy, pz + 0.05 * h_scale)
+    rad = max(2.5, cam.approx_cell_px * 0.13)
+    painter.setBrush(QColor("#fbbf24"))
+    painter.setPen(Qt.NoPen)
+    painter.drawEllipse(pt, rad, rad * 0.85)
+
+
 def _draw_tile_top_details(
     painter: QPainter,
     cam: MapCamera3D,
@@ -1519,6 +1969,7 @@ def paint_stage_map(
     col_order = sorted(range(cols), key=lambda c: -abs((c + 0.5) - cols / 2.0))
     hit_polys: list[tuple[int, int, QPolygonF]] = []
     elev_cache: dict[tuple[int, int], float] = {}
+    flat_devs, tall_devs = _index_tile_gimmick_devices(layout)
 
     coord_font = QFont()
     coord_font.setPixelSize(max(8, int(cam.approx_cell_px * 0.21)))
@@ -1556,6 +2007,8 @@ def paint_stage_map(
             _draw_tile_top_details(
                 painter, cam, c, r, 0.0, cell, is_border=is_b, is_thumbnail=is_thumbnail
             )
+            for dk, dev in flat_devs.get((r, c), ()):
+                _draw_tile_gimmick_device(painter, cam, c, r, 0.0, dk, dev, is_thumbnail=is_thumbnail)
             hit_polys.append((r, c, poly))
 
     # Pass 2: Soft ambient drop shadows cast by elevated highland blocks onto ground plane
@@ -1677,6 +2130,8 @@ def paint_stage_map(
                 _draw_tile_top_details(
                     painter, cam, c, r, z, cell, is_border=is_b, is_thumbnail=is_thumbnail
                 )
+                for dk, dev in flat_devs.get((r, c), ()):
+                    _draw_tile_gimmick_device(painter, cam, c, r, z, dk, dev, is_thumbnail=is_thumbnail)
                 # Depth-true hover / selection highlight for THIS elevated tile
                 if not is_thumbnail:
                     if hover_rc == (r, c) and hover_rc != selected_rc:
@@ -1702,6 +2157,9 @@ def paint_stage_map(
                 _draw_3d_wireframe_cube(
                     painter, cam, c, r, QColor("#34d399"), "flystart", is_thumbnail=is_thumbnail
                 )
+
+            for dk, dev in tall_devs.get((r, c), ()):
+                _draw_tile_gimmick_device(painter, cam, c, r, z, dk, dev, is_thumbnail=is_thumbnail)
 
     # Pass 5: Flying enemy routes (`FLY`, floating in 3D above highland blocks at z=0.62!)
     _draw_routes(fly_only=True)
@@ -2220,6 +2678,7 @@ def _build_static_map_cache(
     col_order = sorted(range(cols), key=lambda c: -abs((c + 0.5) - cols / 2.0))
     hit_polys: list[tuple[int, int, QPolygonF]] = []
     elev_cache: dict[tuple[int, int], float] = {}
+    flat_devs, tall_devs = _index_tile_gimmick_devices(layout)
 
     # --- Layer 1: Ground Pixmap (backdrop + ground tiles + shadows + ground routes) ---
     ground_pix = QPixmap(width, height)
@@ -2279,6 +2738,8 @@ def _build_static_map_cache(
             gp.setPen(QPen(QColor(22, 26, 32, 165), 1.0))
             gp.drawPolygon(poly)
             _draw_tile_top_details(gp, cam, c, r, 0.0, cell, is_border=is_b, is_thumbnail=False)
+            for dk, dev in flat_devs.get((r, c), ()):
+                _draw_tile_gimmick_device(gp, cam, c, r, 0.0, dk, dev, is_thumbnail=False)
             hit_polys.append((r, c, poly))
 
     if cam.pitch_deg < 88.0:
@@ -2373,6 +2834,8 @@ def _build_static_map_cache(
                 fp.setPen(QPen(QColor(25, 30, 38, 175), 1.0))
                 fp.drawPolygon(top_poly)
                 _draw_tile_top_details(fp, cam, c, r, z, cell, is_border=is_b, is_thumbnail=False)
+                for dk, dev in flat_devs.get((r, c), ()):
+                    _draw_tile_gimmick_device(fp, cam, c, r, z, dk, dev, is_thumbnail=False)
                 hit_polys.append((r, c, top_poly))
 
             if cell.tile_key in START_CUBE_KEYS:
@@ -2383,6 +2846,9 @@ def _build_static_map_cache(
                 _draw_3d_wireframe_cube(fp, cam, c, r, QColor("#38bdf8"), "end", is_thumbnail=False)
             elif cell.tile_key in GREEN_CUBE_KEYS:
                 _draw_3d_wireframe_cube(fp, cam, c, r, QColor("#34d399"), "flystart", is_thumbnail=False)
+
+            for dk, dev in tall_devs.get((r, c), ()):
+                _draw_tile_gimmick_device(fp, cam, c, r, z, dk, dev, is_thumbnail=False)
 
     _draw_routes_on(fp, fly_only=True)
 
@@ -3544,6 +4010,7 @@ class InteractiveMapCanvas(QWidget):
             self._range_display_mode,
             self._pattern_highlights,
             self._icon_revision,
+            len(self._layout.devices),
         )
         if self._static_cache is None or self._static_cache.key != cache_key:
             self._static_cache = _build_static_map_cache(

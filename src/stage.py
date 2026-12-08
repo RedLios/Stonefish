@@ -20,6 +20,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import DATA_DIR, LOCK_FILE, MAP_CACHE_DIR, MAP_IMAGE_BASE_URL
 from src.parser import clean_rich_text
+from src.roguelike import (
+    RoguelikeDifficultyMod,
+    RoguelikeStageInfo,
+    RoguelikeTable,
+    apply_roguelike_scaling_to_profile,
+)
 from src.sync import load_lock
 
 REQUEST_TIMEOUT = 45
@@ -355,8 +361,25 @@ class StageListEntry(BaseModel):
     level_id: str = ""
 
 
+class StagePredefinedDevice(BaseModel):
+    """One battlefield gimmick/device from `predefines.tokenInsts` or `tokenCards` (Altar, Ballista, Mine, Crate, Gramophone, etc.)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str
+    alias: str = ""
+    level: int = Field(default=1, ge=1)
+    row: int = Field(default=-1, ge=-1)
+    col: int = Field(default=-1, ge=-1)
+    direction: int = Field(default=0, ge=0, le=3)
+    hidden: bool = False
+    is_card: bool = False
+    initial_cnt: int = Field(default=0, ge=0)
+    blackboard: dict[str, float] = Field(default_factory=dict)
+
+
 class StageMapLayout(BaseModel):
-    """Lightweight tile-grid & route layout parsed solely from `level_*.json`."""
+    """Lightweight tile-grid, route & gimmick-device layout parsed solely from `level_*.json`."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -373,6 +396,7 @@ class StageMapLayout(BaseModel):
     buff_tiles: int = Field(default=0, ge=0)
     tile_grid: list[list[StageTileCell]] = Field(default_factory=list)
     routes_preview: list[StageRoutePreview] = Field(default_factory=list)
+    devices: list[StagePredefinedDevice] = Field(default_factory=list)
 
 
 class StagePredefinedUnit(BaseModel):
@@ -394,23 +418,6 @@ class StagePredefinedUnit(BaseModel):
     col: int = Field(default=-1, ge=-1)
     direction: int = Field(default=0, ge=0, le=3)  # 0=RIGHT, 1=DOWN, 2=LEFT, 3=UP
     hidden: bool = False
-
-
-class StagePredefinedDevice(BaseModel):
-    """One battlefield gimmick/device from `predefines.tokenInsts` or `tokenCards` (Ballista, Mine, Crate, Gramophone, etc.)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    device_id: str
-    alias: str = ""
-    level: int = Field(default=1, ge=1)
-    row: int = Field(default=-1, ge=-1)
-    col: int = Field(default=-1, ge=-1)
-    direction: int = Field(default=0, ge=0, le=3)
-    hidden: bool = False
-    is_card: bool = False
-    initial_cnt: int = Field(default=0, ge=0)
-    blackboard: dict[str, float] = Field(default_factory=dict)
 
 
 class StageProfile(BaseModel):
@@ -456,6 +463,7 @@ class StageProfile(BaseModel):
             buff_tiles=self.tiles.buff_tiles,
             tile_grid=self.tile_grid,
             routes_preview=self.routes_preview,
+            devices=self.predefined_devices,
         )
 
     def to_feature_vector(self) -> np.ndarray:
@@ -935,12 +943,66 @@ def _extract_tiles_and_routes(
     return tile_summary, tile_grid, routes_preview, len(routes), fly_routes
 
 
+def _extract_predefined_devices(level_json: dict[str, Any], rows: int) -> list[StagePredefinedDevice]:
+    """Parse battlefield gimmick devices (`predefines.tokenInsts` & `tokenCards`) from `level_*.json`."""
+    pre_raw = level_json.get("predefines") or {}
+    if not isinstance(pre_raw, dict):
+        return []
+    dir_map_d = {"RIGHT": 0, "DOWN": 1, "LEFT": 2, "UP": 3}
+    out: list[StagePredefinedDevice] = []
+
+    def _parse_dev_list(raw_devs: Any, *, is_card: bool) -> None:
+        if not isinstance(raw_devs, list):
+            return
+        for item in raw_devs:
+            if not isinstance(item, dict):
+                continue
+            inst = item.get("inst") or {}
+            did = str(inst.get("characterKey") or "")
+            if not did:
+                continue
+            r_d, c_d, d_d = -1, -1, 0
+            if not is_card:
+                pos = item.get("position") or {}
+                if isinstance(pos, dict) and "row" in pos and "col" in pos:
+                    u_r = int(pos["row"])
+                    c_d = int(pos["col"])
+                    r_d = max(0, min(max(1, rows) - 1, (max(1, rows) - 1) - u_r))
+                d_d = dir_map_d.get(str(item.get("direction") or "RIGHT").upper(), 0)
+            dev_bb: dict[str, float] = {}
+            for b_it in item.get("overrideSkillBlackboard") or []:
+                if isinstance(b_it, dict) and b_it.get("key") is not None and b_it.get("value") is not None:
+                    try:
+                        dev_bb[str(b_it["key"])] = float(b_it["value"])
+                    except (TypeError, ValueError):
+                        pass
+            out.append(
+                StagePredefinedDevice(
+                    device_id=did,
+                    alias=str(item.get("alias") or ""),
+                    level=max(1, int(inst.get("level") or 1)),
+                    row=r_d,
+                    col=c_d,
+                    direction=d_d,
+                    hidden=bool(item.get("hidden", False)),
+                    is_card=is_card,
+                    initial_cnt=max(0, int(item.get("initialCnt") or 0)),
+                    blackboard=dev_bb,
+                )
+            )
+
+    _parse_dev_list(pre_raw.get("tokenInsts"), is_card=False)
+    _parse_dev_list(pre_raw.get("tokenCards"), is_card=True)
+    return out
+
+
 def parse_stage_layout_from_level_json(
     stage_meta: dict[str, Any],
     level_json: dict[str, Any],
 ) -> StageMapLayout:
-    """Parse lightweight tile grid & routes from `level_*.json` without loading enemy DB."""
+    """Parse lightweight tile grid, routes & gimmick devices from `level_*.json` without loading enemy DB."""
     tile_summary, tile_grid, routes_preview, _, _ = _extract_tiles_and_routes(level_json)
+    devices = _extract_predefined_devices(level_json, tile_summary.rows)
     return StageMapLayout(
         stage_id=str(stage_meta.get("stageId") or ""),
         code=str(stage_meta.get("code") or stage_meta.get("stageId") or ""),
@@ -955,6 +1017,7 @@ def parse_stage_layout_from_level_json(
         buff_tiles=tile_summary.buff_tiles,
         tile_grid=tile_grid,
         routes_preview=routes_preview,
+        devices=devices,
     )
 
 
@@ -1870,52 +1933,7 @@ def parse_stage_from_level_json(
         _parse_predef_list(pre_raw.get("characterCards"), pre_deployed=False)
 
     # Parse battlefield gimmick devices (`predefines.tokenInsts` & `tokenCards`)
-    predefined_devices: list[StagePredefinedDevice] = []
-    if isinstance(pre_raw, dict):
-        dir_map_d = {"RIGHT": 0, "DOWN": 1, "LEFT": 2, "UP": 3}
-
-        def _parse_dev_list(raw_devs: Any, *, is_card: bool) -> None:
-            if not isinstance(raw_devs, list):
-                return
-            for item in raw_devs:
-                if not isinstance(item, dict):
-                    continue
-                inst = item.get("inst") or {}
-                did = str(inst.get("characterKey") or "")
-                if not did:
-                    continue
-                r_d, c_d, d_d = -1, -1, 0
-                if not is_card:
-                    pos = item.get("position") or {}
-                    if isinstance(pos, dict) and "row" in pos and "col" in pos:
-                        u_r = int(pos["row"])
-                        c_d = int(pos["col"])
-                        r_d = max(0, min(tile_summary.rows - 1, (tile_summary.rows - 1) - u_r))
-                    d_d = dir_map_d.get(str(item.get("direction") or "RIGHT").upper(), 0)
-                dev_bb: dict[str, float] = {}
-                for b_it in item.get("overrideSkillBlackboard") or []:
-                    if isinstance(b_it, dict) and b_it.get("key") is not None and b_it.get("value") is not None:
-                        try:
-                            dev_bb[str(b_it["key"])] = float(b_it["value"])
-                        except (TypeError, ValueError):
-                            pass
-                predefined_devices.append(
-                    StagePredefinedDevice(
-                        device_id=did,
-                        alias=str(item.get("alias") or ""),
-                        level=max(1, int(inst.get("level") or 1)),
-                        row=r_d,
-                        col=c_d,
-                        direction=d_d,
-                        hidden=bool(item.get("hidden", False)),
-                        is_card=is_card,
-                        initial_cnt=max(0, int(item.get("initialCnt") or 0)),
-                        blackboard=dev_bb,
-                    )
-                )
-
-        _parse_dev_list(pre_raw.get("tokenInsts"), is_card=False)
-        _parse_dev_list(pre_raw.get("tokenCards"), is_card=True)
+    predefined_devices = _extract_predefined_devices(level_json, tile_summary.rows)
 
     has_predef_cards = any(not pu.pre_deployed for pu in predefined_units)
     is_hard_predef_flag = bool(stage_meta.get("isHardPredefined", False))
@@ -1993,7 +2011,8 @@ STAGE_TYPE_ORDER: dict[str, int] = {
     "DAILY": 2,
     "CAMPAIGN": 3,
     "ACTIVITY": 4,
-    "CLIMB_TOWER": 5,
+    "ROGUELIKE": 5,
+    "CLIMB_TOWER": 6,
 }
 
 
@@ -2011,7 +2030,10 @@ class StageRepository:
         self.lock_file = lock_file
         self.map_cache_dir = map_cache_dir
         self._stage_table: dict[str, dict[str, Any]] | None = None
+        self._roguelike_table: RoguelikeTable | None = None
+        self._roguelike_checked: bool = False
         self._tile_info: dict[str, dict[str, Any]] | None = None
+        self._trap_info: dict[str, tuple[str, str]] | None = None
         self._zone_names: dict[str, str] | None = None
         self._enemy_db: dict[str, Any] | None = None
         self._enemy_handbook: dict[str, Any] | None = None
@@ -2019,13 +2041,52 @@ class StageRepository:
         self._layout_cache: dict[str, StageMapLayout] = {}
         self._missing_map_keys: set[str] = set()
 
+    def get_roguelike_table(self) -> RoguelikeTable | None:
+        """Lazily load official `roguelike_topic_table.json` (IS2~IS6 themes, stages, difficulties, relics)."""
+        if not self._roguelike_checked:
+            self._roguelike_checked = True
+            try:
+                rl_path = _fetch_and_cache_gamedata_file(
+                    "excel/roguelike_topic_table.json",
+                    data_dir=self.data_dir,
+                    lock_file=self.lock_file,
+                )
+                self._roguelike_table = RoguelikeTable.from_file(rl_path)
+            except Exception:
+                self._roguelike_table = None
+        return self._roguelike_table
+
+    def get_roguelike_stage_info(self, stage_id: str) -> RoguelikeStageInfo | None:
+        rl = self.get_roguelike_table()
+        return rl.get_stage(stage_id) if rl is not None else None
+
+    def get_roguelike_difficulty_mod(
+        self,
+        stage_id: str,
+        grade: int = 0,
+    ) -> RoguelikeDifficultyMod | None:
+        rl = self.get_roguelike_table()
+        if rl is None:
+            return None
+        info = rl.get_stage(stage_id)
+        if info is None:
+            return None
+        lvl_json = self.load_level_json_for_stage(stage_id) if info.is_elite else None
+        return rl.compute_difficulty_mod(
+            info.topic_id,
+            grade,
+            floor=info.floor,
+            is_emergency=info.is_elite,
+            level_json=lvl_json,
+        )
+
     def _ensure_stage_table(self) -> None:
         if self._stage_table is None:
             st_path = _fetch_and_cache_gamedata_file(
                 "excel/stage_table.json", data_dir=self.data_dir, lock_file=self.lock_file
             )
             raw = json.loads(st_path.read_text(encoding="utf-8"))
-            self._stage_table = raw.get("stages") or {}
+            self._stage_table = dict(raw.get("stages") or {})
             raw_ti = raw.get("tileInfo") or {}
             self._tile_info = {
                 str(k): {
@@ -2037,11 +2098,58 @@ class StageRepository:
                 for k, v in raw_ti.items()
                 if isinstance(v, dict)
             }
+            # Merge Integrated Strategies (IS2~IS6) playable stages from roguelike_topic_table.json
+            rl = self.get_roguelike_table()
+            if rl is not None:
+                for info in rl.stages():
+                    if info.stage_id in self._stage_table:
+                        continue
+                    tag_parts = [info.theme_short, f"{info.floor}층"]
+                    if info.is_elite:
+                        tag_parts.append("긴급")
+                    if info.is_boss:
+                        tag_parts.append("보스")
+                    self._stage_table[info.stage_id] = {
+                        "stageId": info.stage_id,
+                        "code": info.code,
+                        "name": info.name,
+                        "stageType": "ROGUELIKE",
+                        "zoneId": info.zone_id,
+                        "levelId": info.level_id,
+                        "dangerLevel": " · ".join(tag_parts),
+                        "roguelikeTopicId": info.topic_id,
+                        "roguelikeFloor": info.floor,
+                        "roguelikeIsElite": info.is_elite,
+                        "roguelikeIsBoss": info.is_boss,
+                    }
 
     def get_tile_info(self) -> dict[str, dict[str, Any]]:
         """Return official game `tileInfo` dictionary from `stage_table.json`."""
         self._ensure_stage_table()
         return self._tile_info or {}
+
+    def get_trap_info(self) -> dict[str, tuple[str, str]]:
+        """Return official Korean `(name, description)` map for all `trap_*` gimmick devices."""
+        if self._trap_info is None:
+            out: dict[str, tuple[str, str]] = {}
+            try:
+                ct_path = _fetch_and_cache_gamedata_file(
+                    "excel/character_table.json", data_dir=self.data_dir, lock_file=self.lock_file
+                )
+                raw = json.loads(ct_path.read_text(encoding="utf-8"))
+                for k, v in raw.items():
+                    if not isinstance(v, dict):
+                        continue
+                    ks = str(k)
+                    if not (ks.startswith("trap_") or str(v.get("profession") or "") == "TRAP"):
+                        continue
+                    name = str(v.get("name") or ks).strip()
+                    desc = clean_rich_text(str(v.get("description") or "")).strip()
+                    out[ks] = (name, desc)
+            except Exception:
+                pass
+            self._trap_info = out
+        return self._trap_info
 
     def get_zone_names(self) -> dict[str, str]:
         """Return official Korean zone/chapter labels from `zone_table.json`."""
@@ -2063,6 +2171,12 @@ class StageRepository:
                 self._zone_names = out
             except Exception:
                 self._zone_names = {}
+            rl = self.get_roguelike_table()
+            if rl is not None:
+                for topic in rl.topics():
+                    self._zone_names[f"roguelike_{topic.topic_id}"] = (
+                        f"통합전략 {topic.short_code} · {topic.name}"
+                    )
         return self._zone_names
 
     def _ensure_tables(self) -> None:
@@ -2243,12 +2357,24 @@ class StageRepository:
         except Exception:
             return None
 
-    def load_stage(self, query: str) -> StageProfile:
-        """Load (fetching and caching level JSON on demand) and parse a StageProfile."""
+    def load_stage(
+        self,
+        query: str,
+        *,
+        roguelike_grade: int | None = None,
+    ) -> StageProfile:
+        """Load (fetching and caching level JSON on demand) and parse a StageProfile.
+
+        For Integrated Strategies (`ROGUELIKE`) stages, applies official Emergency (`FOUR_STAR`)
+        runes and optional Ascension (`roguelike_grade=0..18`) cumulative enemy stat scaling.
+        """
         meta = self.resolve_stage_meta(query)
         sid = str(meta["stageId"])
-        if sid in self._profile_cache:
-            return self._profile_cache[sid]
+        is_rl = str(meta.get("stageType") or "") == "ROGUELIKE"
+        eff_grade = max(0, int(roguelike_grade or 0)) if is_rl else 0
+        cache_key = f"{sid}@N{eff_grade}" if (is_rl and eff_grade > 0) else sid
+        if cache_key in self._profile_cache:
+            return self._profile_cache[cache_key]
 
         level_id = str(meta.get("levelId") or "")
         if not level_id:
@@ -2258,7 +2384,19 @@ class StageRepository:
         profile = parse_stage_from_level_json(
             meta, level_json, self._enemy_db, enemy_handbook=self._enemy_handbook
         )
-        self._profile_cache[sid] = profile
+        if is_rl:
+            rl = self.get_roguelike_table()
+            rl_info = rl.get_stage(sid) if rl is not None else None
+            if rl is not None and rl_info is not None:
+                mod = rl.compute_difficulty_mod(
+                    rl_info.topic_id,
+                    eff_grade,
+                    floor=rl_info.floor,
+                    is_emergency=rl_info.is_elite,
+                    level_json=level_json,
+                )
+                profile = apply_roguelike_scaling_to_profile(profile, mod, stage_info=rl_info)
+        self._profile_cache[cache_key] = profile
         self._layout_cache[sid] = profile.to_map_layout()
         return profile
 

@@ -1426,6 +1426,131 @@ def _cmd_selfplay_tutorials(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_is_draft(args: argparse.Namespace) -> int:
+    from src.roguelike_copilot import (
+        PROFESSION_KR_LABELS,
+        DraftSquadMember,
+        RoguelikeDraftCopilot,
+    )
+
+    repo = StageRepository()
+    rl_tbl = repo.get_roguelike_table()
+    if rl_tbl is None:
+        print("오류: roguelike_topic_table.json이 없습니다. 먼저 sync를 실행해주세요.", file=sys.stderr)
+        return 1
+
+    topic_id = args.topic
+    if not topic_id:
+        for sq in args.stage:
+            info = repo.get_roguelike_stage_info(sq)
+            if info is not None:
+                topic_id = info.topic_id
+                break
+    if not topic_id:
+        print("오류: 통합전략 테마(--topic)를 판별할 수 없습니다. IS 스테이지 코드(예: IS5-1-1) 또는 --topic rogue_4를 지정하세요.", file=sys.stderr)
+        return 1
+
+    # Normalize Korean / English ticket profession tokens
+    kr_to_prof = {
+        "전체": "ALL",
+        "뱅가드": "PIONEER",
+        "가드": "WARRIOR",
+        "디펜더": "TANK",
+        "스나이퍼": "SNIPER",
+        "캐스터": "CASTER",
+        "메딕": "MEDIC",
+        "서포터": "SUPPORT",
+        "스페셜": "SPECIAL",
+        "스페셜리스트": "SPECIAL",
+    }
+    ticket_profs = [kr_to_prof.get(t.strip(), t.strip().upper()) for t in args.ticket]
+
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    copilot = RoguelikeDraftCopilot(engine, repo)
+
+    # Resolve optional current squad specs: "사리아:E1" or "사리아:E2:S3" or "char_202_demkni"
+    name_to_cid = {op.name.lower(): cid for cid, op in copilot._op_by_char.items()}
+    squad_members: list[DraftSquadMember] = []
+    for raw in args.squad:
+        parts = [p.strip() for p in raw.split(":") if p.strip()]
+        if not parts:
+            continue
+        key = parts[0]
+        cid = key if key in copilot._op_by_char else name_to_cid.get(key.lower())
+        if cid is None:
+            print(f"경고: 분대 오퍼레이터 '{key}'를 찾을 수 없어 건너뜁니다.", file=sys.stderr)
+            continue
+        op = copilot._op_by_char[cid]
+        phase = min(op.max_phase, 1)
+        skill_slot = 0
+        for tok in parts[1:]:
+            up = tok.upper()
+            if up.startswith("E") and up[1:].isdigit():
+                phase = min(op.max_phase, max(0, int(up[1:])))
+            elif up.startswith("S") and up[1:].isdigit():
+                skill_slot = int(up[1:])
+        squad_members.append(DraftSquadMember(char_id=cid, skill_slot=skill_slot, phase=phase))
+
+    # Resolve relics by exact ID or Korean name substring
+    relics_list = rl_tbl.list_relics(topic_id)
+    relic_by_id = {r.relic_id: r.relic_id for r in relics_list}
+    resolved_relics: list[str] = []
+    for rq in args.relics:
+        if rq in relic_by_id:
+            resolved_relics.append(rq)
+            continue
+        low = rq.strip().lower()
+        hit = next((r.relic_id for r in relics_list if r.name.lower() == low), None)
+        if hit is None:
+            hit = next((r.relic_id for r in relics_list if low in r.name.lower()), None)
+        if hit is not None:
+            resolved_relics.append(hit)
+        else:
+            print(f"경고: 소장품/분대 '{rq}'를 찾을 수 없어 건너뜁니다.", file=sys.stderr)
+
+    try:
+        res = copilot.recommend_draft_picks(
+            topic_id=topic_id,
+            target_stage_ids=args.stage,
+            ticket_professions=ticket_profs,
+            current_squad=squad_members,
+            hope=args.hope,
+            grade=args.grade,
+            relic_ids=resolved_relics,
+            ingots=args.ingots,
+            top_k=args.top_k,
+        )
+    except Exception as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        f"[통합전략 픽 코파일럿] {res.topic_name} · 승천 N{res.grade}\n"
+        f"  대상 스테이지: {', '.join(res.target_stage_codes)} | {res.ticket_label} | 보유 희망: {res.available_hope} | 각뿔: {res.relics.ingots}"
+    )
+    if res.relics.relic_names:
+        eff = " | ".join(res.relics.summary_lines) if res.relics.summary_lines else "특수 유틸"
+        print(f"  적용 소장품/분대({len(res.relics.relic_names)}): {', '.join(res.relics.relic_names)}")
+        print(f"  버프 요약: {eff}")
+    print(
+        f"  현재 분대({len(squad_members)}명) 예상 클리어율: {res.baseline_clear_prob * 100:.1f}% "
+        f"(주요 병목: {res.baseline_bottleneck_gate})\n"
+    )
+    print(
+        f"{'순위':>4}  {'행동':<7}  {'오퍼레이터':<16}  {'직군':<8}  {'스킬':<4}  "
+        f"{'희망':>4}  {'클리어율':>7}  {'Δ변화':>7}  {'추천 근거'}"
+    )
+    print("-" * 106)
+    for idx, p in enumerate(res.picks, start=1):
+        act = "2정예" if p.action == "PROMOTE" else ("즉시E2" if p.target_phase >= 2 else "모집")
+        p_kr = PROFESSION_KR_LABELS.get(p.profession, p.profession)
+        print(
+            f"{idx:>4}  {act:<7}  {f'{p.rarity}★ {p.name}':<16}  {p_kr:<8}  {p.skill_label:<4}  "
+            f"{p.hope_cost:>4}  {p.new_clear_prob * 100:>6.1f}%  {p.delta_clear_prob * 100:>+6.1f}%  {p.reason}"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="stonefish",
@@ -1705,6 +1830,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_sp.add_argument("--dataset", default=None, help="사용자 지정 배치 데이터셋 JSONL 경로")
     p_sp.add_argument("--model", default=None, help="사용자 지정 체크포인트 경로")
     p_sp.set_defaults(func=_cmd_selfplay_tutorials)
+
+    p_isd = sub.add_parser(
+        "is-draft",
+        help="통합전략(록라) 희망·모집권·소장품·승천 기반 모집/2정예화 픽 코파일럿 추천",
+    )
+    p_isd.add_argument(
+        "--stage",
+        nargs="+",
+        required=True,
+        help="대상 IS 스테이지 코드 또는 ID (여러 개 지정 시 합산 평가, 예: IS5-1-1 ro4_b_1)",
+    )
+    p_isd.add_argument("--topic", default=None, help="통합전략 테마 ID (생략 시 첫 스테이지에서 자동 판별, 예: rogue_4)")
+    p_isd.add_argument(
+        "--ticket",
+        nargs="+",
+        default=["ALL"],
+        help="모집권 직군 (ALL/PIONEER/WARRIOR/TANK/SNIPER/CASTER/MEDIC/SUPPORT/SPECIAL 또는 한글 직군명)",
+    )
+    p_isd.add_argument("--hope", type=int, default=6, help="보유 희망 (기본 6)")
+    p_isd.add_argument("--grade", type=int, default=0, help="승천 난이도 N0..N18 (기본 0)")
+    p_isd.add_argument("--ingots", type=int, default=0, help="보유 각뿔 수량 (각뿔 비례 소장품 반영, 기본 0)")
+    p_isd.add_argument(
+        "--squad",
+        nargs="*",
+        default=[],
+        help="현재 록라 분대 목록 (예: 사리아:E1 머틀:E1 위셔델:E2:S3)",
+    )
+    p_isd.add_argument(
+        "--relics",
+        nargs="*",
+        default=[],
+        help="보유 소장품 또는 시작 분대 ID/이름 목록 (예: rogue_4_band_10 원거리)",
+    )
+    p_isd.add_argument("-k", "--top-k", type=int, default=10, help="상위 K개 추천 출력 (기본 10)")
+    p_isd.set_defaults(func=_cmd_is_draft)
 
     return parser
 

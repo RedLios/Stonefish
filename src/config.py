@@ -50,6 +50,7 @@ DEFAULT_EXCEL_TABLES = (
     "stage_table.json",
     "zone_table.json",
     "enemy_handbook_table.json",
+    "roguelike_topic_table.json",
 )
 
 DEFAULT_EXTRA_GAMEDATA_FILES = (
