@@ -161,3 +161,61 @@ def export_copilot(
         "opers": opers,
         "actions": actions,
     }
+
+
+def export_action_plan_to_copilot(
+    plan: Any,
+    stage: StageProfile,
+    *,
+    names: OperatorNameIndex,
+) -> dict:
+    """Export a compiled `BattleActionPlan` (including Deploy, Skill, Retreat & triggers) to MAA JSON."""
+    rows = len(stage.tile_grid)
+    opers = [
+        {
+            "name": names.cn_name(m.char_id),
+            "skill": m.skill_slot,
+            "skill_usage": 0 if any(a.kind == "skill" and a.char_id == m.char_id for a in plan.actions) else 1,
+            "requirements": {"elite": m.phase, "level": m.level},
+        }
+        for m in plan.squad
+    ]
+    actions: list[dict[str, Any]] = []
+    for act in plan.actions:
+        if act.kind == "deploy" and act.row is not None and act.col is not None:
+            entry: dict[str, Any] = {
+                "type": "Deploy",
+                "name": names.cn_name(act.char_id),
+                "location": grid_to_maa(act.row, act.col, rows),
+                "direction": _DIR_WORDS[act.direction],
+            }
+        elif act.kind == "skill" and act.row is not None and act.col is not None:
+            entry = {
+                "type": "Skill",
+                "name": names.cn_name(act.char_id),
+                "location": grid_to_maa(act.row, act.col, rows),
+            }
+        elif act.kind == "retreat" and act.row is not None and act.col is not None:
+            entry = {
+                "type": "Retreat",
+                "name": names.cn_name(act.char_id),
+                "location": grid_to_maa(act.row, act.col, rows),
+            }
+        else:
+            continue
+        if act.trigger.min_dp is not None and act.kind == "deploy":
+            entry["costs"] = int(act.trigger.min_dp)
+        if act.trigger.min_kills is not None and act.trigger.min_kills > 0:
+            entry["kills"] = int(act.trigger.min_kills)
+        actions.append(entry)
+
+    details = f"Stonefish 자동 변형 작전 ({plan.mutation_kind})"
+    if plan.mutation_note:
+        details = f"{details} — {plan.mutation_note}"
+    return {
+        "stage_name": stage.code,
+        "minimum_required": "v4.0",
+        "doc": {"title": f"Stonefish {stage.code} [{plan.mutation_kind}]", "details": details},
+        "opers": opers,
+        "actions": actions,
+    }

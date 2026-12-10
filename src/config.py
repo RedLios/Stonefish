@@ -31,6 +31,8 @@ USER_ROSTER_FILE = RECORDS_DIR / "user_roster.json"
 SIMPLEX_MODEL_FILE = RECORDS_DIR / "simplex_transformer.pt"
 PLACEMENT_MODEL_FILE = RECORDS_DIR / "placement_transformer.pt"
 PLACEMENT_DATASET_FILE = RECORDS_DIR / "placement_dataset.jsonl"
+EXPERIMENT_QUEUE_FILE = RECORDS_DIR / "experiment_queue.jsonl"
+SIM_VS_REAL_LOG_FILE = RECORDS_DIR / "sim_vs_real_log.jsonl"
 
 OPERATORS_ARTIFACT = ARTIFACTS_DIR / "operators.json"
 VECTORS_ARTIFACT = ARTIFACTS_DIR / "vectors.npz"

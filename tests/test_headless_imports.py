@@ -14,7 +14,8 @@ def test_core_modules_import_without_pyqt5():
         "import sys\n"
         "sys.modules['PyQt5'] = None\n"
         "import src.active_learner, src.danger_zone, src.battle_sim, "
-        "src.squad_transformer, src.recommender, src.roguelike, src.roguelike_copilot, src.main\n"
+        "src.squad_transformer, src.recommender, src.roguelike, src.roguelike_copilot, "
+        "src.action_plan, src.experiment_mutator, src.battle_vision, src.main\n"
     )
     proc = subprocess.run(
         [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True

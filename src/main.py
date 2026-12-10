@@ -19,7 +19,13 @@ from pathlib import Path
 
 from src.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
 from src.combat import evaluate_loadout_cycle
-from src.config import ARTIFACTS_DIR, CLEAR_RECORDS_FILE, LOCK_FILE, SUPPORTED_SERVERS
+from src.config import (
+    ARTIFACTS_DIR,
+    CLEAR_RECORDS_FILE,
+    EXPERIMENT_QUEUE_FILE,
+    LOCK_FILE,
+    SUPPORTED_SERVERS,
+)
 from src.loadout import LoadoutSimilarityEngine, VALID_LOADOUT_MODES
 from src.recommender import StageRecommender
 from src.similarity import OperatorLookupError, SimilarityEngine, VALID_VECTOR_MODES
@@ -1551,6 +1557,73 @@ def _cmd_is_draft(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_auto_plan(args: argparse.Namespace) -> int:
+    from src.active_learner import ActiveLearningController
+    from src.experiment_mutator import ExperimentMutator, MutationConfig, save_experiment_queue
+    from src.roster import UserRosterStore
+
+    loadout_engine = LoadoutSimilarityEngine.from_artifacts()
+    stage_repo = StageRepository()
+    advisor = ActiveLearningController(loadout_engine, stage_repo)
+    mutator = ExperimentMutator(loadout_engine, stage_repo, advisor=advisor)
+
+    roster = UserRosterStore().load()
+    store = ClearRecordStore()
+    existing_records = store.load_all()
+
+    cfg = MutationConfig(
+        max_plans_per_stage=max(1, int(args.max_per_stage)),
+        practice_mode=not bool(args.non_practice),
+        challenge_mode=bool(args.challenge),
+        include_placement_mutations=not bool(args.no_placement_mut),
+        run_battle_sim=not bool(args.no_sim),
+        optimize_squad_placements=not bool(args.no_sim),
+        max_sim_evals=max(4, int(args.max_sim_evals)),
+        random_seed=int(args.seed),
+    )
+
+    plans = mutator.generate_batch_queue(
+        args.stage,
+        roster=roster,
+        existing_records=existing_records,
+        config=cfg,
+    )
+    if not plans:
+        print("생성된 신규 변형 실험 계획이 없습니다 (이미 기록되었거나 유효한 편성 없음).")
+        return 0
+
+    out_path = Path(args.output) if args.output else EXPERIMENT_QUEUE_FILE
+    save_experiment_queue(plans, out_path)
+
+    print(f"[자율 변형 실험 큐 생성 완료] 총 {len(plans)}건 -> {out_path}")
+    print(
+        f"{'#':>3}  {'스테이지':<8}  {'변형유형':<18}  {'인원':>3}  {'액션':>4}  "
+        f"{'시뮬예상':<9}  {'정보량':>6}  {'편성라벨':<6}  {'메모'}"
+    )
+    print("-" * 104)
+    for idx, p in enumerate(plans, start=1):
+        sim_s = (
+            f"{'클리어' if p.sim_expectation.cleared else '실패'}({p.sim_expectation.stars}★)"
+            if p.sim_expectation is not None
+            else "-"
+        )
+        sq_flag = "반영" if p.affects_squad_label else "배치전용"
+        print(
+            f"{idx:>3}  {p.stage_code:<8}  {p.mutation_kind:<18}  {len(p.squad):>3}  "
+            f"{len(p.actions):>4}  {sim_s:<9}  {p.info_gain:>6.3f}  {sq_flag:<6}  {p.mutation_note}"
+        )
+    return 0
+
+
+def _register_optional_addons(sub: argparse._SubParsersAction) -> None:
+    """Load optional local addons when installed; silent no-op in Safe distributions."""
+    try:
+        from addons.autoplay.cli import register_cli as register_autoplay_cli
+    except ImportError:
+        return
+    register_autoplay_cli(sub)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="stonefish",
@@ -1865,6 +1938,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_isd.add_argument("-k", "--top-k", type=int, default=10, help="상위 K개 추천 출력 (기본 10)")
     p_isd.set_defaults(func=_cmd_is_draft)
+
+    p_ap = sub.add_parser("auto-plan", help="보유 로스터·시뮬레이터 기반 변형 실험 큐(JSONL) 생성")
+    p_ap.add_argument("--stage", nargs="+", required=True, help="대상 스테이지 코드 또는 ID (예: 1-7 CE-5)")
+    p_ap.add_argument("--max-per-stage", type=int, default=6, help="스테이지당 최대 변형 실험 수 (기본 6)")
+    p_ap.add_argument("--non-practice", action="store_true", help="연습 모드 대신 일반 작전으로 표시")
+    p_ap.add_argument("--challenge", action="store_true", help="하드(강습) 작전 기준 변형")
+    p_ap.add_argument("--no-placement-mut", action="store_true", help="배치/방향/순서 변형 제외")
+    p_ap.add_argument("--no-sim", action="store_true", help="사전 전투 시뮬레이션 검증 생략 (빠른 생성)")
+    p_ap.add_argument("--max-sim-evals", type=int, default=12, help="배치 최적화 시뮬 평가 상한 (기본 12)")
+    p_ap.add_argument("--seed", type=int, default=42, help="난수 시드 (기본 42)")
+    p_ap.add_argument("-o", "--output", default="", help=f"실험 큐 저장 경로 (기본 {EXPERIMENT_QUEUE_FILE})")
+    p_ap.set_defaults(func=_cmd_auto_plan)
+
+    _register_optional_addons(sub)
 
     return parser
 
