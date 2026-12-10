@@ -1,0 +1,461 @@
+:root {
+  --bg-void: #070709;
+  --bg-base: #0b0b0f;
+  --bg-surface: rgba(18, 18, 24, 0.86);
+  --bg-surface-strong: rgba(24, 23, 29, 0.94);
+  --border-subtle: rgba(250, 204, 21, 0.16);
+  --border-strong: rgba(250, 204, 21, 0.42);
+  --gold-gleam: #fef9c3;
+  --gold-light: #fde047;
+  --gold-primary: #facc15;
+  --gold-mid: #eab308;
+  --gold-deep: #ca8a04;
+  --text-primary: #fafaf9;
+  --text-body: #e7e5e4;
+  --text-muted: #a8a29e;
+  --text-dim: #78716c;
+  --success: #4ade80;
+  --danger: #fb7185;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background-color: var(--bg-void);
+  color: var(--text-body);
+  font-family: "Malgun Gothic", "Pretendard", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+/* Ambient Originium Crystal Backdrop */
+.crystal-app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background:
+    radial-gradient(circle at 12% 10%, rgba(250, 204, 21, 0.10), transparent 36%),
+    radial-gradient(circle at 88% 85%, rgba(202, 138, 4, 0.09), transparent 40%),
+    linear-gradient(135deg, #070709 0%, #0d0d12 52%, #110f0a 100%);
+  position: relative;
+}
+
+.crystal-app::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(250, 204, 21, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(250, 204, 21, 0.03) 1px, transparent 1px);
+  background-size: 42px 42px;
+  mask-image: radial-gradient(circle at 50% 30%, black 35%, transparent 90%);
+}
+
+/* Custom Titlebar / Top Crystal Header */
+.crystal-topbar {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 148px 0 18px;
+  background: linear-gradient(90deg, rgba(16, 15, 20, 0.96), rgba(11, 11, 15, 0.95) 60%, rgba(30, 24, 10, 0.92));
+  border-bottom: 1px solid rgba(250, 204, 21, 0.28);
+  -webkit-app-region: drag;
+  z-index: 20;
+  flex-shrink: 0;
+}
+
+.brand-cluster {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.crystal-diamond {
+  width: 16px;
+  height: 16px;
+  transform: rotate(45deg);
+  background: linear-gradient(135deg, #fef9c3 0%, #facc15 48%, #a16207 100%);
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.65);
+  border: 1px solid #ffffff;
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  color: var(--gold-light);
+  text-shadow: 0 0 16px rgba(250, 204, 21, 0.35);
+}
+
+.brand-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  letter-spacing: 0.4px;
+}
+
+.topbar-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: no-drag;
+}
+
+.crystal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--gold-gleam);
+  background: rgba(250, 204, 21, 0.10);
+  border: 1px solid rgba(250, 204, 21, 0.34);
+  border-radius: 2px;
+}
+
+.crystal-pill.safe {
+  color: #bbf7d0;
+  background: rgba(74, 222, 128, 0.10);
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+.crystal-pill.offline {
+  color: #fecdd3;
+  background: rgba(251, 113, 133, 0.12);
+  border-color: rgba(251, 113, 133, 0.4);
+}
+
+/* Main Body Layout */
+.crystal-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  z-index: 1;
+}
+
+/* Left Crystal Navigation Rail */
+.crystal-sidebar {
+  width: 210px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 10px;
+  gap: 6px;
+  background: linear-gradient(180deg, rgba(14, 14, 18, 0.92), rgba(9, 9, 12, 0.96));
+  border-right: 1px solid var(--border-subtle);
+  backdrop-filter: blur(14px);
+}
+
+.nav-section-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  color: var(--text-dim);
+  padding: 6px 10px 4px;
+  text-transform: uppercase;
+}
+
+.nav-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-left: 2px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: left;
+  transition: all 140ms ease;
+}
+
+.nav-btn:hover {
+  background: rgba(250, 204, 21, 0.07);
+  color: var(--gold-gleam);
+  border-color: rgba(250, 204, 21, 0.22);
+}
+
+.nav-btn.active {
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.18), rgba(202, 138, 4, 0.05));
+  color: var(--gold-light);
+  border-color: rgba(250, 204, 21, 0.35);
+  border-left: 3px solid var(--gold-primary);
+  box-shadow: inset 0 1px 0 rgba(254, 249, 195, 0.14);
+}
+
+.nav-btn-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.nav-btn-desc {
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.nav-btn.active .nav-btn-desc {
+  color: #fde68a;
+}
+
+.sidebar-footer {
+  margin-top: auto;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  background: rgba(250, 204, 21, 0.04);
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+/* Content Stage */
+.crystal-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 14px 16px;
+  overflow: auto;
+}
+
+/* Glassmorphic Obsidian Crystal Panel */
+.crystal-panel {
+  background: linear-gradient(
+    140deg,
+    rgba(23, 22, 28, 0.88) 0%,
+    rgba(12, 12, 16, 0.94) 55%,
+    rgba(28, 22, 10, 0.84) 100%
+  );
+  border: 1px solid var(--border-subtle);
+  border-top: 1px solid rgba(254, 240, 138, 0.26);
+  border-radius: 4px;
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  padding: 14px;
+}
+
+.panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.panel-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--gold-light);
+  letter-spacing: 0.3px;
+}
+
+.panel-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Controls */
+.crystal-input,
+.crystal-select {
+  background: rgba(11, 11, 15, 0.92);
+  color: var(--text-primary);
+  border: 1px solid rgba(250, 204, 21, 0.24);
+  border-radius: 3px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.crystal-input:focus,
+.crystal-select:focus {
+  border-color: var(--gold-primary);
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.16);
+}
+
+.crystal-btn {
+  padding: 7px 13px;
+  border-radius: 3px;
+  border: 1px solid rgba(250, 204, 21, 0.3);
+  background: linear-gradient(180deg, #211f27 0%, #141318 100%);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.crystal-btn:hover {
+  border-color: var(--gold-primary);
+  color: var(--gold-gleam);
+  background: linear-gradient(135deg, #2d2612, #1b170d);
+}
+
+.crystal-btn.primary {
+  background: linear-gradient(135deg, #fef08a 0%, #facc15 45%, #ca8a04 100%);
+  color: #09090c;
+  border: 1px solid #fef9c3;
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+  font-weight: 800;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.26);
+}
+
+.crystal-btn.primary:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 0 24px rgba(250, 204, 21, 0.42);
+}
+
+.crystal-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Grid helpers */
+.split-2 {
+  display: grid;
+  grid-template-columns: 310px 1fr;
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+}
+
+.split-3 {
+  display: grid;
+  grid-template-columns: 260px 1fr 330px;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+}
+
+.scroll-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.scroll-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 3px;
+}
+
+/* Custom gold scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #0a0a0d;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(250, 204, 21, 0.26);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(250, 204, 21, 0.55);
+}
+
+/* List Items & Cards */
+.list-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 3px;
+  border: 1px solid rgba(250, 204, 21, 0.14);
+  background: rgba(15, 15, 20, 0.78);
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.list-card:hover {
+  border-color: rgba(250, 204, 21, 0.48);
+  background: rgba(34, 28, 12, 0.65);
+}
+
+.list-card.selected {
+  border-color: var(--gold-primary);
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.20), rgba(20, 18, 12, 0.85));
+}
+
+.rarity-6 { color: #fb923c; font-weight: 800; }
+.rarity-5 { color: #fde047; font-weight: 700; }
+.rarity-4 { color: #c084fc; font-weight: 700; }
+.rarity-3 { color: #60a5fa; font-weight: 700; }
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border-radius: 2px;
+  background: rgba(250, 204, 21, 0.12);
+  border: 1px solid rgba(250, 204, 21, 0.30);
+  color: var(--gold-gleam);
+}
+
+.tag-chip.scale-4x3 {
+  background: rgba(251, 146, 60, 0.16);
+  border-color: rgba(251, 146, 60, 0.45);
+  color: #fed7aa;
+}
+
+.bar-track {
+  height: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(250, 204, 21, 0.16);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #a16207, #facc15 65%, #fef08a);
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.stat-box {
+  padding: 8px 10px;
+  background: rgba(12, 12, 16, 0.85);
+  border: 1px solid rgba(250, 204, 21, 0.18);
+  border-radius: 3px;
+}
+
+.stat-label {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.stat-value {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--gold-light);
+  margin-top: 2px;
+}

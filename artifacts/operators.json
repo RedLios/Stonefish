@@ -8,6 +8,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -377,6 +380,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "소환",
       "힐링"
@@ -787,6 +793,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "신입"
     ],
@@ -940,6 +949,9 @@
     "sub_profession_id": "sword",
     "sub_profession_name": "소드마스터",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "lgd",
+    "team_id": "",
     "tags": [
       "누커",
       "딜러"
@@ -1323,6 +1335,9 @@
     "sub_profession_id": "centurion",
     "sub_profession_name": "공격수",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "elite",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -1707,6 +1722,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -2021,6 +2039,9 @@
     "sub_profession_id": "bard",
     "sub_profession_name": "음유시인",
     "position": "RANGED",
+    "nation_id": "egir",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "생존형",
@@ -2431,6 +2452,9 @@
     "sub_profession_id": "reaperrange",
     "sub_profession_name": "산탄사수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "범위공격"
@@ -2821,6 +2845,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "kazimierz",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -3229,6 +3256,9 @@
     "sub_profession_id": "wandermedic",
     "sub_profession_name": "방랑 메딕",
     "position": "RANGED",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -3612,6 +3642,9 @@
     "sub_profession_id": "artsfghter",
     "sub_profession_name": "아츠 파이터",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -4018,6 +4051,9 @@
     "sub_profession_id": "bard",
     "sub_profession_name": "음유시인",
     "position": "RANGED",
+    "nation_id": "lungmen",
+    "group_id": "penguin",
+    "team_id": "",
     "tags": [
       "지원",
       "힐링"
@@ -4332,6 +4368,9 @@
     "sub_profession_id": "incantationmedic",
     "sub_profession_name": "주술 메딕",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "tara",
+    "team_id": "",
     "tags": [
       "힐링",
       "딜러",
@@ -4724,6 +4763,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -5037,6 +5079,9 @@
     "sub_profession_id": "blessing",
     "sub_profession_name": "비호자",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "생존형"
@@ -5357,6 +5402,9 @@
     "sub_profession_id": "dollkeeper",
     "sub_profession_name": "인형사",
     "position": "MELEE",
+    "nation_id": "egir",
+    "group_id": "abyssal",
+    "team_id": "",
     "tags": [
       "딜러",
       "쾌속부활"
@@ -5747,6 +5795,9 @@
     "sub_profession_id": "incantationmedic",
     "sub_profession_name": "주술 메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -6063,6 +6114,9 @@
     "sub_profession_id": "centurion",
     "sub_profession_name": "공격수",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "누커",
       "딜러",
@@ -6455,6 +6509,9 @@
     "sub_profession_id": "bombarder",
     "sub_profession_name": "투척수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "감속"
@@ -6775,6 +6832,9 @@
     "sub_profession_id": "executor",
     "sub_profession_name": "처형자",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "penguin",
+    "team_id": "",
     "tags": [
       "쾌속부활",
       "딜러"
@@ -7165,6 +7225,9 @@
     "sub_profession_id": "executor",
     "sub_profession_name": "처형자",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "action4",
     "tags": [
       "쾌속부활",
       "누커"
@@ -7549,6 +7612,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "penguin",
+    "team_id": "",
     "tags": [
       "코스트+",
       "제어형"
@@ -7862,6 +7928,9 @@
     "sub_profession_id": "musha",
     "sub_profession_name": "솔로블레이드",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "action4",
     "tags": [
       "생존형",
       "딜러"
@@ -8192,6 +8261,9 @@
     "sub_profession_id": "blessing",
     "sub_profession_name": "비호자",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "지원",
       "생존형",
@@ -8603,6 +8675,9 @@
     "sub_profession_id": "reaper",
     "sub_profession_name": "리퍼",
     "position": "MELEE",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -8995,6 +9070,9 @@
     "sub_profession_id": "merchant",
     "sub_profession_name": "상인",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "쾌속부활",
       "누커"
@@ -9413,6 +9491,9 @@
     "sub_profession_id": "shotprotector",
     "sub_profession_name": "센트리 프로텍터",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "blacksteel",
+    "team_id": "",
     "tags": [
       "방어형",
       "생존형",
@@ -9828,6 +9909,9 @@
     "sub_profession_id": "bombarder",
     "sub_profession_name": "투척수",
     "position": "RANGED",
+    "nation_id": "",
+    "group_id": "babel",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -10238,6 +10322,9 @@
     "sub_profession_id": "charger",
     "sub_profession_name": "돌격수",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "딜러"
@@ -10556,6 +10643,9 @@
     "sub_profession_id": "funnel",
     "sub_profession_name": "메카 캐스터",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "디버프"
@@ -10949,6 +11039,9 @@
     "sub_profession_id": "alchemist",
     "sub_profession_name": "연금술사",
     "position": "RANGED",
+    "nation_id": "iberia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "지원",
@@ -11356,6 +11449,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "lungmen",
+    "group_id": "penguin",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -11736,6 +11832,9 @@
     "sub_profession_id": "primcaster",
     "sub_profession_name": "프라이멀 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "elite",
+    "team_id": "",
     "tags": [
       "원소",
       "딜러",
@@ -12129,6 +12228,9 @@
     "sub_profession_id": "geek",
     "sub_profession_name": "기인",
     "position": "RANGED",
+    "nation_id": "lungmen",
+    "group_id": "penguin",
+    "team_id": "",
     "tags": [
       "딜러",
       "지원"
@@ -12548,6 +12650,9 @@
     "sub_profession_id": "ritualist",
     "sub_profession_name": "의식술사",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소",
       "제어형"
@@ -12987,6 +13092,9 @@
     "sub_profession_id": "librator",
     "sub_profession_name": "해방자",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "누커"
@@ -13376,6 +13484,9 @@
     "sub_profession_id": "artsprotector",
     "sub_profession_name": "아츠 프로텍터",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "lgd",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -13766,6 +13877,9 @@
     "sub_profession_id": "counsellor",
     "sub_profession_name": "책사",
     "position": "MELEE",
+    "nation_id": "kjerag",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "지원"
@@ -14227,6 +14341,9 @@
     "sub_profession_id": "phalanx",
     "sub_profession_name": "진법 캐스터",
     "position": "RANGED",
+    "nation_id": "kjerag",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "제어형"
@@ -14646,6 +14763,9 @@
     "sub_profession_id": "slower",
     "sub_profession_name": "감속자",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "감속",
       "지원",
@@ -15037,6 +15157,9 @@
     "sub_profession_id": "closerange",
     "sub_profession_name": "헤비슈터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve6",
     "tags": [
       "딜러",
       "쾌속부활"
@@ -15430,6 +15553,9 @@
     "sub_profession_id": "mercenary",
     "sub_profession_name": "용병",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve6",
     "tags": [
       "범위공격",
       "딜러",
@@ -15754,6 +15880,9 @@
     "sub_profession_id": "artsfghter",
     "sub_profession_name": "아츠 파이터",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "누커",
       "딜러"
@@ -16135,6 +16264,9 @@
     "sub_profession_id": "hammer",
     "sub_profession_name": "어스셰이커",
     "position": "MELEE",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "student",
     "tags": [
       "딜러",
       "제어형"
@@ -16524,6 +16656,9 @@
     "sub_profession_id": "watchman",
     "sub_profession_name": "파수꾼",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "공중",
       "힐링",
@@ -16931,6 +17066,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "blacksteel",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -17244,6 +17382,9 @@
     "sub_profession_id": "shotprotector",
     "sub_profession_name": "센트리 프로텍터",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "blacksteel",
+    "team_id": "",
     "tags": [
       "방어형",
       "딜러"
@@ -17568,6 +17709,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -17902,6 +18046,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "sami",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격"
     ],
@@ -18215,6 +18362,9 @@
     "sub_profession_id": "summoner",
     "sub_profession_name": "소환사",
     "position": "RANGED",
+    "nation_id": "egir",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "소환"
     ],
@@ -18551,6 +18701,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "glasgow",
+    "team_id": "",
     "tags": [
       "코스트+",
       "딜러"
@@ -18933,6 +19086,9 @@
     "sub_profession_id": "aoesniper",
     "sub_profession_name": "포격사수",
     "position": "RANGED",
+    "nation_id": "",
+    "group_id": "babel",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -19339,6 +19495,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "student",
     "tags": [
       "코스트+",
       "지원"
@@ -19654,6 +19813,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -19966,6 +20128,9 @@
     "sub_profession_id": "aoesniper",
     "sub_profession_name": "포격사수",
     "position": "RANGED",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "감속"
@@ -20280,6 +20445,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve1",
     "tags": [
       "힐링"
     ],
@@ -20509,6 +20677,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve1",
     "tags": [
       "범위공격"
     ],
@@ -20738,6 +20909,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve1",
     "tags": [
       "방어형"
     ],
@@ -20967,6 +21141,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve1",
     "tags": [
       "코스트+"
     ],
@@ -21196,6 +21373,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve1",
     "tags": [
       "딜러"
     ],
@@ -21427,6 +21607,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "kazimierz",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "디버프"
@@ -21742,6 +21925,9 @@
     "sub_profession_id": "centurion",
     "sub_profession_name": "공격수",
     "position": "MELEE",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "생존형"
@@ -22054,6 +22240,9 @@
     "sub_profession_id": "ringhealer",
     "sub_profession_name": "멀티 타겟 메딕",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "힐링",
       "지원"
@@ -22365,6 +22554,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "iberia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -22677,6 +22869,9 @@
     "sub_profession_id": "instructor",
     "sub_profession_name": "교관",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "지원"
@@ -22991,6 +23186,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -23305,6 +23503,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "감속"
@@ -23622,6 +23823,9 @@
     "sub_profession_id": "blastcaster",
     "sub_profession_name": "블래스트 캐스터",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "범위공격",
       "디버프"
@@ -24006,6 +24210,9 @@
     "sub_profession_id": "chain",
     "sub_profession_name": "체인 캐스터",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -24326,6 +24533,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "lgd",
+    "team_id": "",
     "tags": [
       "방어형",
       "딜러"
@@ -24705,6 +24915,9 @@
     "sub_profession_id": "fighter",
     "sub_profession_name": "파이터",
     "position": "MELEE",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -25016,6 +25229,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "디버프"
@@ -25330,6 +25546,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "디버프"
@@ -25644,6 +25863,9 @@
     "sub_profession_id": "centurion",
     "sub_profession_name": "공격수",
     "position": "MELEE",
+    "nation_id": "egir",
+    "group_id": "abyssal",
+    "team_id": "",
     "tags": [
       "범위공격",
       "생존형"
@@ -25957,6 +26179,9 @@
     "sub_profession_id": "executor",
     "sub_profession_name": "처형자",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "sweep",
+    "team_id": "",
     "tags": [
       "쾌속부활",
       "제어형"
@@ -26270,6 +26495,9 @@
     "sub_profession_id": "closerange",
     "sub_profession_name": "헤비슈터",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -26583,6 +26811,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "followers",
     "tags": [
       "힐링",
       "지원"
@@ -26964,6 +27195,9 @@
     "sub_profession_id": "guardian",
     "sub_profession_name": "가디언",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "followers",
     "tags": [
       "방어형",
       "힐링"
@@ -27277,6 +27511,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "sweep",
+    "team_id": "",
     "tags": [
       "코스트+",
       "딜러"
@@ -27590,6 +27827,9 @@
     "sub_profession_id": "executor",
     "sub_profession_name": "처형자",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "쾌속부활"
     ],
@@ -27975,6 +28215,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형"
     ],
@@ -28287,6 +28530,9 @@
     "sub_profession_id": "bearer",
     "sub_profession_name": "기수",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "힐링"
@@ -28603,6 +28849,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "glasgow",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -28923,6 +29172,9 @@
     "sub_profession_id": "fighter",
     "sub_profession_name": "파이터",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "glasgow",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -29237,6 +29489,9 @@
     "sub_profession_id": "fighter",
     "sub_profession_name": "파이터",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "glasgow",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -29561,6 +29816,9 @@
     "sub_profession_id": "longrange",
     "sub_profession_name": "저격수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "누커"
@@ -29873,6 +30131,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "minos",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형",
@@ -30173,6 +30434,9 @@
     "sub_profession_id": "unyield",
     "sub_profession_name": "저거너트",
     "position": "MELEE",
+    "nation_id": "minos",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "생존형",
       "방어형",
@@ -30491,6 +30755,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "힐링",
@@ -30809,6 +31076,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "제어형"
@@ -31122,6 +31392,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링",
       "지원"
@@ -31438,6 +31711,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "kjerag",
+    "group_id": "karlan",
+    "team_id": "",
     "tags": [
       "딜러",
       "지원"
@@ -31815,6 +32091,9 @@
     "sub_profession_id": "hookmaster",
     "sub_profession_name": "후크마스터",
     "position": "MELEE",
+    "nation_id": "kjerag",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "강제이동",
       "딜러"
@@ -32131,6 +32410,9 @@
     "sub_profession_id": "underminer",
     "sub_profession_name": "약화자",
     "position": "RANGED",
+    "nation_id": "kjerag",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "디버프"
     ],
@@ -32451,6 +32733,9 @@
     "sub_profession_id": "ringhealer",
     "sub_profession_name": "멀티 타겟 메딕",
     "position": "RANGED",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "followers",
     "tags": [
       "힐링",
       "지원"
@@ -32856,6 +33141,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "디버프"
@@ -33242,6 +33530,9 @@
     "sub_profession_id": "ringhealer",
     "sub_profession_name": "멀티 타겟 메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -33553,6 +33844,9 @@
     "sub_profession_id": "slower",
     "sub_profession_name": "감속자",
     "position": "RANGED",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "감속"
     ],
@@ -33866,6 +34160,9 @@
     "sub_profession_id": "artsfghter",
     "sub_profession_name": "아츠 파이터",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -34179,6 +34476,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -34500,6 +34800,9 @@
     "sub_profession_id": "musha",
     "sub_profession_name": "솔로블레이드",
     "position": "MELEE",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -34882,6 +35185,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -35193,6 +35499,9 @@
     "sub_profession_id": "charger",
     "sub_profession_name": "돌격수",
     "position": "MELEE",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "코스트+"
@@ -35426,6 +35735,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "감속",
       "딜러"
@@ -35744,6 +36056,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "student",
     "tags": [
       "딜러",
       "지원"
@@ -36059,6 +36374,9 @@
     "sub_profession_id": "slower",
     "sub_profession_name": "감속자",
     "position": "RANGED",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "student",
     "tags": [
       "감속",
       "딜러"
@@ -36374,6 +36692,9 @@
     "sub_profession_id": "guardian",
     "sub_profession_name": "가디언",
     "position": "MELEE",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "student",
     "tags": [
       "방어형",
       "힐링"
@@ -36691,6 +37012,9 @@
     "sub_profession_id": "siegesniper",
     "sub_profession_name": "공성사수",
     "position": "RANGED",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "student",
     "tags": [
       "딜러",
       "제어형"
@@ -37072,6 +37396,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "kjerag",
+    "group_id": "karlan",
+    "team_id": "",
     "tags": [
       "코스트+",
       "방어형"
@@ -37388,6 +37715,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "kjerag",
+    "group_id": "karlan",
+    "team_id": "",
     "tags": [
       "방어형"
     ],
@@ -37701,6 +38031,9 @@
     "sub_profession_id": "siegesniper",
     "sub_profession_name": "공성사수",
     "position": "RANGED",
+    "nation_id": "sami",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -38090,6 +38423,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -38470,6 +38806,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "sui",
+    "team_id": "",
     "tags": [
       "방어형",
       "지원"
@@ -38854,6 +39193,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "sui",
+    "team_id": "",
     "tags": [
       "범위공격",
       "딜러",
@@ -39264,6 +39606,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "penguin",
+    "team_id": "",
     "tags": [
       "방어형",
       "강제이동"
@@ -39579,6 +39924,9 @@
     "sub_profession_id": "summoner",
     "sub_profession_name": "소환사",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "sui",
+    "team_id": "",
     "tags": [
       "소환",
       "지원",
@@ -40035,6 +40383,9 @@
     "sub_profession_id": "fighter",
     "sub_profession_name": "파이터",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "sui",
+    "team_id": "",
     "tags": [
       "누커"
     ],
@@ -40417,6 +40768,9 @@
     "sub_profession_id": "guardian",
     "sub_profession_name": "가디언",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "sui",
+    "team_id": "",
     "tags": [
       "방어형",
       "힐링",
@@ -40805,6 +41159,9 @@
     "sub_profession_id": "primprotector",
     "sub_profession_name": "프라이멀 프로텍터",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "sui",
+    "team_id": "",
     "tags": [
       "원소",
       "방어형"
@@ -41194,6 +41551,9 @@
     "sub_profession_id": "traper",
     "sub_profession_name": "함정술사",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "sui",
+    "team_id": "",
     "tags": [
       "소환",
       "딜러"
@@ -41605,6 +41965,9 @@
     "sub_profession_id": "guardian",
     "sub_profession_name": "가디언",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "방어형",
       "힐링",
@@ -41989,6 +42352,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "kazimierz",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -42303,6 +42669,9 @@
     "sub_profession_id": "underminer",
     "sub_profession_name": "약화자",
     "position": "RANGED",
+    "nation_id": "kjerag",
+    "group_id": "karlan",
+    "team_id": "",
     "tags": [
       "디버프"
     ],
@@ -42687,6 +43056,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve4",
     "tags": [
       "딜러",
       "생존형"
@@ -42917,6 +43289,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve4",
     "tags": [
       "방어형"
     ],
@@ -43146,6 +43521,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve4",
     "tags": [
       "딜러"
     ],
@@ -43375,6 +43753,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve4",
     "tags": [
       "딜러"
     ],
@@ -43604,6 +43985,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve4",
     "tags": [
       "힐링"
     ],
@@ -43834,6 +44218,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "지원",
@@ -44214,6 +44601,9 @@
     "sub_profession_id": "executor",
     "sub_profession_name": "처형자",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "쾌속부활",
       "제어형"
@@ -44527,6 +44917,9 @@
     "sub_profession_id": "stalker",
     "sub_profession_name": "매복자",
     "position": "MELEE",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -44844,6 +45237,9 @@
     "sub_profession_id": "longrange",
     "sub_profession_name": "저격수",
     "position": "RANGED",
+    "nation_id": "egir",
+    "group_id": "abyssal",
+    "team_id": "",
     "tags": [
       "딜러",
       "감속"
@@ -45157,6 +45553,9 @@
     "sub_profession_id": "aoesniper",
     "sub_profession_name": "포격사수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "디버프"
@@ -45471,6 +45870,9 @@
     "sub_profession_id": "charger",
     "sub_profession_name": "돌격수",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "방어형"
@@ -45786,6 +46188,9 @@
     "sub_profession_id": "charger",
     "sub_profession_name": "돌격수",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "딜러"
@@ -46170,6 +46575,9 @@
     "sub_profession_id": "geek",
     "sub_profession_name": "기인",
     "position": "RANGED",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "lee",
     "tags": [
       "지원",
       "딜러"
@@ -46555,6 +46963,9 @@
     "sub_profession_id": "guardian",
     "sub_profession_name": "가디언",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "lee",
     "tags": [
       "방어형",
       "힐링"
@@ -46870,6 +47281,9 @@
     "sub_profession_id": "centurion",
     "sub_profession_name": "공격수",
     "position": "MELEE",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "누커"
@@ -47184,6 +47598,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "blacksteel",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -47496,6 +47913,9 @@
     "sub_profession_id": "hookmaster",
     "sub_profession_name": "후크마스터",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "강제이동"
     ],
@@ -47809,6 +48229,9 @@
     "sub_profession_id": "executor",
     "sub_profession_name": "처형자",
     "position": "MELEE",
+    "nation_id": "kazimierz",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "쾌속부활",
       "방어형"
@@ -48124,6 +48547,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "blacksteel",
+    "team_id": "",
     "tags": [
       "코스트+"
     ],
@@ -48354,6 +48780,9 @@
     "sub_profession_id": "pusher",
     "sub_profession_name": "푸쉬마스터",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "강제이동",
       "감속"
@@ -48670,6 +49099,9 @@
     "sub_profession_id": "summoner",
     "sub_profession_name": "소환사",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "소환",
       "제어형"
@@ -49006,6 +49438,9 @@
     "sub_profession_id": "executor",
     "sub_profession_name": "처형자",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "lee",
     "tags": [
       "쾌속부활",
       "디버프"
@@ -49322,6 +49757,9 @@
     "sub_profession_id": "ritualist",
     "sub_profession_name": "의식술사",
     "position": "RANGED",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소",
       "지원"
@@ -49705,6 +50143,9 @@
     "sub_profession_id": "summoner",
     "sub_profession_name": "소환사",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "지원",
       "감속",
@@ -50152,6 +50593,9 @@
     "sub_profession_id": "tactician",
     "sub_profession_name": "전술가",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "코스트+",
       "제어형"
@@ -50565,6 +51009,9 @@
     "sub_profession_id": "executor",
     "sub_profession_name": "처형자",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "쾌속부활",
       "제어형",
@@ -50974,6 +51421,9 @@
     "sub_profession_id": "sword",
     "sub_profession_name": "소드마스터",
     "position": "MELEE",
+    "nation_id": "sami",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "누커",
       "딜러"
@@ -51289,6 +51739,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "bolivar",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "감속"
@@ -51601,6 +52054,9 @@
     "sub_profession_id": "underminer",
     "sub_profession_name": "약화자",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "디버프"
     ],
@@ -51938,6 +52394,9 @@
     "sub_profession_id": "slower",
     "sub_profession_name": "감속자",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "감속",
       "힐링"
@@ -52252,6 +52711,9 @@
     "sub_profession_id": "artsprotector",
     "sub_profession_name": "아츠 프로텍터",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "딜러"
@@ -52564,6 +53026,9 @@
     "sub_profession_id": "charger",
     "sub_profession_name": "돌격수",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "딜러"
@@ -52880,6 +53345,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "egir",
+    "group_id": "abyssal",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -53260,6 +53728,9 @@
     "sub_profession_id": "fighter",
     "sub_profession_name": "파이터",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -53648,6 +54119,9 @@
     "sub_profession_id": "instructor",
     "sub_profession_name": "교관",
     "position": "MELEE",
+    "nation_id": "kazimierz",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "지원"
@@ -53967,6 +54441,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -54280,6 +54757,9 @@
     "sub_profession_id": "merchant",
     "sub_profession_name": "상인",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "쾌속부활",
       "딜러"
@@ -54596,6 +55076,9 @@
     "sub_profession_id": "artsfghter",
     "sub_profession_name": "아츠 파이터",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "방어형"
@@ -54912,6 +55395,9 @@
     "sub_profession_id": "ringhealer",
     "sub_profession_name": "멀티 타겟 메딕",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링",
       "지원"
@@ -55225,6 +55711,9 @@
     "sub_profession_id": "pusher",
     "sub_profession_name": "푸쉬마스터",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "강제이동"
     ],
@@ -55537,6 +56026,9 @@
     "sub_profession_id": "slower",
     "sub_profession_name": "감속자",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve6",
     "tags": [
       "감속"
     ],
@@ -55769,6 +56261,9 @@
     "sub_profession_id": "reaperrange",
     "sub_profession_name": "산탄사수",
     "position": "RANGED",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격"
     ],
@@ -56081,6 +56576,9 @@
     "sub_profession_id": "centurion",
     "sub_profession_name": "공격수",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve6",
     "tags": [
       "범위공격",
       "생존형"
@@ -56312,6 +56810,9 @@
     "sub_profession_id": "aoesniper",
     "sub_profession_name": "포격사수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve6",
     "tags": [
       "범위공격"
     ],
@@ -56541,6 +57042,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve6",
     "tags": [
       "딜러"
     ],
@@ -56773,6 +57277,9 @@
     "sub_profession_id": "guardian",
     "sub_profession_name": "가디언",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "reserve6",
     "tags": [
       "방어형",
       "힐링"
@@ -57005,6 +57512,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "로봇",
       "힐링"
@@ -57159,6 +57669,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "로봇",
       "지원"
@@ -57315,6 +57828,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "생존형",
       "딜러"
@@ -57627,6 +58143,9 @@
     "sub_profession_id": "charger",
     "sub_profession_name": "돌격수",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "코스트+"
@@ -57943,6 +58462,9 @@
     "sub_profession_id": "slower",
     "sub_profession_name": "감속자",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "감속",
       "딜러",
@@ -58327,6 +58849,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "iberia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "방어형"
@@ -58715,6 +59240,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "범위공격"
@@ -59031,6 +59559,9 @@
     "sub_profession_id": "mystic",
     "sub_profession_name": "미스틱 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "tara",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -59346,6 +59877,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -59659,6 +60193,9 @@
     "sub_profession_id": "aoesniper",
     "sub_profession_name": "포격사수",
     "position": "RANGED",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -60045,6 +60582,9 @@
     "sub_profession_id": "sword",
     "sub_profession_name": "소드마스터",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "누커",
       "딜러"
@@ -60360,6 +60900,9 @@
     "sub_profession_id": "longrange",
     "sub_profession_name": "저격수",
     "position": "RANGED",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "감속"
@@ -60674,6 +61217,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "지원"
@@ -60987,6 +61533,9 @@
     "sub_profession_id": "chain",
     "sub_profession_name": "체인 캐스터",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -61300,6 +61849,9 @@
     "sub_profession_id": "instructor",
     "sub_profession_name": "교관",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "lgd",
+    "team_id": "",
     "tags": [
       "딜러",
       "지원"
@@ -61615,6 +62167,9 @@
     "sub_profession_id": "unyield",
     "sub_profession_name": "저거너트",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "생존형",
       "방어형",
@@ -62004,6 +62559,9 @@
     "sub_profession_id": "merchant",
     "sub_profession_name": "상인",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "lee",
     "tags": [
       "쾌속부활",
       "생존형",
@@ -62398,6 +62956,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형"
     ],
@@ -62710,6 +63271,9 @@
     "sub_profession_id": "slower",
     "sub_profession_name": "감속자",
     "position": "RANGED",
+    "nation_id": "iberia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "감속",
       "제어형"
@@ -63027,6 +63591,9 @@
     "sub_profession_id": "funnel",
     "sub_profession_name": "메카 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -63345,6 +63912,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -63732,6 +64302,9 @@
     "sub_profession_id": "artsfghter",
     "sub_profession_name": "아츠 파이터",
     "position": "MELEE",
+    "nation_id": "minos",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "생존형",
       "딜러"
@@ -64046,6 +64619,9 @@
     "sub_profession_id": "summoner",
     "sub_profession_name": "소환사",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "소환",
       "지원"
@@ -64386,6 +64962,9 @@
     "sub_profession_id": "musha",
     "sub_profession_name": "솔로블레이드",
     "position": "MELEE",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -64704,6 +65283,9 @@
     "sub_profession_id": "mystic",
     "sub_profession_name": "미스틱 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -65019,6 +65601,9 @@
     "sub_profession_id": "closerange",
     "sub_profession_name": "헤비슈터",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "siesta",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -65401,6 +65986,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "sami",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "제어형"
@@ -65717,6 +66305,9 @@
     "sub_profession_id": "blessing",
     "sub_profession_name": "비호자",
     "position": "RANGED",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "생존형"
@@ -66033,6 +66624,9 @@
     "sub_profession_id": "phalanx",
     "sub_profession_name": "진법 캐스터",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "방어형"
@@ -66372,6 +66966,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링",
       "딜러"
@@ -66686,6 +67283,9 @@
     "sub_profession_id": "reaperrange",
     "sub_profession_name": "산탄사수",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "chiave",
     "tags": [
       "범위공격"
     ],
@@ -67003,6 +67603,9 @@
     "sub_profession_id": "fighter",
     "sub_profession_name": "파이터",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -67317,6 +67920,9 @@
     "sub_profession_id": "healer",
     "sub_profession_name": "테라피스트",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "siesta",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -67633,6 +68239,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "chiave",
     "tags": [
       "코스트+",
       "딜러"
@@ -67949,6 +68558,9 @@
     "sub_profession_id": "artsfghter",
     "sub_profession_name": "아츠 파이터",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -68333,6 +68945,9 @@
     "sub_profession_id": "stalker",
     "sub_profession_name": "매복자",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -68649,6 +69264,9 @@
     "sub_profession_id": "centurion",
     "sub_profession_name": "공격수",
     "position": "MELEE",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "chiave",
     "tags": [
       "범위공격",
       "생존형"
@@ -68965,6 +69583,9 @@
     "sub_profession_id": "slower",
     "sub_profession_name": "감속자",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "감속",
       "지원",
@@ -69348,6 +69969,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "딜러"
@@ -69737,6 +70361,9 @@
     "sub_profession_id": "siegesniper",
     "sub_profession_name": "공성사수",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -70053,6 +70680,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -70364,6 +70994,9 @@
     "sub_profession_id": "closerange",
     "sub_profession_name": "헤비슈터",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -70675,6 +71308,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -70988,6 +71624,9 @@
     "sub_profession_id": "dollkeeper",
     "sub_profession_name": "인형사",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "쾌속부활"
@@ -71308,6 +71947,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "누커"
@@ -71624,6 +72266,9 @@
     "sub_profession_id": "executor",
     "sub_profession_name": "처형자",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "로봇",
       "누커"
@@ -71781,6 +72426,9 @@
     "sub_profession_id": "funnel",
     "sub_profession_name": "메카 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -72168,6 +72816,9 @@
     "sub_profession_id": "artsprotector",
     "sub_profession_name": "아츠 프로텍터",
     "position": "MELEE",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "딜러"
@@ -72483,6 +73134,9 @@
     "sub_profession_id": "aoesniper",
     "sub_profession_name": "포격사수",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "디버프"
@@ -72796,6 +73450,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형"
     ],
@@ -73109,6 +73766,9 @@
     "sub_profession_id": "hookmaster",
     "sub_profession_name": "후크마스터",
     "position": "MELEE",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "강제이동",
       "감속"
@@ -73425,6 +74085,9 @@
     "sub_profession_id": "healer",
     "sub_profession_name": "테라피스트",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링",
       "지원"
@@ -73740,6 +74403,9 @@
     "sub_profession_id": "phalanx",
     "sub_profession_name": "진법 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "제어형"
@@ -74058,6 +74724,9 @@
     "sub_profession_id": "bombarder",
     "sub_profession_name": "투척수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "elite",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -74470,6 +75139,9 @@
     "sub_profession_id": "mercenary",
     "sub_profession_name": "용병",
     "position": "MELEE",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -74783,6 +75455,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "kazimierz",
+    "group_id": "pinus",
+    "team_id": "",
     "tags": [
       "로봇",
       "지원"
@@ -74939,6 +75614,9 @@
     "sub_profession_id": "chain",
     "sub_profession_name": "체인 캐스터",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -75253,6 +75931,9 @@
     "sub_profession_id": "closerange",
     "sub_profession_name": "헤비슈터",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "누커"
@@ -75566,6 +76247,9 @@
     "sub_profession_id": "sword",
     "sub_profession_name": "소드마스터",
     "position": "MELEE",
+    "nation_id": "iberia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "누커",
       "딜러",
@@ -75956,6 +76640,9 @@
     "sub_profession_id": "pusher",
     "sub_profession_name": "푸쉬마스터",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "강제이동",
       "딜러",
@@ -76366,6 +77053,9 @@
     "sub_profession_id": "reaper",
     "sub_profession_name": "리퍼",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -76756,6 +77446,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -77135,6 +77828,9 @@
     "sub_profession_id": "funnel",
     "sub_profession_name": "메카 캐스터",
     "position": "RANGED",
+    "nation_id": "kjerag",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -77456,6 +78152,9 @@
     "sub_profession_id": "longrange",
     "sub_profession_name": "저격수",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -77769,6 +78468,9 @@
     "sub_profession_id": "geek",
     "sub_profession_name": "기인",
     "position": "RANGED",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "딜러"
@@ -78087,6 +78789,9 @@
     "sub_profession_id": "dollkeeper",
     "sub_profession_name": "인형사",
     "position": "MELEE",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "쾌속부활"
@@ -78429,6 +79134,9 @@
     "sub_profession_id": "agent",
     "sub_profession_name": "에이전트",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "쾌속부활"
@@ -78748,6 +79456,9 @@
     "sub_profession_id": "blessing",
     "sub_profession_name": "비호자",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "생존형"
@@ -79043,6 +79754,9 @@
     "sub_profession_id": "bearer",
     "sub_profession_name": "기수",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "지원"
@@ -79362,6 +80076,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "딜러"
@@ -79684,6 +80401,9 @@
     "sub_profession_id": "artsprotector",
     "sub_profession_name": "아츠 프로텍터",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "방어형"
@@ -80008,6 +80728,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "딜러"
@@ -80397,6 +81120,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -80784,6 +81510,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -81099,6 +81828,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "딜러"
@@ -81414,6 +82146,9 @@
     "sub_profession_id": "slower",
     "sub_profession_name": "감속자",
     "position": "RANGED",
+    "nation_id": "kazimierz",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "디버프",
       "감속"
@@ -81732,6 +82467,9 @@
     "sub_profession_id": "pusher",
     "sub_profession_name": "푸쉬마스터",
     "position": "MELEE",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "강제이동",
       "제어형"
@@ -82049,6 +82787,9 @@
     "sub_profession_id": "fighter",
     "sub_profession_name": "파이터",
     "position": "MELEE",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "디버프"
@@ -82468,6 +83209,9 @@
     "sub_profession_id": "fortress",
     "sub_profession_name": "포트리스",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "방어형"
@@ -82859,6 +83603,9 @@
     "sub_profession_id": "funnel",
     "sub_profession_name": "메카 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -83179,6 +83926,9 @@
     "sub_profession_id": "wandermedic",
     "sub_profession_name": "방랑 메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -83493,6 +84243,9 @@
     "sub_profession_id": "healer",
     "sub_profession_name": "테라피스트",
     "position": "RANGED",
+    "nation_id": "iberia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링",
       "지원"
@@ -83882,6 +84635,9 @@
     "sub_profession_id": "siegesniper",
     "sub_profession_name": "공성사수",
     "position": "RANGED",
+    "nation_id": "minos",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -84195,6 +84951,9 @@
     "sub_profession_id": "bard",
     "sub_profession_name": "음유시인",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "힐링"
@@ -84521,6 +85280,9 @@
     "sub_profession_id": "mystic",
     "sub_profession_name": "미스틱 캐스터",
     "position": "RANGED",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -84933,6 +85695,9 @@
     "sub_profession_id": "artsprotector",
     "sub_profession_name": "아츠 프로텍터",
     "position": "MELEE",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "딜러"
@@ -85253,6 +86018,9 @@
     "sub_profession_id": "traper",
     "sub_profession_name": "함정술사",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "소환",
       "제어형"
@@ -85665,6 +86433,9 @@
     "sub_profession_id": "blastcaster",
     "sub_profession_name": "블래스트 캐스터",
     "position": "RANGED",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "딜러"
@@ -85978,6 +86749,9 @@
     "sub_profession_id": "agent",
     "sub_profession_name": "에이전트",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "blacksteel",
+    "team_id": "",
     "tags": [
       "코스트+",
       "쾌속부활"
@@ -86294,6 +87068,9 @@
     "sub_profession_id": "funnel",
     "sub_profession_name": "메카 캐스터",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -86612,6 +87389,9 @@
     "sub_profession_id": "closerange",
     "sub_profession_name": "헤비슈터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -87014,6 +87794,9 @@
     "sub_profession_id": "incantationmedic",
     "sub_profession_name": "주술 메딕",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링",
       "방어형",
@@ -87402,6 +88185,9 @@
     "sub_profession_id": "hammer",
     "sub_profession_name": "어스셰이커",
     "position": "MELEE",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -87791,6 +88577,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "student",
     "tags": [
       "딜러"
     ],
@@ -88103,6 +88892,9 @@
     "sub_profession_id": "siegesniper",
     "sub_profession_name": "공성사수",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -88416,6 +89208,9 @@
     "sub_profession_id": "crusher",
     "sub_profession_name": "대검사",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -88732,6 +89527,9 @@
     "sub_profession_id": "librator",
     "sub_profession_name": "해방자",
     "position": "MELEE",
+    "nation_id": "kazimierz",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "누커"
@@ -89119,6 +89917,9 @@
     "sub_profession_id": "unyield",
     "sub_profession_name": "저거너트",
     "position": "MELEE",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "생존형",
       "딜러"
@@ -89505,6 +90306,9 @@
     "sub_profession_id": "reaper",
     "sub_profession_name": "리퍼",
     "position": "MELEE",
+    "nation_id": "iberia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -89827,6 +90631,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -90123,6 +90930,9 @@
     "sub_profession_id": "chainhealer",
     "sub_profession_name": "체인 메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -90439,6 +91249,9 @@
     "sub_profession_id": "craftsman",
     "sub_profession_name": "기능공",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "딜러"
@@ -90890,6 +91703,9 @@
     "sub_profession_id": "bombarder",
     "sub_profession_name": "투척수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "제어형"
     ],
@@ -91051,6 +91867,9 @@
     "sub_profession_id": "aoesniper",
     "sub_profession_name": "포격사수",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "감속"
@@ -91369,6 +92188,9 @@
     "sub_profession_id": "underminer",
     "sub_profession_name": "약화자",
     "position": "RANGED",
+    "nation_id": "egir",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "디버프"
     ],
@@ -91684,6 +92506,9 @@
     "sub_profession_id": "phalanx",
     "sub_profession_name": "진법 캐스터",
     "position": "RANGED",
+    "nation_id": "lungmen",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "방어형"
@@ -92071,6 +92896,9 @@
     "sub_profession_id": "primcaster",
     "sub_profession_name": "프라이멀 캐스터",
     "position": "RANGED",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소",
       "누커"
@@ -92386,6 +93214,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -92769,6 +93600,9 @@
     "sub_profession_id": "crusher",
     "sub_profession_name": "대검사",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -93084,6 +93918,9 @@
     "sub_profession_id": "agent",
     "sub_profession_name": "에이전트",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "babel",
+    "team_id": "",
     "tags": [
       "코스트+",
       "쾌속부활"
@@ -93470,6 +94307,9 @@
     "sub_profession_id": "crusher",
     "sub_profession_name": "대검사",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "babel",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -93857,6 +94697,9 @@
     "sub_profession_id": "bard",
     "sub_profession_name": "음유시인",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "제어형"
     ],
@@ -94013,6 +94856,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "로봇",
       "방어형"
@@ -94168,6 +95014,9 @@
     "sub_profession_id": "artsfghter",
     "sub_profession_name": "아츠 파이터",
     "position": "MELEE",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -94560,6 +95409,9 @@
     "sub_profession_id": "loopshooter",
     "sub_profession_name": "루프슈터",
     "position": "RANGED",
+    "nation_id": "bolivar",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -94872,6 +95724,9 @@
     "sub_profession_id": "ritualist",
     "sub_profession_name": "의식술사",
     "position": "RANGED",
+    "nation_id": "sami",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소"
     ],
@@ -95193,6 +96048,9 @@
     "sub_profession_id": "hunter",
     "sub_profession_name": "사냥꾼",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -95509,6 +96367,9 @@
     "sub_profession_id": "hookmaster",
     "sub_profession_name": "후크마스터",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "blacksteel",
+    "team_id": "",
     "tags": [
       "강제이동"
     ],
@@ -95824,6 +96685,9 @@
     "sub_profession_id": "instructor",
     "sub_profession_name": "교관",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "siesta",
+    "team_id": "",
     "tags": [
       "딜러",
       "지원"
@@ -96140,6 +97004,9 @@
     "sub_profession_id": "dollkeeper",
     "sub_profession_name": "인형사",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "생존형",
       "쾌속부활"
@@ -96458,6 +97325,9 @@
     "sub_profession_id": "guardian",
     "sub_profession_name": "가디언",
     "position": "MELEE",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "힐링"
@@ -96773,6 +97643,9 @@
     "sub_profession_id": "mystic",
     "sub_profession_name": "미스틱 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -97100,6 +97973,9 @@
     "sub_profession_id": "wandermedic",
     "sub_profession_name": "방랑 메딕",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -97413,6 +98289,9 @@
     "sub_profession_id": "sword",
     "sub_profession_name": "소드마스터",
     "position": "MELEE",
+    "nation_id": "kjerag",
+    "group_id": "karlan",
+    "team_id": "",
     "tags": [
       "누커",
       "딜러",
@@ -97804,6 +98683,9 @@
     "sub_profession_id": "hunter",
     "sub_profession_name": "사냥꾼",
     "position": "RANGED",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -98213,6 +99095,9 @@
     "sub_profession_id": "bearer",
     "sub_profession_name": "기수",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "지원"
@@ -98531,6 +99416,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -98847,6 +99735,9 @@
     "sub_profession_id": "musha",
     "sub_profession_name": "솔로블레이드",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -99243,6 +100134,9 @@
     "sub_profession_id": "slower",
     "sub_profession_name": "감속자",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "감속",
       "제어형"
@@ -99560,6 +100454,9 @@
     "sub_profession_id": "traper",
     "sub_profession_name": "함정술사",
     "position": "RANGED",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "rainbow",
     "tags": [
       "소환",
       "제어형",
@@ -99975,6 +100872,9 @@
     "sub_profession_id": "dollkeeper",
     "sub_profession_name": "인형사",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "rainbow",
     "tags": [
       "디버프",
       "쾌속부활"
@@ -100295,6 +101195,9 @@
     "sub_profession_id": "instructor",
     "sub_profession_name": "교관",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "rainbow",
     "tags": [
       "힐링",
       "지원"
@@ -100621,6 +101524,9 @@
     "sub_profession_id": "centurion",
     "sub_profession_name": "공격수",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "rainbow",
     "tags": [
       "범위공격",
       "생존형"
@@ -100936,6 +101842,9 @@
     "sub_profession_id": "unyield",
     "sub_profession_name": "저거너트",
     "position": "MELEE",
+    "nation_id": "bolivar",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "생존형",
       "방어형"
@@ -101251,6 +102160,9 @@
     "sub_profession_id": "hammer",
     "sub_profession_name": "어스셰이커",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "제어형"
@@ -101570,6 +102482,9 @@
     "sub_profession_id": "stalker",
     "sub_profession_name": "매복자",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "sweep",
+    "team_id": "",
     "tags": [
       "감속",
       "딜러"
@@ -101962,6 +102877,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "elite",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -102350,6 +103268,9 @@
     "sub_profession_id": "bard",
     "sub_profession_name": "음유시인",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "생존형",
@@ -102740,6 +103661,9 @@
     "sub_profession_id": "ritualist",
     "sub_profession_name": "의식술사",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "로봇",
       "원소"
@@ -102896,6 +103820,9 @@
     "sub_profession_id": "shotprotector",
     "sub_profession_name": "센트리 프로텍터",
     "position": "MELEE",
+    "nation_id": "egir",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "딜러",
@@ -103216,6 +104143,9 @@
     "sub_profession_id": "loopshooter",
     "sub_profession_name": "루프슈터",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -103606,6 +104536,9 @@
     "sub_profession_id": "chainhealer",
     "sub_profession_name": "체인 메딕",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -103923,6 +104856,9 @@
     "sub_profession_id": "summoner",
     "sub_profession_name": "소환사",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "소환",
       "감속"
@@ -104261,6 +105197,9 @@
     "sub_profession_id": "splashcaster",
     "sub_profession_name": "스플래시 캐스터",
     "position": "RANGED",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "laios",
     "tags": [
       "범위공격",
       "힐링",
@@ -104664,6 +105603,9 @@
     "sub_profession_id": "fearless",
     "sub_profession_name": "드레드노트",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "laios",
     "tags": [
       "딜러",
       "제어형"
@@ -104977,6 +105919,9 @@
     "sub_profession_id": "guardian",
     "sub_profession_name": "가디언",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "laios",
     "tags": [
       "방어형",
       "힐링"
@@ -105295,6 +106240,9 @@
     "sub_profession_id": "agent",
     "sub_profession_name": "에이전트",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "laios",
     "tags": [
       "코스트+",
       "쾌속부활"
@@ -105614,6 +106562,9 @@
     "sub_profession_id": "crusher",
     "sub_profession_name": "대검사",
     "position": "MELEE",
+    "nation_id": "egir",
+    "group_id": "abyssal",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -106027,6 +106978,9 @@
     "sub_profession_id": "primcaster",
     "sub_profession_name": "프라이멀 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소",
       "딜러",
@@ -106416,6 +107370,9 @@
     "sub_profession_id": "tactician",
     "sub_profession_name": "전술가",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "누커"
@@ -106763,6 +107720,9 @@
     "sub_profession_id": "primprotector",
     "sub_profession_name": "프라이멀 프로텍터",
     "position": "MELEE",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소",
       "방어형"
@@ -107080,6 +108040,9 @@
     "sub_profession_id": "alchemist",
     "sub_profession_name": "연금술사",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "디버프",
       "지원"
@@ -107402,6 +108365,9 @@
     "sub_profession_id": "merchant",
     "sub_profession_name": "상인",
     "position": "MELEE",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "쾌속부활",
       "제어형"
@@ -107721,6 +108687,9 @@
     "sub_profession_id": "fighter",
     "sub_profession_name": "파이터",
     "position": "MELEE",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -108035,6 +109004,9 @@
     "sub_profession_id": "craftsman",
     "sub_profession_name": "기능공",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "지원"
@@ -108374,6 +109346,9 @@
     "sub_profession_id": "ringhealer",
     "sub_profession_name": "멀티 타겟 메딕",
     "position": "RANGED",
+    "nation_id": "iberia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링",
       "지원"
@@ -108691,6 +109666,9 @@
     "sub_profession_id": "soulcaster",
     "sub_profession_name": "셰이퍼 캐스터",
     "position": "RANGED",
+    "nation_id": "bolivar",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "소환"
     ],
@@ -109029,6 +110007,9 @@
     "sub_profession_id": "skywalker",
     "sub_profession_name": "스카이레인저",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "공중",
       "제어형"
@@ -109342,6 +110323,9 @@
     "sub_profession_id": "centurion",
     "sub_profession_name": "공격수",
     "position": "MELEE",
+    "nation_id": "minos",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "생존형"
@@ -109656,6 +110640,9 @@
     "sub_profession_id": "duelist",
     "sub_profession_name": "결전자",
     "position": "MELEE",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형",
@@ -110044,6 +111031,9 @@
     "sub_profession_id": "traper",
     "sub_profession_name": "함정술사",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "소환",
       "디버프"
@@ -110384,6 +111374,9 @@
     "sub_profession_id": "blessing",
     "sub_profession_name": "비호자",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "생존형"
@@ -110700,6 +111693,9 @@
     "sub_profession_id": "healer",
     "sub_profession_name": "테라피스트",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -111018,6 +112014,9 @@
     "sub_profession_id": "loopshooter",
     "sub_profession_name": "루프슈터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "tara",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -111335,6 +112334,9 @@
     "sub_profession_id": "craftsman",
     "sub_profession_name": "기능공",
     "position": "MELEE",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "지원"
@@ -111675,6 +112677,9 @@
     "sub_profession_id": "chainhealer",
     "sub_profession_name": "체인 메딕",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링",
       "딜러",
@@ -112084,6 +113089,9 @@
     "sub_profession_id": "lord",
     "sub_profession_name": "로드",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "mujica",
     "tags": [
       "딜러"
     ],
@@ -112475,6 +113483,9 @@
     "sub_profession_id": "dollkeeper",
     "sub_profession_name": "인형사",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "mujica",
     "tags": [
       "방어형",
       "쾌속부활"
@@ -112807,6 +113818,9 @@
     "sub_profession_id": "bard",
     "sub_profession_name": "음유시인",
     "position": "RANGED",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "mujica",
     "tags": [
       "지원",
       "힐링"
@@ -113134,6 +114148,9 @@
     "sub_profession_id": "hammer",
     "sub_profession_name": "어스셰이커",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "mujica",
     "tags": [
       "범위공격",
       "딜러",
@@ -113462,6 +114479,9 @@
     "sub_profession_id": "stalker",
     "sub_profession_name": "매복자",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "mujica",
     "tags": [
       "딜러",
       "제어형"
@@ -113789,6 +114809,9 @@
     "sub_profession_id": "primguard",
     "sub_profession_name": "프라이멀 가드",
     "position": "MELEE",
+    "nation_id": "bolivar",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "누커",
       "딜러"
@@ -114099,6 +115122,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "로봇",
       "제어형"
@@ -114255,6 +115281,9 @@
     "sub_profession_id": "skywalker",
     "sub_profession_name": "스카이레인저",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "공중",
       "생존형"
@@ -114563,6 +115592,9 @@
     "sub_profession_id": "longrange",
     "sub_profession_name": "저격수",
     "position": "RANGED",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "누커"
@@ -114957,6 +115989,9 @@
     "sub_profession_id": "shotprotector",
     "sub_profession_name": "센트리 프로텍터",
     "position": "MELEE",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "딜러",
@@ -115348,6 +116383,9 @@
     "sub_profession_id": "summoner",
     "sub_profession_name": "소환사",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "elite",
+    "team_id": "",
     "tags": [
       "소환",
       "딜러",
@@ -115808,6 +116846,9 @@
     "sub_profession_id": "physician",
     "sub_profession_name": "메딕",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -116126,6 +117167,9 @@
     "sub_profession_id": "primcaster",
     "sub_profession_name": "프라이멀 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소",
       "딜러"
@@ -116444,6 +117488,9 @@
     "sub_profession_id": "counsellor",
     "sub_profession_name": "책사",
     "position": "MELEE",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "지원"
@@ -116759,6 +117806,9 @@
     "sub_profession_id": "blessing",
     "sub_profession_name": "비호자",
     "position": "RANGED",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "생존형",
@@ -117150,6 +118200,9 @@
     "sub_profession_id": "reaperrange",
     "sub_profession_name": "산탄사수",
     "position": "RANGED",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격"
     ],
@@ -117469,6 +118522,9 @@
     "sub_profession_id": "primcaster",
     "sub_profession_name": "프라이멀 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "elite",
+    "team_id": "",
     "tags": [
       "원소",
       "딜러",
@@ -117857,6 +118913,9 @@
     "sub_profession_id": "unyield",
     "sub_profession_name": "저거너트",
     "position": "MELEE",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "생존형"
@@ -118171,6 +119230,9 @@
     "sub_profession_id": "agent",
     "sub_profession_name": "에이전트",
     "position": "MELEE",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "쾌속부활"
@@ -118485,6 +119547,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "kazimierz",
+    "group_id": "pinus",
+    "team_id": "",
     "tags": [
       "코스트+",
       "생존형"
@@ -118869,6 +119934,9 @@
     "sub_profession_id": "hunter",
     "sub_profession_name": "사냥꾼",
     "position": "RANGED",
+    "nation_id": "kjerag",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "누커",
       "제어형"
@@ -119186,6 +120254,9 @@
     "sub_profession_id": "craftsman",
     "sub_profession_name": "기능공",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "rhine",
+    "team_id": "",
     "tags": [
       "지원",
       "방어형"
@@ -119638,6 +120709,9 @@
     "sub_profession_id": "skybreaker",
     "sub_profession_name": "스카이브레이커",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격"
     ],
@@ -119943,6 +121017,9 @@
     "sub_profession_id": "primprotector",
     "sub_profession_name": "프라이멀 프로텍터",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소",
       "방어형"
@@ -120258,6 +121335,9 @@
     "sub_profession_id": "tactician",
     "sub_profession_name": "전술가",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "제어형"
@@ -120443,6 +121523,9 @@
     "sub_profession_id": "reaper",
     "sub_profession_name": "리퍼",
     "position": "MELEE",
+    "nation_id": "bolivar",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -120759,6 +121842,9 @@
     "sub_profession_id": "siegesniper",
     "sub_profession_name": "공성사수",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -121074,6 +122160,9 @@
     "sub_profession_id": "watchman",
     "sub_profession_name": "파수꾼",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -121389,6 +122478,9 @@
     "sub_profession_id": "ritualist",
     "sub_profession_name": "의식술사",
     "position": "RANGED",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소"
     ],
@@ -121706,6 +122798,9 @@
     "sub_profession_id": "chainhealer",
     "sub_profession_name": "체인 메딕",
     "position": "RANGED",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -122025,6 +123120,9 @@
     "sub_profession_id": "primprotector",
     "sub_profession_name": "프라이멀 프로텍터",
     "position": "MELEE",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소",
       "생존형"
@@ -122341,6 +123439,9 @@
     "sub_profession_id": "mystic",
     "sub_profession_name": "미스틱 캐스터",
     "position": "RANGED",
+    "nation_id": "ursus",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -122727,6 +123828,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "로봇",
       "디버프"
@@ -122883,6 +123987,9 @@
     "sub_profession_id": "tactician",
     "sub_profession_name": "전술가",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "제어형"
@@ -123306,6 +124413,9 @@
     "sub_profession_id": "duelist",
     "sub_profession_name": "결전자",
     "position": "MELEE",
+    "nation_id": "kjerag",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "방어형"
@@ -123624,6 +124734,9 @@
     "sub_profession_id": "guardian",
     "sub_profession_name": "가디언",
     "position": "MELEE",
+    "nation_id": "kazimierz",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "힐링",
@@ -124007,6 +125120,9 @@
     "sub_profession_id": "phalanx",
     "sub_profession_name": "진법 캐스터",
     "position": "RANGED",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "방어형"
@@ -124392,6 +125508,9 @@
     "sub_profession_id": "tactician",
     "sub_profession_name": "전술가",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "제어형"
@@ -124800,6 +125919,9 @@
     "sub_profession_id": "longrange",
     "sub_profession_name": "저격수",
     "position": "RANGED",
+    "nation_id": "kazimierz",
+    "group_id": "pinus",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -125178,6 +126300,9 @@
     "sub_profession_id": "fortress",
     "sub_profession_name": "포트리스",
     "position": "MELEE",
+    "nation_id": "kazimierz",
+    "group_id": "pinus",
+    "team_id": "",
     "tags": [
       "딜러",
       "방어형"
@@ -125492,6 +126617,9 @@
     "sub_profession_id": "craftsman",
     "sub_profession_name": "기능공",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "지원"
@@ -125834,6 +126962,9 @@
     "sub_profession_id": "healer",
     "sub_profession_name": "테라피스트",
     "position": "RANGED",
+    "nation_id": "iberia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -126151,6 +127282,9 @@
     "sub_profession_id": "stalker",
     "sub_profession_name": "매복자",
     "position": "MELEE",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -126542,6 +127676,9 @@
     "sub_profession_id": "reaperrange",
     "sub_profession_name": "산탄사수",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "딜러"
@@ -126861,6 +127998,9 @@
     "sub_profession_id": "librator",
     "sub_profession_name": "해방자",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "누커"
     ],
@@ -127177,6 +128317,9 @@
     "sub_profession_id": "blastcaster",
     "sub_profession_name": "블래스트 캐스터",
     "position": "RANGED",
+    "nation_id": "siracusa",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "제어형"
@@ -127492,6 +128635,9 @@
     "sub_profession_id": "wandermedic",
     "sub_profession_name": "방랑 메딕",
     "position": "RANGED",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -127807,6 +128953,9 @@
     "sub_profession_id": "soulcaster",
     "sub_profession_name": "셰이퍼 캐스터",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "tara",
+    "team_id": "",
     "tags": [
       "소환",
       "딜러"
@@ -128224,6 +129373,9 @@
     "sub_profession_id": "traper",
     "sub_profession_name": "함정술사",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "소환",
       "강제이동"
@@ -128563,6 +129715,9 @@
     "sub_profession_id": "tactician",
     "sub_profession_name": "전술가",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "소환"
@@ -128904,6 +130059,9 @@
     "sub_profession_id": "merchant",
     "sub_profession_name": "상인",
     "position": "MELEE",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "쾌속부활",
       "딜러"
@@ -129228,6 +130386,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "rainbow",
     "tags": [
       "딜러"
     ],
@@ -129610,6 +130771,9 @@
     "sub_profession_id": "shotprotector",
     "sub_profession_name": "센트리 프로텍터",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "rainbow",
     "tags": [
       "방어형",
       "딜러"
@@ -129933,6 +131097,9 @@
     "sub_profession_id": "traper",
     "sub_profession_name": "함정술사",
     "position": "RANGED",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "rainbow",
     "tags": [
       "소환",
       "제어형"
@@ -130274,6 +131441,9 @@
     "sub_profession_id": "sword",
     "sub_profession_name": "소드마스터",
     "position": "MELEE",
+    "nation_id": "",
+    "group_id": "",
+    "team_id": "rainbow",
     "tags": [
       "누커",
       "딜러"
@@ -130592,6 +131762,9 @@
     "sub_profession_id": "duelist",
     "sub_profession_name": "결전자",
     "position": "MELEE",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형"
     ],
@@ -130907,6 +132080,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "sami",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -131223,6 +132399,9 @@
     "sub_profession_id": "mystic",
     "sub_profession_name": "미스틱 캐스터",
     "position": "RANGED",
+    "nation_id": "iberia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "제어형"
@@ -131541,6 +132720,9 @@
     "sub_profession_id": "chain",
     "sub_profession_name": "체인 캐스터",
     "position": "RANGED",
+    "nation_id": "sargon",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -131935,6 +133117,9 @@
     "sub_profession_id": "wandermedic",
     "sub_profession_name": "방랑 메딕",
     "position": "RANGED",
+    "nation_id": "yan",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -132250,6 +133435,9 @@
     "sub_profession_id": "hookmaster",
     "sub_profession_name": "후크마스터",
     "position": "MELEE",
+    "nation_id": "egir",
+    "group_id": "abyssal",
+    "team_id": "",
     "tags": [
       "강제이동",
       "딜러",
@@ -132640,6 +133828,9 @@
     "sub_profession_id": "musha",
     "sub_profession_name": "솔로블레이드",
     "position": "MELEE",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "생존형",
       "딜러"
@@ -132956,6 +134147,9 @@
     "sub_profession_id": "tactician",
     "sub_profession_name": "전술가",
     "position": "RANGED",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "제어형"
@@ -133299,6 +134493,9 @@
     "sub_profession_id": "stalker",
     "sub_profession_name": "매복자",
     "position": "MELEE",
+    "nation_id": "higashi",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -133615,6 +134812,9 @@
     "sub_profession_id": "bearer",
     "sub_profession_name": "기수",
     "position": "MELEE",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "지원"
@@ -134002,6 +135202,9 @@
     "sub_profession_id": "craftsman",
     "sub_profession_name": "기능공",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "방어형",
       "지원"
@@ -134340,6 +135543,9 @@
     "sub_profession_id": "instructor",
     "sub_profession_name": "교관",
     "position": "MELEE",
+    "nation_id": "minos",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "지원"
@@ -134727,6 +135933,9 @@
     "sub_profession_id": "librator",
     "sub_profession_name": "해방자",
     "position": "MELEE",
+    "nation_id": "bolivar",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "누커"
     ],
@@ -135046,6 +136255,9 @@
     "sub_profession_id": "ritualist",
     "sub_profession_name": "의식술사",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소"
     ],
@@ -135361,6 +136573,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "columbia",
+    "group_id": "siesta",
+    "team_id": "",
     "tags": [
       "코스트+",
       "방어형"
@@ -135681,6 +136896,9 @@
     "sub_profession_id": "blastcaster",
     "sub_profession_name": "블래스트 캐스터",
     "position": "RANGED",
+    "nation_id": "columbia",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "범위공격",
       "디버프"
@@ -135995,6 +137213,9 @@
     "sub_profession_id": "reaper",
     "sub_profession_name": "리퍼",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "생존형"
@@ -136314,6 +137535,9 @@
     "sub_profession_id": "blessing",
     "sub_profession_name": "비호자",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "지원",
       "생존형"
@@ -136629,6 +137853,9 @@
     "sub_profession_id": "fortress",
     "sub_profession_name": "포트리스",
     "position": "MELEE",
+    "nation_id": "rim",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러",
       "방어형"
@@ -136946,6 +138173,9 @@
     "sub_profession_id": "incantationmedic",
     "sub_profession_name": "주술 메딕",
     "position": "RANGED",
+    "nation_id": "victoria",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "힐링"
     ],
@@ -137260,6 +138490,9 @@
     "sub_profession_id": "charger",
     "sub_profession_name": "돌격수",
     "position": "MELEE",
+    "nation_id": "kazimierz",
+    "group_id": "pinus",
+    "team_id": "",
     "tags": [
       "코스트+",
       "딜러"
@@ -137576,6 +138809,9 @@
     "sub_profession_id": "agent",
     "sub_profession_name": "에이전트",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "코스트+",
       "쾌속부활"
@@ -137893,6 +139129,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "laterano",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "딜러"
     ],
@@ -138208,6 +139447,9 @@
     "sub_profession_id": "primcaster",
     "sub_profession_name": "프라이멀 캐스터",
     "position": "RANGED",
+    "nation_id": "leithanien",
+    "group_id": "",
+    "team_id": "",
     "tags": [
       "원소",
       "딜러"
@@ -138522,6 +139764,9 @@
     "sub_profession_id": "protector",
     "sub_profession_name": "프로텍터",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "action4",
     "tags": [
       "신입"
     ],
@@ -138676,6 +139921,9 @@
     "sub_profession_id": "corecaster",
     "sub_profession_name": "코어 캐스터",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "action4",
     "tags": [
       "신입"
     ],
@@ -138829,6 +140077,9 @@
     "sub_profession_id": "pioneer",
     "sub_profession_name": "척후병",
     "position": "MELEE",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "action4",
     "tags": [
       "신입"
     ],
@@ -138982,6 +140233,9 @@
     "sub_profession_id": "fastshot",
     "sub_profession_name": "명사수",
     "position": "RANGED",
+    "nation_id": "rhodes",
+    "group_id": "",
+    "team_id": "action4",
     "tags": [
       "신입"
     ],

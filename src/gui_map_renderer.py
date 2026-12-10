@@ -3884,7 +3884,7 @@ class InteractiveMapCanvas(QWidget):
         self.update()
 
     def set_pattern_highlights(self, cells: list[tuple[int, int]]) -> None:
-        """Highlight 3x3 matched motif tiles `(row, col)` on the 3D map."""
+        """Highlight matched 3x3 / 4x3 motif tiles `(row, col)` on the 3D map."""
         self._pattern_highlights = tuple(sorted(set(cells)))
         self.update()
 
@@ -3981,8 +3981,8 @@ class InteractiveMapCanvas(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
         if self._layout is None or not self._layout.tile_grid:
-            painter.fillRect(self.rect(), QColor("#0f141b"))
-            painter.setPen(QColor("#64748b"))
+            painter.fillRect(self.rect(), QColor("#09090c"))
+            painter.setPen(QColor("#78716c"))
             painter.drawText(
                 self.rect(),
                 Qt.AlignCenter,

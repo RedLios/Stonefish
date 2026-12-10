@@ -1,173 +1,233 @@
 {
-  "k": 24,
+  "schema_version": 2,
+  "k": 40,
+  "k_3x3": 24,
+  "k_4x3": 16,
   "motifs": [
     {
       "motif_id": 0,
-      "name_kr": "통로 둘러싼 중앙 고지대 섬",
-      "description_kr": "사방의 적 경로를 감시할 수 있는 중앙 언덕 거점(다방향 사거리/힐러 핵심 위치)",
-      "tactical_role_hint": "중앙 메딕 · 광역 원거리",
-      "idf_weight": 1.2971,
-      "corpus_count": 1745,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "출현·방어선 직선 진입로",
+      "description_kr": "초반 적 유입이나 방어선 직전 차단이 중요한 코스트/저지 압박 구역",
+      "tactical_role_hint": "뱅가드 · 다저지 디펜더",
+      "idf_weight": 1.4115,
+      "corpus_count": 1329,
       "preview_grid": [
         [
-          "F",
           "W",
-          "M"
+          "W",
+          "W"
         ],
         [
-          "M",
-          "R",
-          "M"
+          "F",
+          "F",
+          "P"
         ],
         [
-          "M",
-          "R",
-          "M"
+          "F",
+          "F",
+          "F"
         ]
       ]
     },
     {
       "motif_id": 1,
-      "name_kr": "통로 둘러싼 중앙 고지대 섬 (B)",
-      "description_kr": "사방의 적 경로를 감시할 수 있는 중앙 언덕 거점(다방향 사거리/힐러 핵심 위치)",
-      "tactical_role_hint": "중앙 메딕 · 광역 원거리",
-      "idf_weight": 1.3025,
-      "corpus_count": 1683,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "구멍·수역 인접 낙사/협곡",
+      "description_kr": "구멍 또는 수역과 통로가 맞닿아 강제이동·원거리 교란에 유리한 지형",
+      "tactical_role_hint": "강제이동 · 원거리/감속",
+      "idf_weight": 4.7317,
+      "corpus_count": 210,
       "preview_grid": [
         [
-          "W",
-          "W",
-          "W"
+          "H",
+          "H",
+          "H"
         ],
         [
-          "R",
-          "R",
-          "R"
+          "H",
+          "H",
+          "H"
         ],
         [
-          "M",
-          "M",
-          "M"
+          "H",
+          "H",
+          "H"
         ]
       ]
     },
     {
       "motif_id": 2,
-      "name_kr": "복합 외곽 전술 지형 #3",
-      "description_kr": "통로와 배치 불가 지형이 혼재된 복합 전술 구역",
-      "tactical_role_hint": "유연 배치 · 보조 화력",
-      "idf_weight": 1.3671,
-      "corpus_count": 1086,
-      "preview_grid": [
-        [
-          "W",
-          "W",
-          "W"
-        ],
-        [
-          "R",
-          "M",
-          "M"
-        ],
-        [
-          "M",
-          "M",
-          "M"
-        ]
-      ]
-    },
-    {
-      "motif_id": 3,
+      "patch_shape": [
+        3,
+        3
+      ],
       "name_kr": "고지대 인접 병목 통로",
       "description_kr": "적 이동로 양옆에 고지대가 붙은 전형적인 광역·직선 화력 집중(킬박스) 지형",
       "tactical_role_hint": "광역 딜러 · 핵심 저지 탱커",
-      "idf_weight": 1.2998,
-      "corpus_count": 1611,
+      "idf_weight": 1.3333,
+      "corpus_count": 967,
       "preview_grid": [
         [
           "W",
-          "W",
+          "F",
           "W"
         ],
         [
-          "M",
+          "R",
           "M",
           "M"
         ],
         [
           "R",
-          "R",
+          "M",
           "R"
         ]
       ]
     },
     {
+      "motif_id": 3,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "고지대 인접 병목 통로 (B)",
+      "description_kr": "적 이동로 양옆에 고지대가 붙은 전형적인 광역·직선 화력 집중(킬박스) 지형",
+      "tactical_role_hint": "광역 딜러 · 핵심 저지 탱커",
+      "idf_weight": 1.3222,
+      "corpus_count": 1123,
+      "preview_grid": [
+        [
+          "R",
+          "R",
+          "M"
+        ],
+        [
+          "M",
+          "M",
+          "M"
+        ],
+        [
+          "R",
+          "R",
+          "M"
+        ]
+      ]
+    },
+    {
       "motif_id": 4,
-      "name_kr": "구멍·수역 인접 낙사/협곡",
-      "description_kr": "구멍 또는 수역과 통로가 맞닿아 강제이동·원거리 교란에 유리한 지형",
-      "tactical_role_hint": "강제이동 · 원거리/감속",
-      "idf_weight": 3.4729,
-      "corpus_count": 257,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "복합 외곽 전술 지형 #5",
+      "description_kr": "통로와 배치 불가 지형이 혼재된 복합 전술 구역",
+      "tactical_role_hint": "유연 배치 · 보조 화력",
+      "idf_weight": 1.2479,
+      "corpus_count": 1724,
       "preview_grid": [
         [
           "W",
-          "H",
-          "M"
+          "W",
+          "W"
         ],
         [
-          "F",
-          "H",
-          "M"
+          "W",
+          "W",
+          "W"
         ],
         [
+          "W",
           "F",
-          "H",
           "M"
         ]
       ]
     },
     {
       "motif_id": 5,
-      "name_kr": "출현·방어선 직선 진입로",
-      "description_kr": "초반 적 유입이나 방어선 직전 차단이 중요한 코스트/저지 압박 구역",
-      "tactical_role_hint": "뱅가드 · 다저지 디펜더",
-      "idf_weight": 1.5866,
-      "corpus_count": 1108,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "개활지 근거리 평원",
+      "description_kr": "고지대 지원이 적은 넓은 지상 통로로 근거리 가드·자힐·다저지 라인전 비중이 높음",
+      "tactical_role_hint": "근거리 광역/자힐 · 디펜더",
+      "idf_weight": 1.5433,
+      "corpus_count": 1921,
       "preview_grid": [
         [
-          "W",
-          "W",
-          "W"
+          "F",
+          "F",
+          "M"
         ],
         [
-          "F",
-          "F",
-          "F"
+          "M",
+          "M",
+          "M"
         ],
         [
-          "F",
-          "F",
-          "F"
+          "M",
+          "M",
+          "M"
         ]
       ]
     },
     {
       "motif_id": 6,
-      "name_kr": "통로 둘러싼 중앙 고지대 섬 (C)",
-      "description_kr": "사방의 적 경로를 감시할 수 있는 중앙 언덕 거점(다방향 사거리/힐러 핵심 위치)",
-      "tactical_role_hint": "중앙 메딕 · 광역 원거리",
-      "idf_weight": 1.1727,
-      "corpus_count": 1759,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "출현·방어선 직선 진입로 (B)",
+      "description_kr": "초반 적 유입이나 방어선 직전 차단이 중요한 코스트/저지 압박 구역",
+      "tactical_role_hint": "뱅가드 · 다저지 디펜더",
+      "idf_weight": 1.6369,
+      "corpus_count": 1115,
       "preview_grid": [
         [
           "F",
-          "W",
+          "F",
+          "F"
+        ],
+        [
+          "F",
+          "F",
+          "F"
+        ],
+        [
+          "F",
+          "F",
+          "F"
+        ]
+      ]
+    },
+    {
+      "motif_id": 7,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "통로 둘러싼 중앙 고지대 섬",
+      "description_kr": "사방의 적 경로를 감시할 수 있는 중앙 언덕 거점(다방향 사거리/힐러 핵심 위치)",
+      "tactical_role_hint": "중앙 메딕 · 광역 원거리",
+      "idf_weight": 1.4055,
+      "corpus_count": 1069,
+      "preview_grid": [
+        [
+          "F",
+          "F",
           "M"
         ],
         [
           "R",
           "R",
-          "M"
+          "R"
         ],
         [
           "M",
@@ -177,12 +237,45 @@
       ]
     },
     {
-      "motif_id": 7,
-      "name_kr": "출현·방어선 직선 진입로 (B)",
+      "motif_id": 8,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "출현·방어선 인접 킬존",
+      "description_kr": "적 출현구 또는 방어선 바로 앞 고지대 지원이 가능한 핵심 방어·스폰킬 지형",
+      "tactical_role_hint": "초반 전개 · 저지 + 고지대 화력",
+      "idf_weight": 1.3995,
+      "corpus_count": 1177,
+      "preview_grid": [
+        [
+          "W",
+          "W",
+          "P"
+        ],
+        [
+          "R",
+          "W",
+          "M"
+        ],
+        [
+          "R",
+          "F",
+          "M"
+        ]
+      ]
+    },
+    {
+      "motif_id": 9,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "출현·방어선 직선 진입로 (C)",
       "description_kr": "초반 적 유입이나 방어선 직전 차단이 중요한 코스트/저지 압박 구역",
       "tactical_role_hint": "뱅가드 · 다저지 디펜더",
-      "idf_weight": 1.2944,
-      "corpus_count": 1129,
+      "idf_weight": 1.2078,
+      "corpus_count": 1183,
       "preview_grid": [
         [
           "W",
@@ -192,135 +285,97 @@
         [
           "M",
           "M",
-          "M"
+          "F"
         ],
         [
           "M",
           "W",
           "M"
-        ]
-      ]
-    },
-    {
-      "motif_id": 8,
-      "name_kr": "구멍·수역 인접 낙사/협곡 (B)",
-      "description_kr": "구멍 또는 수역과 통로가 맞닿아 강제이동·원거리 교란에 유리한 지형",
-      "tactical_role_hint": "강제이동 · 원거리/감속",
-      "idf_weight": 3.497,
-      "corpus_count": 324,
-      "preview_grid": [
-        [
-          "H",
-          "H",
-          "H"
-        ],
-        [
-          "H",
-          "F",
-          "F"
-        ],
-        [
-          "F",
-          "M",
-          "M"
-        ]
-      ]
-    },
-    {
-      "motif_id": 9,
-      "name_kr": "위험 장판·활성 오리지늄 구역",
-      "description_kr": "지속 피해·부식·오염 타일이 밀집해 힐러 유지력 또는 자힐 탱커가 필수인 구역",
-      "tactical_role_hint": "치유/유지 · 자힐 탱커",
-      "idf_weight": 4.2662,
-      "corpus_count": 567,
-      "preview_grid": [
-        [
-          "X",
-          "X",
-          "X"
-        ],
-        [
-          "X",
-          "X",
-          "X"
-        ],
-        [
-          "X",
-          "X",
-          "X"
         ]
       ]
     },
     {
       "motif_id": 10,
-      "name_kr": "외곽 벽면·우회 통로",
-      "description_kr": "외곽 벽면이 한쪽을 막고 있어 단일 전선 집중·좁은 길목 저지에 적합한 구역",
-      "tactical_role_hint": "단일 돌파 · 좁은 길목 저지",
-      "idf_weight": 1.4708,
-      "corpus_count": 1114,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "근·원거리 겸용 자유 배치 구역",
+      "description_kr": "근거리와 원거리를 모두 배치할 수 있어 화력 조합 자유도가 매우 높은 지형",
+      "tactical_role_hint": "자유 화력 · 광역 집중",
+      "idf_weight": 4.5086,
+      "corpus_count": 361,
       "preview_grid": [
         [
+          "F",
           "W",
-          "W",
-          "W"
+          "A"
         ],
         [
-          "F",
-          "F",
-          "M"
+          "A",
+          "A",
+          "A"
         ],
         [
-          "W",
-          "W",
-          "W"
+          "A",
+          "A",
+          "A"
         ]
       ]
     },
     {
       "motif_id": 11,
-      "name_kr": "지상·고지대 균형 교차로",
-      "description_kr": "근거리 저지선과 원거리 지원 타일이 균형 있게 맞물린 표준 전술 교전 지형",
-      "tactical_role_hint": "탱커 + 원딜 + 메딕 표준 조합",
-      "idf_weight": 1.3217,
-      "corpus_count": 1113,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "개활지 근거리 평원 (B)",
+      "description_kr": "고지대 지원이 적은 넓은 지상 통로로 근거리 가드·자힐·다저지 라인전 비중이 높음",
+      "tactical_role_hint": "근거리 광역/자힐 · 디펜더",
+      "idf_weight": 1.3847,
+      "corpus_count": 1670,
       "preview_grid": [
         [
-          "F",
-          "F",
-          "R"
+          "W",
+          "W",
+          "W"
         ],
         [
           "M",
           "M",
-          "R"
+          "M"
         ],
         [
           "M",
           "M",
-          "R"
+          "M"
         ]
       ]
     },
     {
       "motif_id": 12,
-      "name_kr": "출현·방어선 직선 진입로 (C)",
-      "description_kr": "초반 적 유입이나 방어선 직전 차단이 중요한 코스트/저지 압박 구역",
-      "tactical_role_hint": "뱅가드 · 다저지 디펜더",
-      "idf_weight": 1.436,
-      "corpus_count": 1468,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "외곽 벽면·우회 통로",
+      "description_kr": "외곽 벽면이 한쪽을 막고 있어 단일 전선 집중·좁은 길목 저지에 적합한 구역",
+      "tactical_role_hint": "단일 돌파 · 좁은 길목 저지",
+      "idf_weight": 1.2712,
+      "corpus_count": 2174,
       "preview_grid": [
         [
-          "F",
-          "F",
-          "F"
+          "W",
+          "W",
+          "W"
         ],
         [
-          "R",
-          "F",
-          "F"
+          "W",
+          "W",
+          "R"
         ],
         [
-          "F",
+          "M",
           "M",
           "M"
         ]
@@ -328,136 +383,160 @@
     },
     {
       "motif_id": 13,
-      "name_kr": "근·원거리 겸용 자유 배치 구역",
-      "description_kr": "근거리와 원거리를 모두 배치할 수 있어 화력 조합 자유도가 매우 높은 지형",
-      "tactical_role_hint": "자유 화력 · 광역 집중",
-      "idf_weight": 4.5715,
-      "corpus_count": 297,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "통로 둘러싼 중앙 고지대 섬 (B)",
+      "description_kr": "사방의 적 경로를 감시할 수 있는 중앙 언덕 거점(다방향 사거리/힐러 핵심 위치)",
+      "tactical_role_hint": "중앙 메딕 · 광역 원거리",
+      "idf_weight": 1.2352,
+      "corpus_count": 2153,
       "preview_grid": [
         [
+          "M",
           "W",
-          "W",
-          "A"
+          "M"
         ],
         [
-          "A",
-          "A",
-          "A"
+          "M",
+          "R",
+          "M"
         ],
         [
-          "A",
-          "A",
-          "A"
+          "M",
+          "R",
+          "M"
         ]
       ]
     },
     {
       "motif_id": 14,
-      "name_kr": "고지대 인접 병목 통로 (B)",
-      "description_kr": "적 이동로 양옆에 고지대가 붙은 전형적인 광역·직선 화력 집중(킬박스) 지형",
-      "tactical_role_hint": "광역 딜러 · 핵심 저지 탱커",
-      "idf_weight": 1.3584,
-      "corpus_count": 1170,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "외곽 벽면·우회 통로 (B)",
+      "description_kr": "외곽 벽면이 한쪽을 막고 있어 단일 전선 집중·좁은 길목 저지에 적합한 구역",
+      "tactical_role_hint": "단일 돌파 · 좁은 길목 저지",
+      "idf_weight": 1.1932,
+      "corpus_count": 2028,
       "preview_grid": [
         [
           "W",
-          "R",
-          "R"
+          "W",
+          "W"
         ],
         [
-          "M",
+          "P",
           "M",
           "M"
         ],
         [
-          "R",
-          "R",
-          "R"
+          "W",
+          "W",
+          "W"
         ]
       ]
     },
     {
       "motif_id": 15,
-      "name_kr": "외곽 벽면·우회 통로 (B)",
-      "description_kr": "외곽 벽면이 한쪽을 막고 있어 단일 전선 집중·좁은 길목 저지에 적합한 구역",
-      "tactical_role_hint": "단일 돌파 · 좁은 길목 저지",
-      "idf_weight": 1.2757,
-      "corpus_count": 2112,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "고지대 인접 병목 통로 (C)",
+      "description_kr": "적 이동로 양옆에 고지대가 붙은 전형적인 광역·직선 화력 집중(킬박스) 지형",
+      "tactical_role_hint": "광역 딜러 · 핵심 저지 탱커",
+      "idf_weight": 1.4266,
+      "corpus_count": 824,
       "preview_grid": [
         [
           "W",
-          "W",
-          "W"
-        ],
-        [
-          "W",
-          "W",
-          "W"
-        ],
-        [
-          "F",
-          "F",
+          "R",
           "M"
+        ],
+        [
+          "M",
+          "M",
+          "M"
+        ],
+        [
+          "M",
+          "M",
+          "R"
         ]
       ]
     },
     {
       "motif_id": 16,
-      "name_kr": "출현·방어선 인접 킬존",
-      "description_kr": "적 출현구 또는 방어선 바로 앞 고지대 지원이 가능한 핵심 방어·스폰킬 지형",
-      "tactical_role_hint": "초반 전개 · 저지 + 고지대 화력",
-      "idf_weight": 1.3905,
-      "corpus_count": 1131,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "출현·방어선 직선 진입로 (D)",
+      "description_kr": "초반 적 유입이나 방어선 직전 차단이 중요한 코스트/저지 압박 구역",
+      "tactical_role_hint": "뱅가드 · 다저지 디펜더",
+      "idf_weight": 1.48,
+      "corpus_count": 778,
       "preview_grid": [
         [
           "W",
           "W",
-          "P"
+          "W"
         ],
         [
-          "R",
-          "R",
+          "P",
+          "F",
           "M"
         ],
         [
-          "R",
-          "R",
+          "P",
+          "M",
           "M"
         ]
       ]
     },
     {
       "motif_id": 17,
-      "name_kr": "구멍·수역 인접 낙사/협곡 (C)",
-      "description_kr": "구멍 또는 수역과 통로가 맞닿아 강제이동·원거리 교란에 유리한 지형",
-      "tactical_role_hint": "강제이동 · 원거리/감속",
-      "idf_weight": 3.1675,
-      "corpus_count": 439,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "지상·고지대 균형 교차로",
+      "description_kr": "근거리 저지선과 원거리 지원 타일이 균형 있게 맞물린 표준 전술 교전 지형",
+      "tactical_role_hint": "탱커 + 원딜 + 메딕 표준 조합",
+      "idf_weight": 1.6636,
+      "corpus_count": 603,
       "preview_grid": [
         [
-          "H",
-          "H",
-          "H"
+          "F",
+          "F",
+          "R"
         ],
         [
           "M",
           "M",
-          "M"
+          "R"
         ],
         [
-          "W",
-          "W",
-          "W"
+          "M",
+          "M",
+          "R"
         ]
       ]
     },
     {
       "motif_id": 18,
-      "name_kr": "구멍·수역 인접 낙사/협곡 (D)",
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "구멍·수역 인접 낙사/협곡 (B)",
       "description_kr": "구멍 또는 수역과 통로가 맞닿아 강제이동·원거리 교란에 유리한 지형",
       "tactical_role_hint": "강제이동 · 원거리/감속",
-      "idf_weight": 4.6457,
-      "corpus_count": 333,
+      "idf_weight": 3.1562,
+      "corpus_count": 727,
       "preview_grid": [
         [
           "H",
@@ -465,49 +544,57 @@
           "H"
         ],
         [
-          "H",
-          "H",
-          "H"
+          "F",
+          "F",
+          "M"
         ],
         [
-          "H",
-          "H",
-          "H"
+          "F",
+          "F",
+          "F"
         ]
       ]
     },
     {
       "motif_id": 19,
-      "name_kr": "구멍·수역 인접 낙사/협곡 (E)",
-      "description_kr": "구멍 또는 수역과 통로가 맞닿아 강제이동·원거리 교란에 유리한 지형",
-      "tactical_role_hint": "강제이동 · 원거리/감속",
-      "idf_weight": 4.6457,
-      "corpus_count": 137,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "외곽 벽면·우회 통로 (C)",
+      "description_kr": "외곽 벽면이 한쪽을 막고 있어 단일 전선 집중·좁은 길목 저지에 적합한 구역",
+      "tactical_role_hint": "단일 돌파 · 좁은 길목 저지",
+      "idf_weight": 1.2377,
+      "corpus_count": 1164,
       "preview_grid": [
         [
           "W",
           "W",
-          "H"
+          "W"
+        ],
+        [
+          "W",
+          "M",
+          "M"
         ],
         [
           "F",
-          "H",
-          "H"
-        ],
-        [
-          "H",
-          "H",
-          "H"
+          "M",
+          "R"
         ]
       ]
     },
     {
       "motif_id": 20,
-      "name_kr": "외곽 벽면·우회 통로 (C)",
-      "description_kr": "외곽 벽면이 한쪽을 막고 있어 단일 전선 집중·좁은 길목 저지에 적합한 구역",
-      "tactical_role_hint": "단일 돌파 · 좁은 길목 저지",
-      "idf_weight": 1.3217,
-      "corpus_count": 1119,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "구멍·수역 인접 낙사/협곡 (C)",
+      "description_kr": "구멍 또는 수역과 통로가 맞닿아 강제이동·원거리 교란에 유리한 지형",
+      "tactical_role_hint": "강제이동 · 원거리/감속",
+      "idf_weight": 4.5086,
+      "corpus_count": 219,
       "preview_grid": [
         [
           "W",
@@ -515,49 +602,28 @@
           "W"
         ],
         [
-          "W",
-          "P",
-          "F"
+          "H",
+          "H",
+          "H"
         ],
         [
-          "W",
-          "M",
-          "W"
+          "H",
+          "H",
+          "H"
         ]
       ]
     },
     {
       "motif_id": 21,
-      "name_kr": "개활지 근거리 평원",
-      "description_kr": "고지대 지원이 적은 넓은 지상 통로로 근거리 가드·자힐·다저지 라인전 비중이 높음",
-      "tactical_role_hint": "근거리 광역/자힐 · 디펜더",
-      "idf_weight": 1.3555,
-      "corpus_count": 2284,
-      "preview_grid": [
-        [
-          "R",
-          "F",
-          "M"
-        ],
-        [
-          "M",
-          "M",
-          "M"
-        ],
-        [
-          "M",
-          "M",
-          "M"
-        ]
-      ]
-    },
-    {
-      "motif_id": 22,
-      "name_kr": "복합 외곽 전술 지형 #23",
-      "description_kr": "통로와 배치 불가 지형이 혼재된 복합 전술 구역",
-      "tactical_role_hint": "유연 배치 · 보조 화력",
-      "idf_weight": 1.2368,
-      "corpus_count": 1804,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "고지대 인접 병목 통로 (D)",
+      "description_kr": "적 이동로 양옆에 고지대가 붙은 전형적인 광역·직선 화력 집중(킬박스) 지형",
+      "tactical_role_hint": "광역 딜러 · 핵심 저지 탱커",
+      "idf_weight": 1.3085,
+      "corpus_count": 1711,
       "preview_grid": [
         [
           "W",
@@ -570,32 +636,577 @@
           "M"
         ],
         [
-          "F",
           "R",
+          "R",
+          "R"
+        ]
+      ]
+    },
+    {
+      "motif_id": 22,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "통로 둘러싼 중앙 고지대 섬 (C)",
+      "description_kr": "사방의 적 경로를 감시할 수 있는 중앙 언덕 거점(다방향 사거리/힐러 핵심 위치)",
+      "tactical_role_hint": "중앙 메딕 · 광역 원거리",
+      "idf_weight": 1.3058,
+      "corpus_count": 1322,
+      "preview_grid": [
+        [
+          "W",
+          "W",
+          "M"
+        ],
+        [
+          "R",
+          "R",
+          "M"
+        ],
+        [
+          "M",
+          "M",
           "M"
         ]
       ]
     },
     {
       "motif_id": 23,
-      "name_kr": "출현·방어선 직선 진입로 (D)",
-      "description_kr": "초반 적 유입이나 방어선 직전 차단이 중요한 코스트/저지 압박 구역",
-      "tactical_role_hint": "뱅가드 · 다저지 디펜더",
-      "idf_weight": 1.3876,
-      "corpus_count": 788,
+      "patch_shape": [
+        3,
+        3
+      ],
+      "name_kr": "통로 둘러싼 중앙 고지대 섬 (D)",
+      "description_kr": "사방의 적 경로를 감시할 수 있는 중앙 언덕 거점(다방향 사거리/힐러 핵심 위치)",
+      "tactical_role_hint": "중앙 메딕 · 광역 원거리",
+      "idf_weight": 1.4963,
+      "corpus_count": 721,
       "preview_grid": [
         [
+          "W",
+          "W",
+          "R"
+        ],
+        [
+          "R",
+          "R",
+          "R"
+        ],
+        [
+          "M",
+          "M",
+          "M"
+        ]
+      ]
+    },
+    {
+      "motif_id": 24,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "외곽 벽면·장거리 우회로",
+      "description_kr": "외곽 벽면이 한쪽을 막고 있어 단일 전선 집중·좁은 길목 저지에 적합한 구역",
+      "tactical_role_hint": "단일 돌파 · 좁은 길목 저지",
+      "idf_weight": 1.3361,
+      "corpus_count": 2837,
+      "preview_grid": [
+        [
+          "W",
           "W",
           "W",
           "W"
         ],
         [
-          "P",
+          "W",
+          "W",
+          "W",
+          "F"
+        ],
+        [
+          "W",
+          "W",
+          "F",
+          "M"
+        ]
+      ]
+    },
+    {
+      "motif_id": 25,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "광역 개활지 근거리 평원",
+      "description_kr": "고지대 지원이 적은 넓은 지상 통로로 근거리 가드·자힐·다저지 라인전 비중이 높음",
+      "tactical_role_hint": "근거리 광역/자힐 · 디펜더",
+      "idf_weight": 1.2078,
+      "corpus_count": 4817,
+      "preview_grid": [
+        [
+          "F",
+          "M",
           "M",
           "M"
         ],
         [
+          "M",
+          "M",
+          "M",
+          "M"
+        ],
+        [
+          "M",
+          "M",
+          "M",
+          "M"
+        ]
+      ]
+    },
+    {
+      "motif_id": 26,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "통로 둘러싼 중앙 고지대 섬",
+      "description_kr": "사방의 적 경로를 감시할 수 있는 중앙 언덕 거점(다방향 사거리/힐러 핵심 위치)",
+      "tactical_role_hint": "중앙 메딕 · 광역 원거리",
+      "idf_weight": 1.0681,
+      "corpus_count": 6363,
+      "preview_grid": [
+        [
+          "W",
+          "M",
+          "W",
+          "M"
+        ],
+        [
+          "W",
+          "M",
+          "R",
+          "M"
+        ],
+        [
+          "W",
+          "M",
+          "F",
+          "M"
+        ]
+      ]
+    },
+    {
+      "motif_id": 27,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "외곽 벽면·장거리 우회로 (B)",
+      "description_kr": "외곽 벽면이 한쪽을 막고 있어 단일 전선 집중·좁은 길목 저지에 적합한 구역",
+      "tactical_role_hint": "단일 돌파 · 좁은 길목 저지",
+      "idf_weight": 1.1321,
+      "corpus_count": 2844,
+      "preview_grid": [
+        [
+          "W",
+          "W",
           "P",
+          "W"
+        ],
+        [
+          "W",
+          "W",
+          "M",
+          "W"
+        ],
+        [
+          "F",
+          "F",
+          "M",
+          "W"
+        ]
+      ]
+    },
+    {
+      "motif_id": 28,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "3×4 사거리 고지대 화력망",
+      "description_kr": "표준 원거리 사거리(3×4) 전체로 적 접근로를 덮을 수 있는 핵심 언덕 사격 구역",
+      "tactical_role_hint": "명사수/코어캐스터 · 대공·감속",
+      "idf_weight": 1.1074,
+      "corpus_count": 3219,
+      "preview_grid": [
+        [
+          "W",
+          "F",
+          "M",
+          "R"
+        ],
+        [
+          "W",
+          "M",
+          "M",
+          "R"
+        ],
+        [
+          "F",
+          "M",
+          "M",
+          "R"
+        ]
+      ]
+    },
+    {
+      "motif_id": 29,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "출현·방어선 연장 진입로",
+      "description_kr": "초반 적 유입이나 방어선 직전 차단이 중요한 코스트/저지 압박 구역",
+      "tactical_role_hint": "뱅가드 · 다저지 디펜더",
+      "idf_weight": 1.1598,
+      "corpus_count": 3332,
+      "preview_grid": [
+        [
+          "W",
+          "W",
+          "W",
+          "W"
+        ],
+        [
+          "F",
+          "M",
+          "M",
+          "M"
+        ],
+        [
+          "M",
+          "M",
+          "M",
+          "M"
+        ]
+      ]
+    },
+    {
+      "motif_id": 30,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "구멍·수역 연장 낙사 협곡",
+      "description_kr": "구멍 또는 수역과 통로가 맞닿아 강제이동·원거리 교란에 유리한 지형",
+      "tactical_role_hint": "강제이동 · 원거리/감속",
+      "idf_weight": 4.6517,
+      "corpus_count": 432,
+      "preview_grid": [
+        [
+          "H",
+          "H",
+          "H",
+          "H"
+        ],
+        [
+          "H",
+          "H",
+          "H",
+          "H"
+        ],
+        [
+          "H",
+          "H",
+          "H",
+          "H"
+        ]
+      ]
+    },
+    {
+      "motif_id": 31,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "구멍·수역 연장 낙사 협곡 (B)",
+      "description_kr": "구멍 또는 수역과 통로가 맞닿아 강제이동·원거리 교란에 유리한 지형",
+      "tactical_role_hint": "강제이동 · 원거리/감속",
+      "idf_weight": 3.0735,
+      "corpus_count": 1357,
+      "preview_grid": [
+        [
+          "H",
+          "H",
+          "H",
+          "H"
+        ],
+        [
+          "H",
+          "F",
+          "F",
+          "F"
+        ],
+        [
+          "H",
+          "F",
+          "F",
+          "F"
+        ]
+      ]
+    },
+    {
+      "motif_id": 32,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "통로 둘러싼 중앙 고지대 섬 (B)",
+      "description_kr": "사방의 적 경로를 감시할 수 있는 중앙 언덕 거점(다방향 사거리/힐러 핵심 위치)",
+      "tactical_role_hint": "중앙 메딕 · 광역 원거리",
+      "idf_weight": 1.1645,
+      "corpus_count": 3364,
+      "preview_grid": [
+        [
+          "W",
+          "W",
+          "W",
+          "W"
+        ],
+        [
+          "W",
+          "W",
+          "R",
+          "W"
+        ],
+        [
+          "M",
+          "M",
+          "M",
+          "M"
+        ]
+      ]
+    },
+    {
+      "motif_id": 33,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "통로 둘러싼 중앙 고지대 섬 (C)",
+      "description_kr": "사방의 적 경로를 감시할 수 있는 중앙 언덕 거점(다방향 사거리/힐러 핵심 위치)",
+      "tactical_role_hint": "중앙 메딕 · 광역 원거리",
+      "idf_weight": 1.1298,
+      "corpus_count": 3836,
+      "preview_grid": [
+        [
+          "F",
+          "M",
+          "M",
+          "M"
+        ],
+        [
+          "W",
+          "R",
+          "R",
+          "R"
+        ],
+        [
+          "M",
+          "M",
+          "M",
+          "M"
+        ]
+      ]
+    },
+    {
+      "motif_id": 34,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "출현·방어선 장거리 킬존",
+      "description_kr": "적 출현구 또는 방어선 바로 앞 고지대 지원이 가능한 핵심 방어·스폰킬 지형",
+      "tactical_role_hint": "초반 전개 · 저지 + 고지대 화력",
+      "idf_weight": 1.1413,
+      "corpus_count": 4250,
+      "preview_grid": [
+        [
+          "F",
+          "F",
+          "F",
+          "M"
+        ],
+        [
+          "M",
+          "F",
+          "F",
+          "M"
+        ],
+        [
+          "M",
+          "F",
+          "F",
+          "M"
+        ]
+      ]
+    },
+    {
+      "motif_id": 35,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "구멍·수역 연장 낙사 협곡 (C)",
+      "description_kr": "구멍 또는 수역과 통로가 맞닿아 강제이동·원거리 교란에 유리한 지형",
+      "tactical_role_hint": "강제이동 · 원거리/감속",
+      "idf_weight": 4.5775,
+      "corpus_count": 405,
+      "preview_grid": [
+        [
+          "W",
+          "H",
+          "H",
+          "H"
+        ],
+        [
+          "W",
+          "H",
+          "H",
+          "H"
+        ],
+        [
+          "F",
+          "H",
+          "H",
+          "H"
+        ]
+      ]
+    },
+    {
+      "motif_id": 36,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "4칸 직선 화력 회랑(일직선 각)",
+      "description_kr": "4타일 연속 직선 통로와 양옆 고지대·벽이 맞물려 직선 광역/관통 화력 효율이 극대화되는 지형",
+      "tactical_role_hint": "직선 광역/마딜 · 핵심 저지 탱커",
+      "idf_weight": 1.1208,
+      "corpus_count": 4369,
+      "preview_grid": [
+        [
+          "W",
+          "W",
+          "W",
+          "W"
+        ],
+        [
+          "M",
+          "M",
+          "M",
+          "M"
+        ],
+        [
+          "W",
+          "R",
+          "R",
+          "R"
+        ]
+      ]
+    },
+    {
+      "motif_id": 37,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "외곽 벽면·장거리 우회로 (C)",
+      "description_kr": "외곽 벽면이 한쪽을 막고 있어 단일 전선 집중·좁은 길목 저지에 적합한 구역",
+      "tactical_role_hint": "단일 돌파 · 좁은 길목 저지",
+      "idf_weight": 1.1321,
+      "corpus_count": 3077,
+      "preview_grid": [
+        [
+          "W",
+          "W",
+          "W",
+          "W"
+        ],
+        [
+          "W",
+          "M",
+          "M",
+          "M"
+        ],
+        [
+          "W",
+          "M",
+          "R",
+          "R"
+        ]
+      ]
+    },
+    {
+      "motif_id": 38,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "확장 위험 장판·오염 구역",
+      "description_kr": "지속 피해·부식·오염 타일이 밀집해 힐러 유지력 또는 자힐 탱커가 필수인 구역",
+      "tactical_role_hint": "치유/유지 · 자힐 탱커",
+      "idf_weight": 4.2209,
+      "corpus_count": 1288,
+      "preview_grid": [
+        [
+          "X",
+          "X",
+          "X",
+          "X"
+        ],
+        [
+          "X",
+          "X",
+          "X",
+          "X"
+        ],
+        [
+          "X",
+          "X",
+          "X",
+          "X"
+        ]
+      ]
+    },
+    {
+      "motif_id": 39,
+      "patch_shape": [
+        3,
+        4
+      ],
+      "name_kr": "4×3 복합 외곽 전술 지형 #16",
+      "description_kr": "통로와 배치 불가 지형이 혼재된 복합 전술 구역",
+      "tactical_role_hint": "유연 배치 · 보조 화력",
+      "idf_weight": 1.1575,
+      "corpus_count": 3480,
+      "preview_grid": [
+        [
+          "W",
+          "W",
+          "M",
+          "M"
+        ],
+        [
+          "W",
+          "R",
+          "M",
+          "M"
+        ],
+        [
+          "W",
+          "F",
           "M",
           "M"
         ]
@@ -644,6 +1255,15 @@
     "act12d0_07",
     "act12d0_08",
     "act12d0_09",
+    "act12d0_ex01",
+    "act12d0_ex02",
+    "act12d0_ex03",
+    "act12d0_ex04",
+    "act12d0_ex05",
+    "act12d0_ex06",
+    "act12d0_ex07",
+    "act12d0_ex08",
+    "act12d0_tr01",
     "act12side_01",
     "act12side_02",
     "act12side_03",
@@ -668,15 +1288,35 @@
     "act12side_s04",
     "act12side_tr01",
     "act12side_tr02",
+    "act13d5_01",
+    "act13d5_02",
+    "act13d5_03",
+    "act13d5_04",
+    "act13d5_05",
+    "act13d5_06",
+    "act13d5_07",
+    "act13d5_08",
+    "act13d5_ex01",
+    "act13d5_ex02",
+    "act13d5_ex03",
+    "act13d5_ex04",
+    "act13d5_ex05",
+    "act13d5_ex06",
+    "act13d5_ex07",
+    "act13d5_ex08",
+    "act13d5_tr01",
     "act14side_05",
     "act16d5_05",
     "act16side_04",
     "act17side_01",
     "act17side_05",
     "act18d3_06",
+    "act18mini_s01",
     "act18side_04",
     "act19side_04",
+    "act1multi_fortress-ex-01",
     "act1multi_fortress-ex-02",
+    "act1multi_fortress-rm01",
     "act20side_05",
     "act22side_05",
     "act23side_05",
@@ -687,6 +1327,9 @@
     "act27side_05",
     "act29side_04",
     "act29side_05",
+    "act2multi_fortress-ex-01",
+    "act2multi_fortress-ex-02",
+    "act2multi_fortress-rm01",
     "act2vmulti-ex06",
     "act33side_05",
     "act35side_05",
@@ -723,14 +1366,35 @@
     "camp_r_26",
     "camp_r_31",
     "camp_r_32",
+    "level_guide_01",
+    "level_guide_02",
     "hard_05-01",
     "hard_05-02",
     "hard_05-03",
     "hard_05-04",
     "hard_06-01",
     "hard_06-02",
+    "hard_06-03",
+    "hard_06-04",
+    "hard_07-01",
+    "hard_07-02",
     "hard_07-03",
+    "hard_07-04",
+    "hard_08-01",
+    "hard_08-02",
+    "hard_08-03",
+    "hard_08-04",
+    "hard_09-01",
+    "hard_09-02",
+    "hard_09-03",
+    "hard_09-04",
     "hard_09-05",
+    "hard_09-06",
+    "hard_10-01",
+    "hard_10-02",
+    "hard_10-03",
+    "hard_11-01",
+    "hard_11-02",
     "hard_12-02",
     "hard_14-04",
     "lt_01_01",
@@ -1045,61 +1709,11 @@
     "main_17-15",
     "main_17-16#s",
     "main_17-17",
-    "sub_03-1-1",
-    "sub_03-1-2",
-    "sub_03-2-1",
-    "sub_03-2-2",
-    "sub_03-2-3",
-    "sub_03-3-1",
-    "sub_03-3-2",
-    "sub_04-1-1",
-    "sub_04-1-2",
-    "sub_04-1-3",
-    "sub_04-2-1",
-    "sub_04-2-2",
-    "sub_04-2-3",
-    "sub_04-3-1",
-    "sub_04-3-2",
-    "sub_04-3-3",
-    "sub_04-4-1",
-    "sub_05-1-1",
-    "sub_05-1-2",
-    "sub_05-2-1",
-    "sub_05-2-2",
-    "sub_05-3-1",
-    "sub_05-3-2",
-    "sub_05-4-1",
-    "sub_05-4-2",
-    "sub_05-4-3",
-    "sub_07-1-1",
-    "sub_07-1-2",
-    "sub_09-1-1",
-    "sub_09-1-2",
-    "sub_09-1-3",
-    "sub_09-1-4",
-    "tough_13-08",
-    "tough_14-03",
-    "pro_a_1",
-    "pro_a_2",
-    "pro_b_1",
-    "pro_b_2",
-    "pro_c_1",
-    "pro_c_2",
-    "pro_d_2",
-    "tr_27",
-    "tr_28",
-    "tr_s_1",
-    "tr_s_2",
-    "wk_armor_1",
-    "wk_armor_5",
-    "wk_fly_4",
-    "wk_fly_5",
-    "wk_kc_3",
-    "wk_kc_5",
-    "wk_melee_1",
-    "wk_melee_5",
-    "wk_toxic_4",
-    "wk_toxic_5"
+    "sub_02-01",
+    "sub_02-02",
+    "sub_02-03",
+    "sub_02-04",
+    "sub_02-05"
   ],
   "corpus_stage_codes": [
     "GT-1",
@@ -1143,6 +1757,15 @@
     "RI-7",
     "RI-8",
     "RI-9",
+    "RI-EX-1",
+    "RI-EX-2",
+    "RI-EX-3",
+    "RI-EX-4",
+    "RI-EX-5",
+    "RI-EX-6",
+    "RI-EX-7",
+    "RI-EX-8",
+    "RI-TR-1",
     "DH-1",
     "DH-2",
     "DH-3",
@@ -1167,15 +1790,35 @@
     "DH-S-4",
     "DH-TR-1",
     "DH-TR-2",
+    "MN-1",
+    "MN-2",
+    "MN-3",
+    "MN-4",
+    "MN-5",
+    "MN-6",
+    "MN-7",
+    "MN-8",
+    "MN-EX-1",
+    "MN-EX-2",
+    "MN-EX-3",
+    "MN-EX-4",
+    "MN-EX-5",
+    "MN-EX-6",
+    "MN-EX-7",
+    "MN-EX-8",
+    "MN-TR-1",
     "BI-5",
     "WR-5",
     "GA-4",
     "SN-1",
     "SN-5",
     "SV-6",
+    "SE-S-1",
     "LE-4",
     "DV-4",
+    "IG-DF-5",
     "IG-DF-6",
+    "IG-DF-1",
     "IC-5",
     "FC-5",
     "WB-5",
@@ -1186,6 +1829,9 @@
     "SL-5",
     "ZT-4",
     "ZT-5",
+    "IG-DF-4",
+    "IG-DF-5",
+    "IG-DF-3",
     "IG-EX-6",
     "BB-5",
     "AS-5",
@@ -1222,14 +1868,35 @@
     "염국",
     "카즈델",
     "염국",
+    "level_guide_01",
+    "level_guide_02",
     "H5-1",
     "H5-2",
     "H5-3",
     "H5-4",
     "H6-1",
     "H6-2",
+    "H6-3",
+    "H6-4",
+    "H7-1",
+    "H7-2",
     "H7-3",
+    "H7-4",
+    "H8-1",
+    "H8-2",
+    "H8-3",
+    "H8-4",
+    "H9-1",
+    "H9-2",
+    "H9-3",
+    "H9-4",
     "H9-5",
+    "H9-6",
+    "H10-1",
+    "H10-2",
+    "H10-3",
+    "H11-1",
+    "H11-2",
     "H12-2",
     "H14-4",
     "LT-1",
@@ -1544,61 +2211,11 @@
     "17-16",
     "17-17",
     "17-18",
-    "S3-1",
-    "S3-2",
-    "S3-3",
-    "S3-4",
-    "S3-5",
-    "S3-6",
-    "S3-7",
-    "S4-1",
-    "S4-2",
-    "S4-3",
-    "S4-4",
-    "S4-5",
-    "S4-6",
-    "S4-7",
-    "S4-8",
-    "S4-9",
-    "S4-10",
-    "S5-1",
-    "S5-2",
-    "S5-3",
-    "S5-4",
-    "S5-5",
-    "S5-6",
-    "S5-7",
-    "S5-8",
-    "S5-9",
-    "S7-1",
-    "S7-2",
-    "S9-1",
-    "S9-2",
-    "S9-3",
-    "S9-4",
-    "13-10",
-    "14-4",
-    "PR-A-1",
-    "PR-A-2",
-    "PR-B-1",
-    "PR-B-2",
-    "PR-C-1",
-    "PR-C-2",
-    "PR-D-2",
-    "TR-27",
-    "TR-28",
-    "TR-S-1",
-    "TR-S-2",
-    "SK-1",
-    "SK-5",
-    "CA-4",
-    "CA-5",
-    "LS-3",
-    "LS-5",
-    "CE-1",
-    "CE-5",
-    "AP-4",
-    "AP-5"
+    "S2-1",
+    "S2-2",
+    "S2-3",
+    "S2-4",
+    "S2-5"
   ],
   "corpus_stage_names": [
     "하이 눈",
@@ -1642,6 +2259,15 @@
     "먼저 온 손님",
     "가비알의 주먹",
     "이스케이프 더 정글",
+    "성동격서",
+    "배회",
+    "잔뜩 자란 거대 버섯",
+    "양쪽을 다 막아내라",
+    "나뭇잎 함정",
+    "홍수",
+    "부드러운 지형",
+    "종횡무진",
+    "거대 버섯",
     "뜻밖의 입선",
     "제1라운드",
     "불의를 향해 뽑은 총",
@@ -1666,15 +2292,35 @@
     "마지막 조사",
     "도솔레스 입성",
     "독 안에 든 쥐",
+    "앨런 테크놀러지",
+    "로어 가드",
+    "로즈 미디어 그룹",
+    "글로리어스 실드 공업",
+    "스워마 식품",
+    "블루이어 와인셀러",
+    "미에슈코 그룹",
+    "상업연합회",
+    "통신 테스트",
+    "대칭 빙하",
+    "회원 통로",
+    "퇴로차단",
+    "소리없는 합창",
+    "폭탄미궁",
+    "왼손의 싸움",
+    "오래된 대결",
+    "모의 경기",
     "사냥터",
     "보잘것없는 산",
     "위령성당",
     "중심 광장",
     "등대 관제실",
     "식욕 부진",
+    "쇠붙이 실격",
     "놀람",
     "사람 없는 골목",
+    "습지 허들",
     "품질 검사 통로",
+    "단체전 경기장",
     "전속력 돌진",
     "축복의 노래",
     "폭풍전야",
@@ -1685,6 +2331,9 @@
     "무지개 한 곡 뽑겠습니다",
     "랩소디 '절망'",
     "소나타 '가을'",
+    "짓밟힘 주의",
+    "바람구멍 실험실",
+    "습지 허들",
     "어두운 밤의 기사",
     "격변의 봉화",
     "유물도 출근",
@@ -1721,14 +2370,35 @@
     "임오호 논밭",
     "작열의 공방",
     "주홍담장 식당",
+    "level_guide_01",
+    "level_guide_02",
     "연옥 작전-1",
     "연옥 작전-2",
     "연옥 작전-3",
     "연옥 작전-4",
     "얼음 감옥 작전-1",
     "얼음 감옥 작전-2",
+    "얼음 감옥 작전-3",
+    "얼음 감옥 작전-4",
+    "스타파이어 작전-1",
+    "스타파이어 작전-2",
     "스타파이어 작전-3",
+    "스타파이어 작전-4",
+    "매드나이트 작전-1",
+    "매드나이트 작전-2",
+    "매드나이트 작전-3",
+    "매드나이트 작전-4",
+    "폭풍 작전-1",
+    "폭풍 작전-2",
+    "폭풍 작전-3",
+    "소나기 작전-1",
     "소나기 작전-2",
+    "소나기 작전-3",
+    "햇무리 작전-1",
+    "햇무리 작전-2",
+    "햇무리 작전-3",
+    "더스트 작전-1",
+    "더스트 작전-2",
     "천둥 작전-2",
     "등대 작전-4",
     "5호 갱도",
@@ -2043,60 +2713,10 @@
     "앞으로 나아갈 수밖에",
     "의심한 적 없어",
     "소리 없이 스러지는 영혼",
-    "잠복-1",
-    "잠복-2",
-    "정찰-1",
-    "정찰-2",
-    "정찰-3",
-    "화력 집중-1",
-    "은닉-1",
-    "결정-1",
-    "결정-2",
-    "결정-3",
-    "다지류-1",
-    "다지류-2",
-    "다지류-3",
-    "분노-1",
-    "분노-2",
-    "분노-3",
-    "견고한 수비-1",
-    "웅거-1",
-    "웅거-2",
-    "오한-1",
-    "오한-2",
-    "공황-1",
-    "공황-2",
-    "선회-1",
-    "선회-2",
-    "이상 징후-1",
-    "매복-1",
-    "매복-2",
-    "폐허에서의 사수",
-    "불꽃을 등지고",
-    "잿더미 아래",
-    "배수의 진",
-    "환상의 흐름",
-    "통신 방해 해제",
-    "방어",
-    "사수",
-    "방해",
-    "공격",
-    "신속",
-    "돌격",
-    "맹공",
-    "종적",
-    "문책 불가",
-    "종합 작전 훈련1",
-    "종합 작전 훈련2",
-    "폐허 소탕",
-    "요새 소탕",
-    "임무구역 정리",
-    "요충지 정리",
-    "진지전 연습",
-    "섬멸전 연습",
-    "개인 가구 호송",
-    "기밀정보 호송",
-    "광물창고 엄호",
-    "정련 공장 엄호"
+    "지연-1",
+    "지연-2",
+    "봉쇄-1",
+    "봉쇄-2",
+    "캐스터-1"
   ]
 }

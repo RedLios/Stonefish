@@ -237,6 +237,9 @@ class OperatorStats(BaseModel):
     sub_profession_id: str = Field(min_length=1)
     sub_profession_name: str = Field(default="")
     position: PositionType
+    nation_id: str = Field(default="")
+    group_id: str = Field(default="")
+    team_id: str = Field(default="")
     tags: list[str] = Field(default_factory=list)
 
     # Max phase / max level info

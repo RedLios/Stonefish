@@ -34,6 +34,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from src.gui_theme import CRYSTAL_DIALOG_STYLESHEET
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.roguelike import (
     RoguelikeRelicInfo,
@@ -87,23 +88,7 @@ class RoguelikeDraftDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("통합전략 (록라) 모집 · 2정예화 코파일럿")
         self.resize(1120, 760)
-        self.setStyleSheet(
-            "QDialog { background-color: #0f172a; color: #e2e8f0; } "
-            "QLabel { color: #e2e8f0; } "
-            "QLineEdit, QComboBox, QSpinBox { "
-            "  background-color: #1e293b; color: #f8fafc; border: 1px solid #334155; "
-            "  border-radius: 4px; padding: 4px 8px; } "
-            "QListWidget, QTableWidget { "
-            "  background-color: #0b1220; color: #e2e8f0; border: 1px solid #263244; "
-            "  gridline-color: #1e293b; alternate-background-color: #111b2e; } "
-            "QHeaderView::section { "
-            "  background-color: #1e293b; color: #93c5fd; border: 1px solid #263244; "
-            "  padding: 4px; font-weight: 700; } "
-            "QPushButton { "
-            "  background-color: #1e293b; color: #e2e8f0; border: 1px solid #475569; "
-            "  border-radius: 5px; padding: 5px 10px; font-weight: 600; } "
-            "QPushButton:hover { background-color: #334155; }"
-        )
+        self.setStyleSheet(CRYSTAL_DIALOG_STYLESHEET)
 
         self.stage_repo = stage_repo
         self.loadout_engine = loadout_engine
@@ -150,7 +135,7 @@ class RoguelikeDraftDialog(QDialog):
         # Row 1: Theme, Target Stage, Boss Stage, Ascension
         top_card = QFrame()
         top_card.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         top_v = QVBoxLayout(top_card)
         top_v.setContentsMargins(10, 8, 10, 8)
@@ -234,14 +219,14 @@ class RoguelikeDraftDialog(QDialog):
         # Left pane: Current IS Squad
         sq_box = QFrame()
         sq_box.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         sq_v = QVBoxLayout(sq_box)
         sq_v.setContentsMargins(8, 8, 8, 8)
         sq_v.setSpacing(6)
 
         sq_hdr = QLabel("현재 통합전략 분대 (E1 오퍼레이터는 자동으로 2정예화 후보에도 포함)")
-        sq_hdr.setStyleSheet("font-weight: 700; color: #38bdf8; border: none;")
+        sq_hdr.setStyleSheet("font-weight: 700; color: #facc15; border: none;")
         sq_v.addWidget(sq_hdr)
 
         add_row = QHBoxLayout()
@@ -297,7 +282,7 @@ class RoguelikeDraftDialog(QDialog):
         # Right pane: Squad Band & Collectibles picker
         rel_box = QFrame()
         rel_box.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         rel_v = QVBoxLayout(rel_box)
         rel_v.setContentsMargins(8, 8, 8, 8)
@@ -325,8 +310,8 @@ class RoguelikeDraftDialog(QDialog):
         self.relic_summary_label = QLabel("선택된 분대/소장품 없음")
         self.relic_summary_label.setWordWrap(True)
         self.relic_summary_label.setStyleSheet(
-            "color: #cbd5e1; font-size: 11px; background-color: #0b1220; "
-            "border: 1px solid #1e293b; border-radius: 4px; padding: 5px;"
+            "color: #d6d3d1; font-size: 11px; background-color: #09090c; "
+            "border: 1px solid #1c1b21; border-radius: 4px; padding: 5px;"
         )
         rel_v.addWidget(self.relic_summary_label)
         mid_split.addWidget(rel_box)
@@ -335,7 +320,7 @@ class RoguelikeDraftDialog(QDialog):
         # Bottom pane: Ranked Draft Recommendations
         bot_box = QFrame()
         bot_box.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         bot_v = QVBoxLayout(bot_box)
         bot_v.setContentsMargins(8, 8, 8, 8)
@@ -345,7 +330,7 @@ class RoguelikeDraftDialog(QDialog):
             "상단에서 모집권·희망·대상 스테이지를 설정한 뒤 [모집 · 2정예 추천 계산]을 눌러주세요."
         )
         self.baseline_label.setWordWrap(True)
-        self.baseline_label.setStyleSheet("color: #f8fafc; font-weight: 600; border: none;")
+        self.baseline_label.setStyleSheet("color: #fafaf9; font-weight: 600; border: none;")
         bot_v.addWidget(self.baseline_label)
 
         self.result_table = QTableWidget(0, 9)
@@ -370,7 +355,7 @@ class RoguelikeDraftDialog(QDialog):
             "QPushButton { background-color: #0f766e; color: #f0fdfa; border: 1px solid #2dd4bf; "
             "border-radius: 5px; padding: 5px 12px; font-weight: 700; } "
             "QPushButton:hover { background-color: #0d9488; } "
-            "QPushButton:disabled { background-color: #1e293b; color: #64748b; border-color: #334155; }"
+            "QPushButton:disabled { background-color: #1c1b21; color: #78716c; border-color: #473b1c; }"
         )
         self.btn_apply_pick.clicked.connect(self._on_apply_selected_pick)
         footer.addWidget(self.btn_apply_pick)
@@ -641,9 +626,9 @@ class RoguelikeDraftDialog(QDialog):
         for idx, p in enumerate(res.picks):
             act_txt = "★ 2정예" if p.action == "PROMOTE" else ("+ 즉시E2" if p.target_phase >= 2 else "+ 모집")
             act_item = QTableWidgetItem(act_txt)
-            act_item.setForeground(QColor("#fbbf24" if p.action == "PROMOTE" else "#38bdf8"))
+            act_item.setForeground(QColor("#fbbf24" if p.action == "PROMOTE" else "#facc15"))
             d_item = QTableWidgetItem(f"{p.delta_clear_prob * 100:+.1f}%p")
-            d_item.setForeground(QColor("#34d399" if p.delta_clear_prob > 0.005 else "#94a3b8"))
+            d_item.setForeground(QColor("#34d399" if p.delta_clear_prob > 0.005 else "#a8a29e"))
 
             self.result_table.setItem(idx, 0, QTableWidgetItem(str(idx + 1)))
             self.result_table.setItem(idx, 1, act_item)

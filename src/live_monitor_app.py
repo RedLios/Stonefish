@@ -57,6 +57,7 @@ from src.app_icon import load_app_icon, set_windows_app_id
 from src.clear_records import ClearRecord, ClearRecordStore
 from src.config import ARTIFACTS_DIR, CLEAR_RECORDS_FILE, USER_ROSTER_FILE
 from src.gui_search import extract_chosung, is_chosung_query
+from src.gui_theme import CRYSTAL_MONITOR_STYLESHEET
 from src.live_monitor import (
     SCREEN_KIND_KR,
     LiveMonitorEvent,
@@ -83,106 +84,7 @@ from src.roster_scanner import RosterScanResult, list_unscanned_operators
 from src.stage import StageRepository
 from src.vectorizer import load_artifacts
 
-MONITOR_STYLESHEET = """
-QMainWindow, QWidget {
-    background-color: #0f141b;
-    color: #e2e8f0;
-    font-family: "Malgun Gothic", "Segoe UI", sans-serif;
-    font-size: 13px;
-}
-QFrame#HeaderBar {
-    background-color: #151c27;
-    border-bottom: 1px solid #263244;
-}
-QFrame#CardBox {
-    background-color: #151c27;
-    border: 1px solid #263244;
-    border-radius: 7px;
-}
-QLabel#AppTitle {
-    color: #38bdf8;
-    font-size: 16px;
-    font-weight: 700;
-    background: transparent;
-}
-QLineEdit, QComboBox, QSpinBox {
-    background-color: #18212f;
-    color: #f8fafc;
-    border: 1px solid #2d3b4e;
-    border-radius: 5px;
-    padding: 4px 8px;
-    selection-background-color: #0284c7;
-}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
-    border: 1px solid #38bdf8;
-}
-QComboBox QAbstractItemView {
-    background-color: #18212f;
-    color: #f8fafc;
-    selection-background-color: #0284c7;
-    border: 1px solid #2d3b4e;
-}
-QPushButton {
-    background-color: #1e293b;
-    color: #e2e8f0;
-    border: 1px solid #334155;
-    border-radius: 5px;
-    padding: 5px 10px;
-    font-weight: 600;
-}
-QPushButton:hover {
-    background-color: #27364d;
-    border-color: #475569;
-}
-QPushButton:disabled {
-    background-color: #141b25;
-    color: #475569;
-    border-color: #1e293b;
-}
-QTabWidget::pane {
-    border: 1px solid #263244;
-    border-radius: 6px;
-    background: #101620;
-}
-QTabBar::tab {
-    background: #151c27;
-    color: #94a3b8;
-    padding: 7px 12px;
-    border: 1px solid #263244;
-    border-bottom: none;
-    border-top-left-radius: 5px;
-    border-top-right-radius: 5px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QTabBar::tab:selected {
-    background: #1e293b;
-    color: #38bdf8;
-}
-QTableWidget {
-    background-color: #0f151f;
-    alternate-background-color: #131b27;
-    gridline-color: #1e293b;
-    border: 1px solid #263244;
-    border-radius: 5px;
-    color: #e2e8f0;
-}
-QHeaderView::section {
-    background-color: #151c27;
-    color: #94a3b8;
-    padding: 5px 6px;
-    border: none;
-    border-bottom: 1px solid #263244;
-    font-weight: 700;
-    font-size: 12px;
-}
-QStatusBar {
-    background-color: #151c27;
-    color: #94a3b8;
-    border-top: 1px solid #263244;
-    font-size: 11px;
-}
-"""
+MONITOR_STYLESHEET = CRYSTAL_MONITOR_STYLESHEET
 
 
 class LiveMonitorMainWindow(QMainWindow):
@@ -293,7 +195,7 @@ class LiveMonitorMainWindow(QMainWindow):
 
         self.live_pill = QLabel("● 대기 중")
         self.live_pill.setStyleSheet(
-            "QLabel { background:#1e293b; color:#94a3b8; border:1px solid #334155; "
+            "QLabel { background:#1c1b21; color:#a8a29e; border:1px solid #473b1c; "
             "border-radius:10px; padding:2px 10px; font-size:11px; font-weight:700; }"
         )
         row_top.addWidget(self.live_pill)
@@ -302,8 +204,8 @@ class LiveMonitorMainWindow(QMainWindow):
         self.btn_batch_scan = QPushButton("📷 스크린샷·영상 스캔")
         self.btn_batch_scan.setToolTip("저장된 스크린샷이나 스크롤 녹화 영상에서 로스터를 일괄 추출합니다")
         self.btn_batch_scan.setStyleSheet(
-            "QPushButton { background:#0c4a6e; color:#e0f2fe; border:1px solid #38bdf8; } "
-            "QPushButton:hover { background:#0369a1; }"
+            "QPushButton { background:#33280a; color:#fef9c3; border:1px solid #facc15; } "
+            "QPushButton:hover { background:#855b06; }"
         )
         self.btn_batch_scan.clicked.connect(self._open_batch_scan_dialog)
         row_top.addWidget(self.btn_batch_scan)
@@ -384,7 +286,7 @@ class LiveMonitorMainWindow(QMainWindow):
         row_opt.addStretch(1)
 
         priv_lbl = QLabel("🔒 로컬 전용 저장 (records/user_roster.json · Git 미반영)")
-        priv_lbl.setStyleSheet("color:#64748b; font-size:11px;")
+        priv_lbl.setStyleSheet("color:#78716c; font-size:11px;")
         row_opt.addWidget(priv_lbl)
         hl.addLayout(row_opt)
 
@@ -410,12 +312,12 @@ class LiveMonitorMainWindow(QMainWindow):
         pvl.setSpacing(6)
         p_hdr = QHBoxLayout()
         p_t = QLabel("실시간 캡처 미리보기 (읽기 전용)")
-        p_t.setStyleSheet("color:#7dd3fc; font-weight:700; font-size:12px; border:none;")
+        p_t.setStyleSheet("color:#fde047; font-weight:700; font-size:12px; border:none;")
         p_hdr.addWidget(p_t)
         p_hdr.addStretch(1)
         self.screen_kind_lbl = QLabel("게임 상태: 대기 / 미분류")
         self.screen_kind_lbl.setStyleSheet(
-            "QLabel { background:#1e293b; color:#94a3b8; border:1px solid #334155; "
+            "QLabel { background:#1c1b21; color:#a8a29e; border:1px solid #473b1c; "
             "border-radius:4px; padding:2px 8px; font-size:11px; font-weight:700; }"
         )
         p_hdr.addWidget(self.screen_kind_lbl)
@@ -423,7 +325,7 @@ class LiveMonitorMainWindow(QMainWindow):
 
         self.state_reason_lbl = QLabel("상태 판별 대기 중 — 오퍼레이터 목록·편성·전투 결과 화면이 확인될 때만 동작합니다.")
         self.state_reason_lbl.setWordWrap(True)
-        self.state_reason_lbl.setStyleSheet("color:#94a3b8; font-size:11px; border:none;")
+        self.state_reason_lbl.setStyleSheet("color:#a8a29e; font-size:11px; border:none;")
         pvl.addWidget(self.state_reason_lbl)
 
         self.preview_lbl = QLabel(
@@ -434,8 +336,8 @@ class LiveMonitorMainWindow(QMainWindow):
         self.preview_lbl.setMinimumSize(360, 205)
         self.preview_lbl.setAlignment(Qt.AlignCenter)
         self.preview_lbl.setStyleSheet(
-            "QLabel { background:#090d13; color:#64748b; border:1px solid #1e293b; "
-            "border-radius:5px; font-size:12px; padding:12px; }"
+            "QLabel { background:#08080b; color:#78716c; border:1px solid #332b18; "
+            "border-radius:4px; font-size:12px; padding:12px; }"
         )
         pvl.addWidget(self.preview_lbl, stretch=1)
         lpl.addWidget(prev_card, stretch=3)
@@ -461,7 +363,7 @@ class LiveMonitorMainWindow(QMainWindow):
             "전투 진입 전 편성 화면(작전 개시)이 포착되면 스테이지·편성·로컬 육성 레벨이 여기에 자동 표시됩니다."
         )
         self.prep_summary_lbl.setWordWrap(True)
-        self.prep_summary_lbl.setStyleSheet("color:#cbd5e1; font-size:12px; border:none;")
+        self.prep_summary_lbl.setStyleSheet("color:#d6d3d1; font-size:12px; border:none;")
         bpl.addWidget(self.prep_summary_lbl)
         lpl.addWidget(prep_card, stretch=1)
 
@@ -494,7 +396,7 @@ class LiveMonitorMainWindow(QMainWindow):
 
         self.roster_stats_lbl = QLabel("")
         self.roster_stats_lbl.setWordWrap(True)
-        self.roster_stats_lbl.setStyleSheet("color:#cbd5e1; font-size:12px; border:none;")
+        self.roster_stats_lbl.setStyleSheet("color:#d6d3d1; font-size:12px; border:none;")
         rsl.addWidget(self.roster_stats_lbl)
         lpl.addWidget(ros_card, stretch=1)
 
@@ -519,7 +421,7 @@ class LiveMonitorMainWindow(QMainWindow):
             "검토 후 바로 저장하면 학습 기록(ClearRecordStore)에 즉시 반영됩니다."
         )
         d_info.setWordWrap(True)
-        d_info.setStyleSheet("color:#94a3b8; font-size:11px;")
+        d_info.setStyleSheet("color:#a8a29e; font-size:11px;")
         tdl.addWidget(d_info)
 
         self.draft_table = QTableWidget(0, 5)
@@ -620,7 +522,7 @@ class LiveMonitorMainWindow(QMainWindow):
 
         self.log_browser = QTextBrowser()
         self.log_browser.setStyleSheet(
-            "QTextBrowser { background:#0b1017; color:#cbd5e1; border:1px solid #1e293b; font-size:12px; }"
+            "QTextBrowser { background:#09090c; color:#d6d3d1; border:1px solid #1c1b21; font-size:12px; }"
         )
         tll.addWidget(self.log_browser, stretch=1)
         self.tabs.addTab(t_log, "실시간 로그")
@@ -736,7 +638,7 @@ class LiveMonitorMainWindow(QMainWindow):
         )
         self.live_pill.setText("● 중지됨")
         self.live_pill.setStyleSheet(
-            "QLabel { background:#1e293b; color:#94a3b8; border:1px solid #334155; "
+            "QLabel { background:#1c1b21; color:#a8a29e; border:1px solid #473b1c; "
             "border-radius:10px; padding:2px 10px; font-size:11px; font-weight:700; }"
         )
         self.win_combo.setEnabled(True)
@@ -805,15 +707,15 @@ class LiveMonitorMainWindow(QMainWindow):
         state_styles: dict[ScreenKind, tuple[str, str, str]] = {
             ScreenKind.ROSTER_LIST: ("#14532d", "#86efac", "#22c55e"),
             ScreenKind.SQUAD_PREP: ("#422006", "#fde047", "#eab308"),
-            ScreenKind.IN_BATTLE: ("#172554", "#93c5fd", "#3b82f6"),
+            ScreenKind.IN_BATTLE: ("#172554", "#fde047", "#3b82f6"),
             ScreenKind.BATTLE_RESULT: ("#3b0764", "#e9d5ff", "#a855f7"),
-            ScreenKind.STAGE_SELECT: ("#0c4a6e", "#7dd3fc", "#38bdf8"),
-            ScreenKind.OTHER_MENU: ("#1e293b", "#94a3b8", "#334155"),
-            ScreenKind.UNKNOWN: ("#1e293b", "#94a3b8", "#334155"),
+            ScreenKind.STAGE_SELECT: ("#33280a", "#fde047", "#facc15"),
+            ScreenKind.OTHER_MENU: ("#1c1b21", "#a8a29e", "#473b1c"),
+            ScreenKind.UNKNOWN: ("#1c1b21", "#a8a29e", "#473b1c"),
         }
         for ev in events:
             self._append_log(ev.message)
-            bg, fg, bd = state_styles.get(ev.screen_kind, ("#1e293b", "#94a3b8", "#334155"))
+            bg, fg, bd = state_styles.get(ev.screen_kind, ("#1c1b21", "#a8a29e", "#473b1c"))
             self.screen_kind_lbl.setText(f"게임 상태: {SCREEN_KIND_KR.get(ev.screen_kind, '대기')}")
             self.screen_kind_lbl.setStyleSheet(
                 f"QLabel {{ background:{bg}; color:{fg}; border:1px solid {bd}; "
@@ -826,8 +728,8 @@ class LiveMonitorMainWindow(QMainWindow):
                 st_name = self._stage_name_by_code.get(st_code.lower(), "")
                 title_tail = f" · {html.escape(st_name)}" if st_name else ""
                 self.prep_summary_lbl.setText(
-                    f"선택된 스테이지: <b style='color:#38bdf8;'>[{html.escape(st_code)}]</b>{title_tail}<br/>"
-                    f"<span style='color:#94a3b8;'>작전개시를 눌러 편성 화면으로 들어가면 편성 멤버가 자동 연동됩니다.</span>"
+                    f"선택된 스테이지: <b style='color:#facc15;'>[{html.escape(st_code)}]</b>{title_tail}<br/>"
+                    f"<span style='color:#a8a29e;'>작전개시를 눌러 편성 화면으로 들어가면 편성 멤버가 자동 연동됩니다.</span>"
                 )
             elif ev.kind == "squad_prep" and ev.squad_prep is not None:
                 p = ev.squad_prep
@@ -838,7 +740,7 @@ class LiveMonitorMainWindow(QMainWindow):
                 )
                 self.prep_summary_lbl.setText(
                     f"<b>[{html.escape(p.stage_code or '?')}]{cm}</b> · {len(p.members)}명<br/>"
-                    f"<span style='color:#94a3b8;'>{html.escape(mem_str or '대원 미인식')}</span>"
+                    f"<span style='color:#a8a29e;'>{html.escape(mem_str or '대원 미인식')}</span>"
                 )
             elif ev.kind == "record_draft" and ev.record_draft is not None:
                 self._refresh_drafts_table()
@@ -1216,7 +1118,7 @@ class LiveMonitorMainWindow(QMainWindow):
     # ------------------------------------------------------------------ Log Helpers
     def _append_log(self, msg: str) -> None:
         ts_str = time.strftime("%H:%M:%S")
-        self._log_lines.append(f"<span style='color:#64748b;'>[{ts_str}]</span> {html.escape(msg)}")
+        self._log_lines.append(f"<span style='color:#78716c;'>[{ts_str}]</span> {html.escape(msg)}")
         self._log_lines = self._log_lines[-200:]
         self.log_browser.setHtml("<br/>".join(reversed(self._log_lines)))
 

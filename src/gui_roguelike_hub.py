@@ -38,6 +38,7 @@ from PyQt5.QtWidgets import (
 
 from src.config import MAP_THUMB_CACHE_DIR
 from src.gui_map_renderer import render_stage_thumbnail_image
+from src.gui_theme import CRYSTAL_DIALOG_STYLESHEET
 from src.roguelike import (
     RoguelikeRelicAggregate,
     RoguelikeRelicInfo,
@@ -54,7 +55,7 @@ _SAFE_FILE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 _THEME_ACCENTS: dict[str, tuple[str, str, str]] = {
     "rogue_1": ("#991b1b", "#ef4444", "#fecaca"),  # IS2 Phantom (crimson)
     "rogue_2": ("#155e75", "#22d3ee", "#cffafe"),  # IS3 Mizuki (abyssal cyan)
-    "rogue_3": ("#1e3a8a", "#60a5fa", "#dbeafe"),  # IS4 Sami (frost blue)
+    "rogue_3": ("#1e3a8a", "#facc15", "#dbeafe"),  # IS4 Sami (frost blue)
     "rogue_4": ("#581c87", "#c084fc", "#f3e8ff"),  # IS5 Sarkaz (violet)
     "rogue_5": ("#065f46", "#34d399", "#d1fae5"),  # IS6 Sui (jade emerald)
 }
@@ -101,16 +102,7 @@ class RoguelikeRelicPickerDialog(QDialog):
         t_label = f"{topic.short_code} · {topic.name}" if topic is not None else state.topic_id
         self.setWindowTitle(f"소장품 · 시작 분대 설정 — {t_label}")
         self.resize(680, 560)
-        self.setStyleSheet(
-            "QDialog { background-color: #0f172a; color: #e2e8f0; } "
-            "QLabel { color: #e2e8f0; } "
-            "QLineEdit, QSpinBox { background-color: #1e293b; color: #f8fafc; "
-            "  border: 1px solid #334155; border-radius: 4px; padding: 4px 8px; } "
-            "QListWidget { background-color: #0b1220; color: #e2e8f0; border: 1px solid #263244; } "
-            "QPushButton { background-color: #1e293b; color: #e2e8f0; border: 1px solid #475569; "
-            "  border-radius: 5px; padding: 5px 12px; font-weight: 600; } "
-            "QPushButton:hover { background-color: #334155; }"
-        )
+        self.setStyleSheet(CRYSTAL_DIALOG_STYLESHEET)
 
         self._checked_ids: set[str] = set(state.relic_ids)
         all_relics = table.list_relics(self.topic_id)
@@ -157,8 +149,8 @@ class RoguelikeRelicPickerDialog(QDialog):
         self.summary_lbl = QLabel("")
         self.summary_lbl.setWordWrap(True)
         self.summary_lbl.setStyleSheet(
-            "background-color: #151c27; border: 1px solid #263244; border-radius: 5px; "
-            "padding: 8px; color: #cbd5e1; font-size: 12px;"
+            "background-color: #121216; border: 1px solid #332b18; border-radius: 5px; "
+            "padding: 8px; color: #d6d3d1; font-size: 12px;"
         )
         root.addWidget(self.summary_lbl)
 
@@ -342,7 +334,7 @@ class _RoguelikeStageCard(QFrame):
         self.thumb_label.setAlignment(Qt.AlignCenter)
         self.thumb_label.setWordWrap(True)
         self.thumb_label.setStyleSheet(
-            "background-color: #0b1017; color: #64748b; border: 1px solid #1f2a3a; "
+            "background-color: #09090c; color: #78716c; border: 1px solid #1f2a3a; "
             "border-radius: 5px; font-size: 11px;"
         )
         layout.addWidget(self.thumb_label)
@@ -354,12 +346,12 @@ class _RoguelikeStageCard(QFrame):
         title_row.addWidget(self.code_lbl, stretch=0)
 
         self.name_lbl = QLabel("")
-        self.name_lbl.setStyleSheet("color: #f8fafc; font-weight: 600; font-size: 12px; background: transparent;")
+        self.name_lbl.setStyleSheet("color: #fafaf9; font-weight: 600; font-size: 12px; background: transparent;")
         title_row.addWidget(self.name_lbl, stretch=1)
         layout.addLayout(title_row)
 
         self.sub_lbl = QLabel("")
-        self.sub_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; background: transparent;")
+        self.sub_lbl.setStyleSheet("color: #a8a29e; font-size: 11px; background: transparent;")
         layout.addWidget(self.sub_lbl)
 
     def bind_entry(
@@ -490,7 +482,7 @@ class RoguelikeHubPage(QWidget):
         # 1) Theme Selector Cards Bar (IS2 ~ IS6)
         theme_frame = QFrame()
         theme_frame.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         tv = QVBoxLayout(theme_frame)
         tv.setContentsMargins(10, 8, 10, 8)
@@ -506,7 +498,7 @@ class RoguelikeHubPage(QWidget):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         for topic in self._topics:
-            bg, border, fg = _THEME_ACCENTS.get(topic.topic_id, ("#334155", "#94a3b8", "#f8fafc"))
+            bg, border, fg = _THEME_ACCENTS.get(topic.topic_id, ("#473b1c", "#a8a29e", "#fafaf9"))
             btn = QPushButton(
                 f"{topic.short_code} · {topic.name}\n"
                 f"스테이지 {topic.stage_count} · 소장품 {topic.relic_count} · N0~N{topic.max_grade}"
@@ -515,9 +507,9 @@ class RoguelikeHubPage(QWidget):
             btn.setCursor(Qt.PointingHandCursor)
             btn.setMinimumHeight(52)
             btn.setStyleSheet(
-                f"QPushButton {{ background-color: #0f172a; color: #cbd5e1; border: 1px solid #334155; "
+                f"QPushButton {{ background-color: #09090c; color: #d6d3d1; border: 1px solid #473b1c; "
                 f"border-radius: 6px; padding: 6px 10px; text-align: left; font-size: 11px; font-weight: 600; }} "
-                f"QPushButton:hover {{ border-color: {border}; background-color: #1e293b; }} "
+                f"QPushButton:hover {{ border-color: {border}; background-color: #1c1b21; }} "
                 f"QPushButton:checked {{ background-color: {bg}; color: {fg}; border: 2px solid {border}; font-weight: 700; }}"
             )
             btn.clicked.connect(lambda _chk, tid=topic.topic_id: self.select_theme(tid))
@@ -575,7 +567,7 @@ class RoguelikeHubPage(QWidget):
         # 3) Theme-Scoped Stage Filter Bar
         filter_bar = QFrame()
         filter_bar.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         fb = QHBoxLayout(filter_bar)
         fb.setContentsMargins(10, 7, 10, 7)
@@ -619,7 +611,7 @@ class RoguelikeHubPage(QWidget):
         self.grid_layout.setVerticalSpacing(12)
         self.grid_layout.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.empty_lbl = QLabel("선택한 테마·조건과 일치하는 스테이지가 없습니다.")
-        self.empty_lbl.setStyleSheet("color: #64748b; font-size: 14px; padding: 40px;")
+        self.empty_lbl.setStyleSheet("color: #78716c; font-size: 14px; padding: 40px;")
         self.empty_lbl.hide()
         self.grid_layout.addWidget(self.empty_lbl, 0, 0)
         self.scroll.setWidget(self.grid_host)
@@ -628,21 +620,21 @@ class RoguelikeHubPage(QWidget):
         # 5) Pagination Bar
         pag_bar = QFrame()
         pag_bar.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         pb = QHBoxLayout(pag_bar)
         pb.setContentsMargins(10, 6, 10, 6)
         pb.setSpacing(8)
 
         self.count_label = QLabel("통합전략 스테이지 로딩 중...")
-        self.count_label.setStyleSheet("color: #94a3b8; border: none;")
+        self.count_label.setStyleSheet("color: #a8a29e; border: none;")
         pb.addWidget(self.count_label)
         pb.addStretch(1)
 
         self.btn_first = QPushButton("⏮ 처음")
         self.btn_prev = QPushButton("◀ 이전")
         self.page_label = QLabel("1 / 1")
-        self.page_label.setStyleSheet("color: #f8fafc; font-weight: 700; padding: 0 8px; border: none;")
+        self.page_label.setStyleSheet("color: #fafaf9; font-weight: 700; padding: 0 8px; border: none;")
         self.btn_next = QPushButton("다음 ▶")
         self.btn_last = QPushButton("끝 ⏭")
         self.btn_first.clicked.connect(lambda: self._go_page(0))

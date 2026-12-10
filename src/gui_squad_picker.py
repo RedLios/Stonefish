@@ -42,6 +42,7 @@ from PyQt5.QtWidgets import (
 )
 
 from src.gui_search import extract_chosung, is_chosung_query
+from src.gui_theme import CRYSTAL_DIALOG_STYLESHEET
 from src.loadout import OperatorLoadout
 from src.unit_icons import UnitIconCache, get_default_unit_icon_cache
 
@@ -72,9 +73,9 @@ RARITY_ACCENT: dict[int, str] = {
     6: "#f97316",
     5: "#fbbf24",
     4: "#a78bfa",
-    3: "#38bdf8",
-    2: "#94a3b8",
-    1: "#64748b",
+    3: "#facc15",
+    2: "#a8a29e",
+    1: "#78716c",
 }
 
 ROLE_CHAR_ID = Qt.UserRole + 1
@@ -147,7 +148,7 @@ class _OperatorIconDelegate(QStyledItemDelegate):
         is_hover = bool(option.state & QStyle.State_MouseOver)
 
         rect = QRectF(option.rect).adjusted(3.0, 3.0, -3.0, -3.0)
-        accent = QColor(RARITY_ACCENT.get(rarity, "#64748b"))
+        accent = QColor(RARITY_ACCENT.get(rarity, "#78716c"))
 
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing, True)
@@ -159,13 +160,13 @@ class _OperatorIconDelegate(QStyledItemDelegate):
         # Card background & border
         if is_selected:
             bg = QColor("#172940")
-            border_pen = QPen(QColor("#38bdf8"), 2.2)
+            border_pen = QPen(QColor("#facc15"), 2.2)
         elif is_hover:
-            bg = QColor("#1e293b")
-            border_pen = QPen(QColor("#64748b"), 1.4)
+            bg = QColor("#1c1b21")
+            border_pen = QPen(QColor("#78716c"), 1.4)
         else:
-            bg = QColor("#151c27")
-            border_pen = QPen(QColor("#263244"), 1.0)
+            bg = QColor("#121216")
+            border_pen = QPen(QColor("#332b18"), 1.0)
 
         painter.setBrush(bg)
         painter.setPen(border_pen)
@@ -185,10 +186,10 @@ class _OperatorIconDelegate(QStyledItemDelegate):
             painter.drawPixmap(av_rect.toRect(), pix)
         else:
             # Crisp text fallback if icon is missing or still downloading
-            painter.fillRect(av_rect, QColor("#1e293b"))
+            painter.fillRect(av_rect, QColor("#1c1b21"))
             f_fb = QFont("Malgun Gothic", 11, QFont.Bold)
             painter.setFont(f_fb)
-            painter.setPen(QColor("#e2e8f0"))
+            painter.setPen(QColor("#e7e5e4"))
             short_txt = name.replace(" ", "")[:3]
             painter.drawText(av_rect, Qt.AlignCenter, short_txt)
 
@@ -199,7 +200,7 @@ class _OperatorIconDelegate(QStyledItemDelegate):
 
         # Portrait frame border
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor("#38bdf8") if is_selected else QColor(51, 65, 85, 190), 1.1))
+        painter.setPen(QPen(QColor("#facc15") if is_selected else QColor(51, 65, 85, 190), 1.1))
         painter.drawRoundedRect(av_rect, 6.0, 6.0)
 
         # Top-left badge: skill tag when selected, else rarity/DP badge
@@ -207,10 +208,10 @@ class _OperatorIconDelegate(QStyledItemDelegate):
             sk_tag = self._dialog.selected_skill_tag(char_id)
             pill = QRectF(av_rect.left() + 2.0, av_rect.top() + 2.0, 26.0, 15.0)
             painter.setBrush(QColor(15, 23, 42, 225))
-            painter.setPen(QPen(QColor("#38bdf8"), 1.0))
+            painter.setPen(QPen(QColor("#facc15"), 1.0))
             painter.drawRoundedRect(pill, 4.0, 4.0)
             painter.setFont(QFont("Malgun Gothic", 7, QFont.Bold))
-            painter.setPen(QColor("#e0f2fe"))
+            painter.setPen(QColor("#fef9c3"))
             painter.drawText(pill, Qt.AlignCenter, sk_tag)
         else:
             badge_txt = f"{rarity}★"
@@ -234,8 +235,8 @@ class _OperatorIconDelegate(QStyledItemDelegate):
             badge_r = 10.0
             cx = rect.right() - badge_r - 3.0
             cy = rect.top() + badge_r + 3.0
-            painter.setBrush(QColor("#0ea5e9"))
-            painter.setPen(QPen(QColor("#f8fafc"), 1.4))
+            painter.setBrush(QColor("#eab308"))
+            painter.setPen(QPen(QColor("#fafaf9"), 1.4))
             painter.drawEllipse(QRectF(cx - badge_r, cy - badge_r, badge_r * 2, badge_r * 2))
             painter.setFont(QFont("Malgun Gothic", 8, QFont.Bold))
             painter.setPen(QColor("#ffffff"))
@@ -256,7 +257,7 @@ class _OperatorIconDelegate(QStyledItemDelegate):
         painter.setFont(f_name)
         fm = QFontMetrics(f_name)
         elided = fm.elidedText(name, Qt.ElideRight, name_rect.width())
-        painter.setPen(QColor("#f8fafc") if is_selected else QColor("#cbd5e1"))
+        painter.setPen(QColor("#fafaf9") if is_selected else QColor("#d6d3d1"))
         painter.drawText(name_rect, Qt.AlignHCenter | Qt.AlignVCenter, elided)
 
         painter.restore()
@@ -283,19 +284,7 @@ class SquadPickerDialog(QDialog):
         self.setWindowTitle("편성 오퍼레이터 선택")
         self.resize(860, 640)
         self.setMinimumSize(640, 480)
-        self.setStyleSheet(
-            "QDialog { background:#0f1621; color:#e2e8f0; }"
-            "QLineEdit { background:#151c27; color:#f8fafc; border:1px solid #334155; "
-            "border-radius:6px; padding:6px 10px; font-size:12px; }"
-            "QLineEdit:focus { border-color:#38bdf8; }"
-            "QCheckBox { color:#cbd5e1; font-size:11px; spacing:5px; }"
-            "QPushButton { background:#1b2535; color:#e2e8f0; border:1px solid #334155; "
-            "border-radius:5px; padding:5px 10px; font-size:11px; font-weight:600; }"
-            "QPushButton:hover { background:#243349; border-color:#64748b; }"
-            "QPushButton#PrimaryConfirmBtn { background:#0284c7; color:#ffffff; "
-            "border:1px solid #38bdf8; font-weight:700; padding:6px 16px; font-size:12px; }"
-            "QPushButton#PrimaryConfirmBtn:hover { background:#0369a1; }"
-        )
+        self.setStyleSheet(CRYSTAL_DIALOG_STYLESHEET)
 
         self.max_squad_size = max(1, int(max_squad_size))
         self.deploy_limit = deploy_limit
@@ -418,7 +407,7 @@ class SquadPickerDialog(QDialog):
             prof_row.addWidget(btn)
         prof_row.addStretch(1)
         self.count_match_lbl = QLabel("")
-        self.count_match_lbl.setStyleSheet("color:#94a3b8; font-size:11px;")
+        self.count_match_lbl.setStyleSheet("color:#a8a29e; font-size:11px;")
         prof_row.addWidget(self.count_match_lbl)
         root.addLayout(prof_row)
         self._style_prof_buttons()
@@ -427,7 +416,7 @@ class SquadPickerDialog(QDialog):
         strip_frame = QFrame()
         strip_frame.setFixedHeight(54)
         strip_frame.setStyleSheet(
-            "QFrame { background:#111824; border:1px solid #263244; border-radius:6px; }"
+            "QFrame { background:#111824; border:1px solid #332b18; border-radius:6px; }"
         )
         sf_lay = QHBoxLayout(strip_frame)
         sf_lay.setContentsMargins(6, 4, 6, 4)
@@ -462,7 +451,7 @@ class SquadPickerDialog(QDialog):
         self.grid_list.setMouseTracking(True)
         self.grid_list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.grid_list.setStyleSheet(
-            "QListWidget { background:#111824; border:1px solid #263244; border-radius:6px; padding:4px; }"
+            "QListWidget { background:#111824; border:1px solid #332b18; border-radius:6px; padding:4px; }"
         )
         self.grid_list.setItemDelegate(_OperatorIconDelegate(self, self.grid_list))
         self.grid_list.itemClicked.connect(self._on_grid_item_clicked)
@@ -473,7 +462,7 @@ class SquadPickerDialog(QDialog):
         footer.setSpacing(8)
 
         self.sel_counter_lbl = QLabel("")
-        self.sel_counter_lbl.setStyleSheet("color:#7dd3fc; font-size:12px; font-weight:700;")
+        self.sel_counter_lbl.setStyleSheet("color:#fde047; font-size:12px; font-weight:700;")
         footer.addWidget(self.sel_counter_lbl)
 
         self.limit_hint_lbl = QLabel("")
@@ -503,14 +492,14 @@ class SquadPickerDialog(QDialog):
             btn.setChecked(active)
             if active:
                 btn.setStyleSheet(
-                    "QPushButton { background:#0284c7; color:#ffffff; border:1px solid #38bdf8; "
+                    "QPushButton { background:#9a6b06; color:#ffffff; border:1px solid #facc15; "
                     "border-radius:5px; padding:3px 9px; font-size:11px; font-weight:700; }"
                 )
             else:
                 btn.setStyleSheet(
-                    "QPushButton { background:#151c27; color:#94a3b8; border:1px solid #263244; "
+                    "QPushButton { background:#121216; color:#a8a29e; border:1px solid #332b18; "
                     "border-radius:5px; padding:3px 9px; font-size:11px; font-weight:600; }"
-                    "QPushButton:hover { background:#1e293b; color:#e2e8f0; }"
+                    "QPushButton:hover { background:#1c1b21; color:#e7e5e4; }"
                 )
 
     def _populate_grid(self) -> None:
@@ -683,7 +672,7 @@ class SquadPickerDialog(QDialog):
             hint = QLabel(
                 f"아래 아이콘을 클릭해 최대 {self.max_squad_size}명까지 편성할 오퍼레이터를 선택하세요."
             )
-            hint.setStyleSheet("color:#64748b; font-size:11px; padding-left:4px; border:none;")
+            hint.setStyleSheet("color:#78716c; font-size:11px; padding-left:4px; border:none;")
             self._sel_row.addWidget(hint)
             self._sel_row.addStretch(1)
             return
@@ -693,7 +682,7 @@ class SquadPickerDialog(QDialog):
             op = lo.operator
             chip = QFrame()
             chip.setStyleSheet(
-                "QFrame { background:#172538; border:1px solid #38bdf8; border-radius:6px; }"
+                "QFrame { background:#172538; border:1px solid #facc15; border-radius:6px; }"
             )
             cl = QHBoxLayout(chip)
             cl.setContentsMargins(5, 3, 4, 3)
@@ -703,21 +692,21 @@ class SquadPickerDialog(QDialog):
             ico_lbl = QLabel()
             ico_lbl.setFixedSize(24, 24)
             ico_lbl.setAlignment(Qt.AlignCenter)
-            ico_lbl.setStyleSheet("border:none; background:#1e293b; border-radius:4px;")
+            ico_lbl.setStyleSheet("border:none; background:#1c1b21; border-radius:4px;")
             pix = self._avatar_cache.get(cid, 24)
             if pix is not None and not pix.isNull():
                 ico_lbl.setPixmap(pix)
             else:
                 ico_lbl.setText(op.name.replace(" ", "")[:2])
                 ico_lbl.setStyleSheet(
-                    "border:none; background:#1e293b; color:#e2e8f0; "
+                    "border:none; background:#1c1b21; color:#e7e5e4; "
                     "font-size:9px; font-weight:700; border-radius:4px;"
                 )
             cl.addWidget(ico_lbl)
 
             nm_lbl = QLabel(f"{idx}. {op.name}")
             nm_lbl.setStyleSheet(
-                "color:#f8fafc; font-size:11px; font-weight:700; border:none; background:transparent;"
+                "color:#fafaf9; font-size:11px; font-weight:700; border:none; background:transparent;"
             )
             cl.addWidget(nm_lbl)
 
@@ -734,10 +723,10 @@ class SquadPickerDialog(QDialog):
                 else lo.skill_short_label
             )
             btn_sk.setStyleSheet(
-                "QPushButton { background:#0f172a; color:#7dd3fc; border:1px solid #0284c7; "
+                "QPushButton { background:#09090c; color:#fde047; border:1px solid #9a6b06; "
                 "border-radius:4px; padding:1px 5px; font-size:10px; font-weight:700; }"
-                "QPushButton:hover { background:#0369a1; color:#ffffff; }"
-                "QPushButton:disabled { color:#64748b; border-color:#334155; }"
+                "QPushButton:hover { background:#855b06; color:#ffffff; }"
+                "QPushButton:disabled { color:#78716c; border-color:#473b1c; }"
             )
             btn_sk.clicked.connect(lambda _b, c=cid: self.cycle_operator_skill(c))
             cl.addWidget(btn_sk)
@@ -747,7 +736,7 @@ class SquadPickerDialog(QDialog):
             btn_x.setCursor(Qt.PointingHandCursor)
             btn_x.setToolTip(f"{op.name} 선택 해제")
             btn_x.setStyleSheet(
-                "QPushButton { background:transparent; color:#94a3b8; border:none; "
+                "QPushButton { background:transparent; color:#a8a29e; border:none; "
                 "font-size:12px; font-weight:700; padding:0px; }"
                 "QPushButton:hover { color:#f87171; }"
             )

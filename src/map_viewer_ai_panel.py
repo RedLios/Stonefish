@@ -143,17 +143,22 @@ _MOTIF_SYM_COLOR: dict[str, str] = {
 }
 
 
-def _make_motif_icon(preview_grid: list[list[str]], cell_px: int = 9) -> QIcon:
-    """Render a crisp 3x3 miniature color-coded tile patch icon."""
-    size = cell_px * 3 + 2
-    pix = QPixmap(size, size)
-    pix.fill(QColor("#0f141b"))
+def _make_motif_icon(preview_grid: list[list[str]], cell_px: int = 8) -> QIcon:
+    """Render a crisp 3x3 or 4x3 (3x4 canonical) miniature color-coded tile patch icon."""
+    rows = max(1, min(3, len(preview_grid)))
+    cols = max(1, min(4, len(preview_grid[0]) if preview_grid else 3))
+    canvas_w = cell_px * 4 + 2
+    canvas_h = cell_px * 3 + 2
+    pix = QPixmap(canvas_w, canvas_h)
+    pix.fill(QColor("#09090c"))
+    x_off = 1 + (4 - cols) * cell_px // 2
+    y_off = 1 + (3 - rows) * cell_px // 2
     p = QPainter(pix)
-    for r in range(min(3, len(preview_grid))):
-        for c in range(min(3, len(preview_grid[r]))):
+    for r in range(rows):
+        for c in range(min(cols, len(preview_grid[r]))):
             sym = preview_grid[r][c]
-            col = QColor(_MOTIF_SYM_COLOR.get(sym, "#334155"))
-            p.fillRect(1 + c * cell_px, 1 + r * cell_px, cell_px - 1, cell_px - 1, col)
+            col = QColor(_MOTIF_SYM_COLOR.get(sym, "#473b1c"))
+            p.fillRect(x_off + c * cell_px, y_off + r * cell_px, cell_px - 1, cell_px - 1, col)
     p.end()
     return QIcon(pix)
 
@@ -335,11 +340,11 @@ def format_simplex_dashboard_html(
     p_color = "#34d399" if prob_pct >= 58.0 else ("#fbbf24" if prob_pct >= 42.0 else "#fb7185")
 
     parts: list[str] = [
-        f"<div style='font-size:13px;font-weight:700;color:#f8fafc;'>"
+        f"<div style='font-size:13px;font-weight:700;color:#fafaf9;'>"
         f"예측 클리어 확률: <span style='color:{p_color};'>{prob_pct:.1f}%</span> "
-        f"<span style='color:#94a3b8;font-size:11px;font-weight:400;'>(±{unc_pct:.1f}% · "
+        f"<span style='color:#a8a29e;font-size:11px;font-weight:400;'>(±{unc_pct:.1f}% · "
         f"{member_count}명 · 평균 {avg_rarity:.1f}★ · 스펙비용 {total_spec_cost:.1f})</span></div>",
-        f"<div style='color:#94a3b8;font-size:11px;margin-top:2px;margin-bottom:6px;'>"
+        f"<div style='color:#a8a29e;font-size:11px;margin-top:2px;margin-bottom:6px;'>"
         f"현재 병목 관문: <b style='color:#fbbf24;'>{html.escape(ev.bottleneck_gate_name)}</b> "
         f"(다중 심플렉스 여유도 {ev.bottleneck_margin:+.2f})</div>",
     ]
@@ -358,10 +363,10 @@ def format_simplex_dashboard_html(
         vert_str = " · ".join(f"{html.escape(ax)}≤{val:g}" for ax, val in g.top_vertices[:2])
         parts.append(
             f"<div style='margin-top:4px;font-size:11px;'>"
-            f"<span style='color:#e2e8f0;font-weight:600;'>{html.escape(g.gate_name)}</span> "
+            f"<span style='color:#e7e5e4;font-weight:600;'>{html.escape(g.gate_name)}</span> "
             f"<span style='color:{bar_c};font-weight:700;'>{g.ratio:.2f}/1.00 [{badge}]{is_bot}</span>"
-            f"<div style='color:#64748b;font-size:10px;'>심플렉스 꼭짓점(필요치): {vert_str}</div>"
-            f"<div style='background:#1e293b;height:5px;border-radius:3px;margin-top:2px;'>"
+            f"<div style='color:#78716c;font-size:10px;'>심플렉스 꼭짓점(필요치): {vert_str}</div>"
+            f"<div style='background:#1c1b21;height:5px;border-radius:3px;margin-top:2px;'>"
             f"<div style='background:{bar_c};width:{pct_bar}%;height:5px;border-radius:3px;'></div></div>"
             f"</div>"
         )
@@ -592,10 +597,10 @@ class RosterScanReviewDialog(QDialog):
         intro = QLabel(
             "명일방주 오퍼레이터 목록 <b>스크린샷(PNG/JPG 등 다중 선택)</b> 또는 "
             "<b>스크롤 녹화 영상(MP4/MKV/MOV/WEBM)</b>을 선택·드래그하거나 <b>Ctrl+V</b>로 붙여넣으세요.<br/>"
-            "<span style='color:#94a3b8;'>※ 추출된 로스터 정보는 이 기기의 로컬 파일(<code>records/user_roster.json</code>)에만 저장되며 Git 레포지토리에 반영되지 않습니다.</span>"
+            "<span style='color:#a8a29e;'>※ 추출된 로스터 정보는 이 기기의 로컬 파일(<code>records/user_roster.json</code>)에만 저장되며 Git 레포지토리에 반영되지 않습니다.</span>"
         )
         intro.setWordWrap(True)
-        intro.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+        intro.setStyleSheet("color: #d6d3d1; font-size: 12px;")
         root.addWidget(intro)
 
         # Top action row
@@ -605,8 +610,8 @@ class RosterScanReviewDialog(QDialog):
         self.btn_pick_files = QPushButton("📁 스크린샷 / 영상 선택 (다중 가능)")
         self.btn_pick_files.setObjectName("PrimaryBtn")
         self.btn_pick_files.setStyleSheet(
-            "QPushButton { background:#0c4a6e; color:#e0f2fe; border:1px solid #38bdf8; border-radius:5px; font-weight:700; padding:6px 12px; } "
-            "QPushButton:hover { background:#0369a1; }"
+            "QPushButton { background:#33280a; color:#fef9c3; border:1px solid #facc15; border-radius:5px; font-weight:700; padding:6px 12px; } "
+            "QPushButton:hover { background:#855b06; }"
         )
         self.btn_pick_files.clicked.connect(self._pick_media_files)
         top_row.addWidget(self.btn_pick_files)
@@ -633,7 +638,7 @@ class RosterScanReviewDialog(QDialog):
         # Progress & status bar
         stat_row = QHBoxLayout()
         self.status_lbl = QLabel("대기 중 — 스크린샷이나 영상을 선택하거나 창 위로 드래그해 주세요.")
-        self.status_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:600;")
+        self.status_lbl.setStyleSheet("color:#fde047; font-size:11px; font-weight:600;")
         stat_row.addWidget(self.status_lbl, stretch=1)
 
         self.progress_bar = QProgressBar()
@@ -704,7 +709,7 @@ class RosterScanReviewDialog(QDialog):
             "보유 중인 오퍼레이터의 정예화·레벨을 선택해 <b>[+ 스캔 목록에 추가]</b>하면 바로 반영됩니다."
         )
         u_hint.setWordWrap(True)
-        u_hint.setStyleSheet("color:#94a3b8; font-size:11px;")
+        u_hint.setStyleSheet("color:#a8a29e; font-size:11px;")
         tul.addWidget(u_hint)
 
         u_flt = QHBoxLayout()
@@ -748,7 +753,7 @@ class RosterScanReviewDialog(QDialog):
 
         # Apply mode options
         mode_box = QFrame()
-        mode_box.setStyleSheet("QFrame { background:#151c27; border:1px solid #263244; border-radius:6px; }")
+        mode_box.setStyleSheet("QFrame { background:#121216; border:1px solid #332b18; border-radius:6px; }")
         mbl = QHBoxLayout(mode_box)
         mbl.setContentsMargins(10, 6, 10, 6)
         self.rb_merge = QRadioButton("기존 로컬 로스터에 병합 추가 (보유로 등록)")
@@ -1229,16 +1234,16 @@ class RosterConfigDialog(QDialog):
         top_bar = QHBoxLayout()
         info = QLabel(
             "보유 오퍼레이터와 정예화·레벨을 설정하면 시뮬레이션·추천·학습 기록 입력에 즉시 반영됩니다. "
-            "<span style='color:#64748b;'>(로컬 기기 전용 저장 · 레포 미반영)</span>"
+            "<span style='color:#78716c;'>(로컬 기기 전용 저장 · 레포 미반영)</span>"
         )
         info.setWordWrap(True)
-        info.setStyleSheet("color: #94a3b8; font-size: 12px;")
+        info.setStyleSheet("color: #a8a29e; font-size: 12px;")
         top_bar.addWidget(info, stretch=1)
 
         self.btn_scan_media = QPushButton("📷 스크린샷·영상으로 스캔 등록")
         self.btn_scan_media.setStyleSheet(
-            "QPushButton { background:#0c4a6e; color:#e0f2fe; border:1px solid #38bdf8; border-radius:5px; font-weight:700; padding:6px 12px; } "
-            "QPushButton:hover { background:#0369a1; }"
+            "QPushButton { background:#33280a; color:#fef9c3; border:1px solid #facc15; border-radius:5px; font-weight:700; padding:6px 12px; } "
+            "QPushButton:hover { background:#855b06; }"
         )
         self.btn_scan_media.clicked.connect(self._open_scan_dialog)
         top_bar.addWidget(self.btn_scan_media)
@@ -1256,7 +1261,7 @@ class RosterConfigDialog(QDialog):
 
         opt_row.addStretch(1)
         self.owned_summary_lbl = QLabel("")
-        self.owned_summary_lbl.setStyleSheet("color:#38bdf8; font-size:11px; font-weight:700;")
+        self.owned_summary_lbl.setStyleSheet("color:#facc15; font-size:11px; font-weight:700;")
         opt_row.addWidget(self.owned_summary_lbl)
         root.addLayout(opt_row)
 
@@ -1552,7 +1557,7 @@ class RecordLogDialog(QDialog):
 
         # Operator picker row
         add_box = QFrame()
-        add_box.setStyleSheet("QFrame { background:#151c27; border:1px solid #263244; border-radius:6px; }")
+        add_box.setStyleSheet("QFrame { background:#121216; border:1px solid #332b18; border-radius:6px; }")
         al = QHBoxLayout(add_box)
         al.setContentsMargins(8, 6, 8, 6)
         self.op_search = QLineEdit()
@@ -1910,10 +1915,10 @@ class LiveMonitorDialog(QDialog):
             "실행 중인 명일방주 창을 <b>읽기 전용 화면 캡처</b>로 감시합니다. "
             "① 오퍼레이터 목록을 스크롤하면 <b>로컬 로스터</b>에 자동 누적되고, "
             "② 전투 편성 화면과 클리어/실패 화면이 감지되면 <b>학습 기록 초안</b>을 자동으로 생성합니다.<br/>"
-            "<span style='color:#94a3b8;'>※ 로스터 정보는 로컬 기기(<code>records/user_roster.json</code>)에만 저장되며 Git 레포지토리에 반영되지 않습니다.</span>"
+            "<span style='color:#a8a29e;'>※ 로스터 정보는 로컬 기기(<code>records/user_roster.json</code>)에만 저장되며 Git 레포지토리에 반영되지 않습니다.</span>"
         )
         intro.setWordWrap(True)
-        intro.setStyleSheet("color:#cbd5e1; font-size:12px;")
+        intro.setStyleSheet("color:#d6d3d1; font-size:12px;")
         root.addWidget(intro)
 
         # Target window & start/stop row
@@ -1984,7 +1989,7 @@ class LiveMonitorDialog(QDialog):
 
         # Live preview + live state summary card
         prev_card = QFrame()
-        prev_card.setStyleSheet("QFrame { background:#151c27; border:1px solid #263244; border-radius:6px; }")
+        prev_card.setStyleSheet("QFrame { background:#121216; border:1px solid #332b18; border-radius:6px; }")
         pcl = QHBoxLayout(prev_card)
         pcl.setContentsMargins(8, 8, 8, 8)
         pcl.setSpacing(10)
@@ -1993,19 +1998,19 @@ class LiveMonitorDialog(QDialog):
         self.preview_lbl.setFixedSize(260, 146)
         self.preview_lbl.setAlignment(Qt.AlignCenter)
         self.preview_lbl.setStyleSheet(
-            "QLabel { background:#0b1017; color:#64748b; border:1px solid #1e293b; border-radius:4px; font-size:11px; }"
+            "QLabel { background:#09090c; color:#78716c; border:1px solid #1c1b21; border-radius:4px; font-size:11px; }"
         )
         pcl.addWidget(self.preview_lbl)
 
         st_col = QVBoxLayout()
         st_col.setSpacing(4)
         self.state_badge = QLabel("상태: 대기 중")
-        self.state_badge.setStyleSheet("color:#38bdf8; font-size:13px; font-weight:700; border:none;")
+        self.state_badge.setStyleSheet("color:#facc15; font-size:13px; font-weight:700; border:none;")
         st_col.addWidget(self.state_badge)
 
         self.prep_lbl = QLabel("감지된 현재 편성: 없음 (전투 진입 전 편성 화면을 띄우면 자동 포착)")
         self.prep_lbl.setWordWrap(True)
-        self.prep_lbl.setStyleSheet("color:#cbd5e1; font-size:11px; border:none;")
+        self.prep_lbl.setStyleSheet("color:#d6d3d1; font-size:11px; border:none;")
         st_col.addWidget(self.prep_lbl)
 
         self.roster_live_lbl = QLabel(
@@ -2078,7 +2083,7 @@ class LiveMonitorDialog(QDialog):
         tll.setContentsMargins(6, 6, 6, 6)
         self.log_browser = QTextBrowser()
         self.log_browser.setStyleSheet(
-            "QTextBrowser { background:#0d131c; color:#cbd5e1; border:1px solid #1e293b; font-size:11px; }"
+            "QTextBrowser { background:#0d131c; color:#d6d3d1; border:1px solid #1c1b21; font-size:11px; }"
         )
         tll.addWidget(self.log_browser)
         self.tabs.addTab(t_log, "실시간 감지 로그")
@@ -2260,7 +2265,7 @@ class LiveMonitorDialog(QDialog):
 
     def _append_log(self, msg: str) -> None:
         ts_str = time.strftime("%H:%M:%S")
-        self._log_lines.append(f"<span style='color:#64748b;'>[{ts_str}]</span> {html.escape(msg)}")
+        self._log_lines.append(f"<span style='color:#78716c;'>[{ts_str}]</span> {html.escape(msg)}")
         self._log_lines = self._log_lines[-120:]
         self.log_browser.setHtml("<br/>".join(reversed(self._log_lines)))
 
@@ -2408,7 +2413,7 @@ class OperatorDeployCard(QFrame):
         op = loadout.operator
         is_ranged = loadout.features.get("is_ranged", 0.0) >= 0.5
         pos_txt = "원거리" if is_ranged else "근거리"
-        pos_col = "#60a5fa" if is_ranged else "#34d399"
+        pos_col = "#facc15" if is_ranged else "#34d399"
         sk_txt = f"S{loadout.skill_slot}" if loadout.skill_slot > 0 else "평타"
 
         if placement is not None:
@@ -2419,13 +2424,13 @@ class OperatorDeployCard(QFrame):
             status_col = "#f9a8d4"
         else:
             status_txt = "드래그해 배치"
-            border_col = "#38bdf8"
+            border_col = "#facc15"
             bg_col = "#152030"
-            status_col = "#7dd3fc"
+            status_col = "#fde047"
 
         self.setStyleSheet(
             f"OperatorDeployCard {{ background:{bg_col}; border:1.5px solid {border_col}; border-radius:6px; }}"
-            f"OperatorDeployCard:hover {{ background:#1e293b; border-color:#f8fafc; }}"
+            f"OperatorDeployCard:hover {{ background:#1c1b21; border-color:#fafaf9; }}"
         )
         self.setToolTip(
             f"{op.name} ({op.rarity}★) {sk_txt} · DP {op.cost} · {pos_txt}\n"
@@ -2440,7 +2445,7 @@ class OperatorDeployCard(QFrame):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(3)
         lbl_name = QLabel(op.name)
-        lbl_name.setStyleSheet("color:#f8fafc; font-size:11px; font-weight:700; border:none; background:transparent;")
+        lbl_name.setStyleSheet("color:#fafaf9; font-size:11px; font-weight:700; border:none; background:transparent;")
         top.addWidget(lbl_name, stretch=1)
 
         lbl_dp = QLabel(f"{op.cost}")
@@ -2451,7 +2456,7 @@ class OperatorDeployCard(QFrame):
         lay.addLayout(top)
 
         mid = QLabel(
-            f"<span style='color:#cbd5e1;'>{html.escape(sk_txt)}</span> · "
+            f"<span style='color:#d6d3d1;'>{html.escape(sk_txt)}</span> · "
             f"<span style='color:{pos_col};'>{pos_txt}</span>"
         )
         mid.setStyleSheet("font-size:10px; border:none; background:transparent;")
@@ -2500,7 +2505,7 @@ class SquadDeploymentDock(QFrame):
         super().__init__(parent)
         self.setFixedHeight(96)
         self.setStyleSheet(
-            "SquadDeploymentDock { background:#111824; border:1px solid #263244; border-radius:6px; }"
+            "SquadDeploymentDock { background:#111824; border:1px solid #332b18; border-radius:6px; }"
         )
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 4, 6, 4)
@@ -2509,7 +2514,7 @@ class SquadDeploymentDock(QFrame):
         hdr = QHBoxLayout()
         hdr.setContentsMargins(2, 0, 2, 0)
         self._title_lbl = QLabel("배치 덱 (카드를 3D 맵으로 드래그 → 드롭 후 방향 드래그)")
-        self._title_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:700; border:none;")
+        self._title_lbl.setStyleSheet("color:#fde047; font-size:11px; font-weight:700; border:none;")
         hdr.addWidget(self._title_lbl, stretch=1)
 
         self.btn_open_picker = QPushButton("+ 편성 선택")
@@ -2517,9 +2522,9 @@ class SquadDeploymentDock(QFrame):
         self.btn_open_picker.setCursor(Qt.PointingHandCursor)
         self.btn_open_picker.setToolTip("아이콘 팝업에서 편성할 오퍼레이터를 한 번에 선택합니다")
         self.btn_open_picker.setStyleSheet(
-            "QPushButton { background:#0284c7; color:#ffffff; border:1px solid #38bdf8; "
+            "QPushButton { background:#9a6b06; color:#ffffff; border:1px solid #facc15; "
             "border-radius:4px; padding:1px 9px; font-size:11px; font-weight:700; } "
-            "QPushButton:hover { background:#0369a1; }"
+            "QPushButton:hover { background:#855b06; }"
         )
         self.btn_open_picker.clicked.connect(self.squad_picker_requested.emit)
         hdr.addWidget(self.btn_open_picker)
@@ -2559,7 +2564,7 @@ class SquadDeploymentDock(QFrame):
             empty = QLabel(
                 "[+ 편성 선택]을 눌러 아이콘으로 오퍼레이터를 선택한 뒤, 카드를 위 3D 맵으로 드래그해 배치하세요."
             )
-            empty.setStyleSheet("color:#64748b; font-size:11px; padding:4px; border:none;")
+            empty.setStyleSheet("color:#78716c; font-size:11px; padding:4px; border:none;")
             self._row.addWidget(empty)
             self._row.addStretch(1)
             return
@@ -2657,7 +2662,7 @@ class MapAiCoachPanel(QWidget):
         # Header status & action bar
         status_card = QFrame()
         status_card.setStyleSheet(
-            "QFrame { background:#151c27; border:1px solid #263244; border-radius:6px; }"
+            "QFrame { background:#121216; border:1px solid #332b18; border-radius:6px; }"
         )
         scl = QVBoxLayout(status_card)
         scl.setContentsMargins(8, 6, 8, 6)
@@ -2665,7 +2670,7 @@ class MapAiCoachPanel(QWidget):
 
         self.model_badge = QLabel("모델 상태 로딩 중...")
         self.model_badge.setWordWrap(True)
-        self.model_badge.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:600; border:none;")
+        self.model_badge.setStyleSheet("color:#fde047; font-size:11px; font-weight:600; border:none;")
         scl.addWidget(self.model_badge)
 
         btn_row1 = QHBoxLayout()
@@ -2677,8 +2682,8 @@ class MapAiCoachPanel(QWidget):
         self.btn_roster_scan = QPushButton("📷 로스터 스캔")
         self.btn_roster_scan.setToolTip("스크린샷·영상으로 내 오퍼레이터 보유·레벨을 스캔해 로컬 로스터에 등록합니다")
         self.btn_roster_scan.setStyleSheet(
-            "QPushButton { background:#0c4a6e; color:#e0f2fe; border:1px solid #38bdf8; border-radius:4px; font-weight:700; padding:3px 7px; } "
-            "QPushButton:hover { background:#0369a1; }"
+            "QPushButton { background:#33280a; color:#fef9c3; border:1px solid #facc15; border-radius:4px; font-weight:700; padding:3px 7px; } "
+            "QPushButton:hover { background:#855b06; }"
         )
         self.btn_roster_scan.clicked.connect(self.open_roster_scan_dialog)
         btn_row1.addWidget(self.btn_roster_scan)
@@ -2717,9 +2722,9 @@ class MapAiCoachPanel(QWidget):
         # 3 sub-tabs
         self.sub_tabs = QTabWidget()
         self.sub_tabs.setStyleSheet(
-            "QTabWidget::pane { border: 1px solid #263244; border-radius: 6px; background: #101620; }"
-            "QTabBar::tab { background: #151c27; color: #94a3b8; padding: 6px 10px; border: 1px solid #263244; border-bottom: none; border-top-left-radius: 5px; border-top-right-radius: 5px; font-size: 11px; font-weight: 600; }"
-            "QTabBar::tab:selected { background: #1e293b; color: #38bdf8; }"
+            "QTabWidget::pane { border: 1px solid #332b18; border-radius: 6px; background: #0b0b0e; }"
+            "QTabBar::tab { background: #121216; color: #a8a29e; padding: 6px 10px; border: 1px solid #332b18; border-bottom: none; border-top-left-radius: 5px; border-top-right-radius: 5px; font-size: 11px; font-weight: 600; }"
+            "QTabBar::tab:selected { background: #1c1b21; color: #facc15; }"
         )
 
         # --- Sub-tab 1: Current Stage Min-Spec & Tile Placements ---
@@ -2755,7 +2760,7 @@ class MapAiCoachPanel(QWidget):
         # Manual Squad Builder & Direct Tile Placement Card
         manual_card = QFrame()
         manual_card.setStyleSheet(
-            "QFrame { background:#151c27; border:1px solid #263244; border-radius:6px; }"
+            "QFrame { background:#121216; border:1px solid #332b18; border-radius:6px; }"
         )
         mcl = QVBoxLayout(manual_card)
         mcl.setContentsMargins(7, 6, 7, 6)
@@ -2794,8 +2799,8 @@ class MapAiCoachPanel(QWidget):
         self.btn_squad_picker = QPushButton("아이콘 편성")
         self.btn_squad_picker.setToolTip("아이콘 그리드 팝업에서 검색하며 최대 13명을 한 번에 편성합니다")
         self.btn_squad_picker.setStyleSheet(
-            "QPushButton { background:#0284c7; color:#ffffff; border:1px solid #38bdf8; border-radius:4px; font-weight:700; padding:4px 8px; } "
-            "QPushButton:hover { background:#0369a1; }"
+            "QPushButton { background:#9a6b06; color:#ffffff; border:1px solid #facc15; border-radius:4px; font-weight:700; padding:4px 8px; } "
+            "QPushButton:hover { background:#855b06; }"
         )
         self.btn_squad_picker.clicked.connect(self.open_squad_picker_dialog)
         m_row2.addWidget(self.btn_squad_picker)
@@ -2815,9 +2820,9 @@ class MapAiCoachPanel(QWidget):
         self.btn_recommend_custom_place.setEnabled(False)
         self.btn_recommend_custom_place.setToolTip("현재 구성한 편성 멤버들의 최적 타일 위치와 방향을 자동으로 추천·배치합니다")
         self.btn_recommend_custom_place.setStyleSheet(
-            "QPushButton { background:#1e3a5f; color:#e0f2fe; border:1px solid #38bdf8; border-radius:4px; font-weight:700; padding:4px 8px; } "
-            "QPushButton:hover { background:#0369a1; } "
-            "QPushButton:disabled { background:#141b25; color:#475569; border-color:#1e293b; }"
+            "QPushButton { background:#1e3a5f; color:#fef9c3; border:1px solid #facc15; border-radius:4px; font-weight:700; padding:4px 8px; } "
+            "QPushButton:hover { background:#855b06; } "
+            "QPushButton:disabled { background:#121216; color:#5c4c23; border-color:#1c1b21; }"
         )
         self.btn_recommend_custom_place.clicked.connect(self.recommend_placements_for_custom_squad)
         m_row2.addWidget(self.btn_recommend_custom_place, stretch=1)
@@ -2827,7 +2832,7 @@ class MapAiCoachPanel(QWidget):
         rng_row = QHBoxLayout()
         rng_row.setSpacing(4)
         rng_lbl = QLabel("공격/스킬 범위:")
-        rng_lbl.setStyleSheet("color:#94a3b8; font-size:11px;")
+        rng_lbl.setStyleSheet("color:#a8a29e; font-size:11px;")
         rng_row.addWidget(rng_lbl)
         self.range_mode_combo = QComboBox()
         self.range_mode_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -2848,9 +2853,9 @@ class MapAiCoachPanel(QWidget):
         self.btn_run_sim.setMinimumHeight(30)
         self.btn_run_sim.setToolTip("현재 배치로 실제 웨이브·경로·스킬 기반 0.2초 틱 전투 시뮬레이션 실행")
         self.btn_run_sim.setStyleSheet(
-            "QPushButton { background:#0c4a6e; color:#e0f2fe; border:1px solid #38bdf8; border-radius:5px; font-weight:700; padding:5px 8px; } "
-            "QPushButton:hover { background:#0369a1; } "
-            "QPushButton:disabled { background:#141b25; color:#475569; border-color:#1e293b; }"
+            "QPushButton { background:#33280a; color:#fef9c3; border:1px solid #facc15; border-radius:5px; font-weight:700; padding:5px 8px; } "
+            "QPushButton:hover { background:#855b06; } "
+            "QPushButton:disabled { background:#121216; color:#5c4c23; border-color:#1c1b21; }"
         )
         self.btn_run_sim.clicked.connect(self.trigger_or_queue_battle_sim)
         sim_btn_row.addWidget(self.btn_run_sim, stretch=1)
@@ -2862,7 +2867,7 @@ class MapAiCoachPanel(QWidget):
         self.btn_opt_sim.setStyleSheet(
             "QPushButton { background:#312e81; color:#e0e7ff; border:1px solid #818cf8; border-radius:5px; font-weight:700; padding:5px 8px; } "
             "QPushButton:hover { background:#4338ca; } "
-            "QPushButton:disabled { background:#141b25; color:#475569; border-color:#1e293b; }"
+            "QPushButton:disabled { background:#121216; color:#5c4c23; border-color:#1c1b21; }"
         )
         self.btn_opt_sim.clicked.connect(self.run_sim_placement_optimization)
         sim_btn_row.addWidget(self.btn_opt_sim, stretch=1)
@@ -2872,7 +2877,7 @@ class MapAiCoachPanel(QWidget):
         self.sim_panel = QFrame()
         self.sim_panel.setVisible(False)
         self.sim_panel.setStyleSheet(
-            "QFrame { background:#111c2b; border:1px solid #0284c7; border-radius:6px; }"
+            "QFrame { background:#111c2b; border:1px solid #9a6b06; border-radius:6px; }"
         )
         spl = QVBoxLayout(self.sim_panel)
         spl.setContentsMargins(8, 6, 8, 6)
@@ -2882,14 +2887,14 @@ class MapAiCoachPanel(QWidget):
         sim_top.setSpacing(4)
         self.sim_verdict_lbl = QLabel("시뮬레이션 대기 중...")
         self.sim_verdict_lbl.setWordWrap(True)
-        self.sim_verdict_lbl.setStyleSheet("color:#e0f2fe; font-size:11px; font-weight:700; border:none;")
+        self.sim_verdict_lbl.setStyleSheet("color:#fef9c3; font-size:11px; font-weight:700; border:none;")
         sim_top.addWidget(self.sim_verdict_lbl, stretch=1)
 
         self.btn_sim_close = QPushButton("✕ 종료")
         self.btn_sim_close.setFixedHeight(22)
         self.btn_sim_close.setStyleSheet(
-            "QPushButton { background:#1e293b; color:#94a3b8; border:1px solid #334155; font-size:10px; padding:1px 6px; } "
-            "QPushButton:hover { color:#f8fafc; border-color:#64748b; }"
+            "QPushButton { background:#1c1b21; color:#a8a29e; border:1px solid #473b1c; font-size:10px; padding:1px 6px; } "
+            "QPushButton:hover { color:#fafaf9; border-color:#78716c; }"
         )
         self.btn_sim_close.clicked.connect(self._stop_and_clear_sim)
         sim_top.addWidget(self.btn_sim_close)
@@ -2918,7 +2923,7 @@ class MapAiCoachPanel(QWidget):
         sim_ctrl.addWidget(self.sim_slider, stretch=1)
 
         self.sim_time_lbl = QLabel("0.0s")
-        self.sim_time_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:600; border:none;")
+        self.sim_time_lbl.setStyleSheet("color:#fde047; font-size:11px; font-weight:600; border:none;")
         self.sim_time_lbl.setFixedWidth(74)
         self.sim_time_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         sim_ctrl.addWidget(self.sim_time_lbl)
@@ -2926,26 +2931,26 @@ class MapAiCoachPanel(QWidget):
 
         self.sim_events_lbl = QLabel("")
         self.sim_events_lbl.setWordWrap(True)
-        self.sim_events_lbl.setStyleSheet("color:#94a3b8; font-size:10px; border:none;")
+        self.sim_events_lbl.setStyleSheet("color:#a8a29e; font-size:10px; border:none;")
         spl.addWidget(self.sim_events_lbl)
         trl.addWidget(self.sim_panel)
 
         self.simplex_browser = QTextBrowser()
         self.simplex_browser.setMaximumHeight(215)
         self.simplex_browser.setStyleSheet(
-            "QTextBrowser { background:#151c27; border:1px solid #263244; border-radius:6px; padding:6px; font-size:11px; }"
+            "QTextBrowser { background:#121216; border:1px solid #332b18; border-radius:6px; padding:6px; font-size:11px; }"
         )
         self.simplex_browser.setHtml(
-            "<span style='color:#94a3b8;'>원하는 오퍼레이터를 직접 편성·배치하거나, "
-            "<b style='color:#38bdf8;'>[AI 편성·배치 추천]</b> 버튼으로 자동 세팅할 수 있습니다.<br/>"
-            "편성을 먼저 구성한 뒤 <b style='color:#7dd3fc;'>[내 편성 배치 추천]</b>을 누르면 최적 타일과 방향을 자동 배치합니다.</span>"
+            "<span style='color:#a8a29e;'>원하는 오퍼레이터를 직접 편성·배치하거나, "
+            "<b style='color:#facc15;'>[AI 편성·배치 추천]</b> 버튼으로 자동 세팅할 수 있습니다.<br/>"
+            "편성을 먼저 구성한 뒤 <b style='color:#fde047;'>[내 편성 배치 추천]</b>을 누르면 최적 타일과 방향을 자동 배치합니다.</span>"
         )
         trl.addWidget(self.simplex_browser)
 
         ord_row = QHBoxLayout()
         ord_row.setSpacing(3)
         ord_lbl = QLabel("배치 편집:")
-        ord_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:700;")
+        ord_lbl.setStyleSheet("color:#fde047; font-size:11px; font-weight:700;")
         ord_row.addWidget(ord_lbl, stretch=1)
 
         self.btn_ord_up = QPushButton("▲")
@@ -3009,7 +3014,7 @@ class MapAiCoachPanel(QWidget):
         self.btn_mark_clear.setEnabled(False)
         self.btn_mark_clear.setStyleSheet(
             "QPushButton { background:#14532d; color:#bbf7d0; border:1px solid #22c55e; } "
-            "QPushButton:hover { background:#166534; } QPushButton:disabled { background:#141b25; color:#475569; border-color:#1e293b; }"
+            "QPushButton:hover { background:#166534; } QPushButton:disabled { background:#121216; color:#5c4c23; border-color:#1c1b21; }"
         )
         self.btn_mark_clear.clicked.connect(lambda: self._log_current_rec(cleared=True))
         fb_row.addWidget(self.btn_mark_clear, stretch=1)
@@ -3018,7 +3023,7 @@ class MapAiCoachPanel(QWidget):
         self.btn_mark_fail.setEnabled(False)
         self.btn_mark_fail.setStyleSheet(
             "QPushButton { background:#7f1d1d; color:#fecaca; border:1px solid #ef4444; } "
-            "QPushButton:hover { background:#991b1b; } QPushButton:disabled { background:#141b25; color:#475569; border-color:#1e293b; }"
+            "QPushButton:hover { background:#991b1b; } QPushButton:disabled { background:#121216; color:#5c4c23; border-color:#1c1b21; }"
         )
         self.btn_mark_fail.clicked.connect(lambda: self._log_current_rec(cleared=False))
         fb_row.addWidget(self.btn_mark_fail, stretch=1)
@@ -3035,7 +3040,7 @@ class MapAiCoachPanel(QWidget):
         al_top = QHBoxLayout()
         al_desc = QLabel("모델 경계면(P≈50%)을 가장 빨리 좁힐 플레이 실험 요청")
         al_desc.setWordWrap(True)
-        al_desc.setStyleSheet("color:#94a3b8; font-size:11px;")
+        al_desc.setStyleSheet("color:#a8a29e; font-size:11px;")
         al_top.addWidget(al_desc, stretch=1)
 
         self.btn_refresh_al = QPushButton("요청 계산")
@@ -3051,7 +3056,7 @@ class MapAiCoachPanel(QWidget):
         self.al_layout.setContentsMargins(0, 0, 0, 0)
         self.al_layout.setSpacing(6)
         self.al_layout.addWidget(
-            QLabel("<span style='color:#64748b;'>'요청 계산' 버튼을 누르면 지금 가장 가치 있는 실험 스테이지·편성을 추천합니다.</span>")
+            QLabel("<span style='color:#78716c;'>'요청 계산' 버튼을 누르면 지금 가장 가치 있는 실험 스테이지·편성을 추천합니다.</span>")
         )
         self.al_layout.addStretch(1)
         self.al_scroll.setWidget(self.al_container)
@@ -3070,7 +3075,7 @@ class MapAiCoachPanel(QWidget):
         prof_row.setSpacing(4)
         local_prof = self.clear_store.get_local_profile()
         prof_lbl = QLabel("내 제출명:")
-        prof_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:700;")
+        prof_lbl.setStyleSheet("color:#fde047; font-size:11px; font-weight:700;")
         prof_row.addWidget(prof_lbl)
 
         self.local_name_edit = QLineEdit(local_prof.display_name)
@@ -3204,10 +3209,10 @@ class MapAiCoachPanel(QWidget):
         self.rec_detail_browser = QTextBrowser()
         self.rec_detail_browser.setMaximumHeight(92)
         self.rec_detail_browser.setStyleSheet(
-            "QTextBrowser { background:#151c27; border:1px solid #263244; border-radius:6px; padding:5px; font-size:11px; }"
+            "QTextBrowser { background:#121216; border:1px solid #332b18; border-radius:6px; padding:5px; font-size:11px; }"
         )
         self.rec_detail_browser.setHtml(
-            "<span style='color:#64748b;'>개별 기록을 클릭하면 상세 편성·반례 ID·모델 예측 괴리를 확인할 수 있고, 더블클릭으로 바로 수정할 수 있습니다.</span>"
+            "<span style='color:#78716c;'>개별 기록을 클릭하면 상세 편성·반례 ID·모델 예측 괴리를 확인할 수 있고, 더블클릭으로 바로 수정할 수 있습니다.</span>"
         )
         tll.addWidget(self.rec_detail_browser)
 
@@ -3222,7 +3227,7 @@ class MapAiCoachPanel(QWidget):
         pat_top = QHBoxLayout()
         pat_top.setSpacing(4)
         self.pat_status_lbl = QLabel("코드북 상태 확인 중...")
-        self.pat_status_lbl.setStyleSheet("color:#94a3b8; font-size:11px;")
+        self.pat_status_lbl.setStyleSheet("color:#a8a29e; font-size:11px;")
         pat_top.addWidget(self.pat_status_lbl, stretch=1)
 
         self.btn_rebuild_cb = QPushButton("코드북 재학습")
@@ -3245,19 +3250,19 @@ class MapAiCoachPanel(QWidget):
         self.pat_summary_browser = QTextBrowser()
         self.pat_summary_browser.setMaximumHeight(135)
         self.pat_summary_browser.setStyleSheet(
-            "QTextBrowser { background:#151c27; border:1px solid #263244; border-radius:6px; padding:6px; font-size:11px; }"
+            "QTextBrowser { background:#121216; border:1px solid #332b18; border-radius:6px; padding:6px; font-size:11px; }"
         )
         self.pat_summary_browser.setHtml(
-            "<span style='color:#64748b;'>스테이지를 열면 3×3 타일 조각을 대표 패턴 코드북으로 압축 재해석합니다.</span>"
+            "<span style='color:#78716c;'>스테이지를 열면 3×3 · 4×3 타일 조각을 대표 패턴 코드북으로 압축 재해석합니다.</span>"
         )
         tpl.addWidget(self.pat_summary_browser)
 
-        m_lbl = QLabel("이 맵을 구성하는 주요 3×3 전술 패턴 (클릭 시 3D 맵에서 위치 강조)")
+        m_lbl = QLabel("이 맵을 구성하는 주요 3×3·4×3 전술 패턴 (클릭 시 3D 맵에서 위치 강조)")
         m_lbl.setStyleSheet("color:#e879f9; font-size:11px; font-weight:700;")
         tpl.addWidget(m_lbl)
 
         self.motif_table = QTableWidget(0, 4)
-        self.motif_table.setHorizontalHeaderLabels(["3×3", "패턴 이름", "비중", "추천 역할"])
+        self.motif_table.setHorizontalHeaderLabels(["패턴", "패턴 이름", "비중", "추천 역할"])
         self.motif_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.motif_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.motif_table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -3272,7 +3277,7 @@ class MapAiCoachPanel(QWidget):
         tpl.addWidget(self.motif_table, stretch=3)
 
         sim_lbl = QLabel("패턴 조합이 가장 비슷한 기존 맵 (더블클릭 시 해당 맵으로 이동)")
-        sim_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:700;")
+        sim_lbl.setStyleSheet("color:#fde047; font-size:11px; font-weight:700;")
         tpl.addWidget(sim_lbl)
 
         self.sim_stage_table = QTableWidget(0, 3)
@@ -3332,9 +3337,9 @@ class MapAiCoachPanel(QWidget):
     def _default_idle_html(self) -> str:
         code = f"[{html.escape(self._current_stage.code)}] " if self._current_stage is not None else ""
         return (
-            f"<span style='color:#94a3b8;'>{code}원하는 오퍼레이터를 직접 편성·배치하거나, "
-            "<b style='color:#38bdf8;'>[AI 편성·배치 추천]</b> 버튼으로 자동 세팅할 수 있습니다.<br/>"
-            "편성을 먼저 구성한 뒤 <b style='color:#7dd3fc;'>[내 편성 배치 추천]</b>을 누르면 최적 타일과 방향을 자동 배치합니다.</span>"
+            f"<span style='color:#a8a29e;'>{code}원하는 오퍼레이터를 직접 편성·배치하거나, "
+            "<b style='color:#facc15;'>[AI 편성·배치 추천]</b> 버튼으로 자동 세팅할 수 있습니다.<br/>"
+            "편성을 먼저 구성한 뒤 <b style='color:#fde047;'>[내 편성 배치 추천]</b>을 누르면 최적 타일과 방향을 자동 배치합니다.</span>"
         )
 
     def _effective_sim_roster(self) -> UserRoster:
@@ -3435,8 +3440,8 @@ class MapAiCoachPanel(QWidget):
         self.simplex_browser.setHtml(
             f"<div style='color:#fbbf24;font-weight:700;font-size:12px;'>"
             f"[{html.escape(stage.code)}] 공식 고정 편성 스테이지 ({len(squad_los)}명 자동 로드)</div>"
-            f"<div style='color:#cbd5e1;font-size:11px;margin-top:3px;'>{html.escape(preview)}</div>"
-            f"<div style='color:#7dd3fc;font-size:11px;margin-top:4px;'>"
+            f"<div style='color:#d6d3d1;font-size:11px;margin-top:3px;'>{html.escape(preview)}</div>"
+            f"<div style='color:#fde047;font-size:11px;margin-top:4px;'>"
             f"하단 편성 바에서 직접 드래그 배치하거나, <b>[🎯 시뮬 배치 최적화]</b> 또는 <b>[AI 편성·배치 추천]</b>을 눌러 "
             f"클리어 검증 배치를 자동 탐색할 수 있습니다.</div>"
         )
@@ -4226,7 +4231,7 @@ class MapAiCoachPanel(QWidget):
         fill_deploy = bool(pdata[3]) if len(pdata) >= 4 else True
         self.btn_run_rec.setEnabled(False)
         self.simplex_browser.setHtml(
-            f"<span style='color:#7dd3fc;'>[{html.escape(self._current_stage.code)}] AI 풀편성·배치 추천 및 시뮬레이션 검증 중...</span>"
+            f"<span style='color:#fde047;'>[{html.escape(self._current_stage.code)}] AI 풀편성·배치 추천 및 시뮬레이션 검증 중...</span>"
         )
         worker = _MinSpecWorker(
             self.controller,
@@ -4431,7 +4436,7 @@ class MapAiCoachPanel(QWidget):
                 if c_idx in (0, 2, 3, 4):
                     it.setTextAlignment(Qt.AlignCenter)
                 if c_idx == 0 and not is_tok_row and not is_unplaced:
-                    it.setForeground(QColor("#38bdf8"))
+                    it.setForeground(QColor("#facc15"))
                 if is_unplaced and c_idx in (0, 4):
                     it.setForeground(QColor("#fbbf24"))
                 if is_tok_row:
@@ -4443,14 +4448,14 @@ class MapAiCoachPanel(QWidget):
                 for col_i, lbl_t in ((5, "소환연동"), (6, "—")):
                     tok_it = QTableWidgetItem(lbl_t)
                     tok_it.setTextAlignment(Qt.AlignCenter)
-                    tok_it.setForeground(QColor("#64748b"))
+                    tok_it.setForeground(QColor("#78716c"))
                     tok_it.setData(Qt.UserRole, meta)
                     self.squad_table.setItem(r_idx, col_i, tok_it)
             elif is_unplaced or rc_data is None:
                 for col_i, lbl_u in ((5, "대기"), (6, "—")):
                     unp_it = QTableWidgetItem(lbl_u)
                     unp_it.setTextAlignment(Qt.AlignCenter)
-                    unp_it.setForeground(QColor("#64748b"))
+                    unp_it.setForeground(QColor("#78716c"))
                     unp_it.setData(Qt.UserRole, meta)
                     self.squad_table.setItem(r_idx, col_i, unp_it)
             else:
@@ -4597,14 +4602,14 @@ class MapAiCoachPanel(QWidget):
                 w.deleteLater()
 
         if not queries:
-            self.al_layout.addWidget(QLabel("<span style='color:#94a3b8;'>현재 생성된 실험 요청이 없습니다.</span>"))
+            self.al_layout.addWidget(QLabel("<span style='color:#a8a29e;'>현재 생성된 실험 요청이 없습니다.</span>"))
             self.al_layout.addStretch(1)
             return
 
         for idx, q in enumerate(queries, start=1):
             card = QFrame()
             card.setStyleSheet(
-                "QFrame { background:#151c27; border:1px solid #263244; border-radius:6px; }"
+                "QFrame { background:#121216; border:1px solid #332b18; border-radius:6px; }"
             )
             cl = QVBoxLayout(card)
             cl.setContentsMargins(8, 7, 8, 7)
@@ -4614,17 +4619,17 @@ class MapAiCoachPanel(QWidget):
                 f"{m.loadout.operator.name}(S{m.loadout.skill_slot})" for m in q.members
             )
             header = QLabel(
-                f"<b style='color:#38bdf8;'>#{idx} [{html.escape(q.stage_code)}] {html.escape(q.stage_name)}</b> "
+                f"<b style='color:#facc15;'>#{idx} [{html.escape(q.stage_code)}] {html.escape(q.stage_name)}</b> "
                 f"<span style='color:#fbbf24;font-size:11px;'>[{html.escape(q.probe_kind)}]</span> "
-                f"<span style='color:#94a3b8;font-size:10px;'>정보이득 {q.info_gain:.2f}</span>"
+                f"<span style='color:#a8a29e;font-size:10px;'>정보이득 {q.info_gain:.2f}</span>"
             )
             header.setWordWrap(True)
             header.setStyleSheet("border:none;")
             cl.addWidget(header)
 
             body = QLabel(
-                f"<div style='color:#e2e8f0;font-size:11px;'><b>요청 편성 ({len(q.members)}명):</b> {html.escape(sq_txt)}</div>"
-                f"<div style='color:#94a3b8;font-size:10px;margin-top:2px;'>{html.escape(q.reason_kr)}</div>"
+                f"<div style='color:#e7e5e4;font-size:11px;'><b>요청 편성 ({len(q.members)}명):</b> {html.escape(sq_txt)}</div>"
+                f"<div style='color:#a8a29e;font-size:10px;margin-top:2px;'>{html.escape(q.reason_kr)}</div>"
             )
             body.setWordWrap(True)
             body.setStyleSheet("border:none;")
@@ -4941,7 +4946,7 @@ class MapAiCoachPanel(QWidget):
         items = self.clear_store.list_contributors(outlier_checker=outlier_fn)
         st_labels = {"trusted": "신뢰", "quarantined": "격리(제외)", "blocked": "차단"}
         st_colors = {"trusted": "#34d399", "quarantined": "#fbbf24", "blocked": "#fb7185"}
-        susp_colors = {"정상": "#94a3b8", "검토 권장": "#fbbf24", "의심 높음": "#fb7185"}
+        susp_colors = {"정상": "#a8a29e", "검토 권장": "#fbbf24", "의심 높음": "#fb7185"}
 
         self.contrib_table.setRowCount(len(items))
         for r_idx, c in enumerate(items):
@@ -4966,9 +4971,9 @@ class MapAiCoachPanel(QWidget):
                 if c_idx in (1, 2, 3):
                     it.setTextAlignment(Qt.AlignCenter)
                 if c_idx == 1:
-                    it.setForeground(QColor(st_colors.get(c.status, "#e2e8f0")))
+                    it.setForeground(QColor(st_colors.get(c.status, "#e7e5e4")))
                 elif c_idx == 3:
-                    it.setForeground(QColor(susp_colors.get(c.suspect_label, "#94a3b8")))
+                    it.setForeground(QColor(susp_colors.get(c.suspect_label, "#a8a29e")))
                 self.contrib_table.setItem(r_idx, c_idx, it)
         if run_physics_audit:
             flagged = sum(1 for c in items if c.suspect_label != "정상")
@@ -5140,7 +5145,7 @@ class MapAiCoachPanel(QWidget):
                 it = QTableWidgetItem(txt)
                 it.setToolTip(tip_txt)
                 if is_excluded:
-                    it.setForeground(QColor("#64748b"))
+                    it.setForeground(QColor("#78716c"))
                 elif c_idx == 1:
                     it.setTextAlignment(Qt.AlignCenter)
                     it.setForeground(QColor("#34d399") if rec.cleared else QColor("#fb7185"))
@@ -5190,13 +5195,13 @@ class MapAiCoachPanel(QWidget):
             else ""
         )
         parts = [
-            f"<div><b style='color:#38bdf8;'>[{html.escape(rec.stage_code)}]</b> "
+            f"<div><b style='color:#facc15;'>[{html.escape(rec.stage_code)}]</b> "
             f"<span style='color:{res_col};font-weight:700;'>{html.escape(res_str)}</span>"
-            f"{cm_txt}{prob_str} <span style='color:#64748b;'>(ID: {html.escape(rid)})</span></div>",
-            f"<div style='color:#e2e8f0;margin-top:2px;'><b>편성({len(rec.squad)}명):</b> {html.escape(sq_detail)}</div>",
+            f"{cm_txt}{prob_str} <span style='color:#78716c;'>(ID: {html.escape(rid)})</span></div>",
+            f"<div style='color:#e7e5e4;margin-top:2px;'><b>편성({len(rec.squad)}명):</b> {html.escape(sq_detail)}</div>",
         ]
         if rec.notes:
-            parts.append(f"<div style='color:#94a3b8;margin-top:1px;'><b>메모:</b> {html.escape(rec.notes)}</div>")
+            parts.append(f"<div style='color:#a8a29e;margin-top:1px;'><b>메모:</b> {html.escape(rec.notes)}</div>")
         if finding and finding.reasons:
             sev_c = "#fb7185" if finding.severity == "error" else "#fbbf24"
             r_html = "<br/>".join(f"• {html.escape(x)}" for x in finding.reasons)
@@ -5279,7 +5284,7 @@ class MapAiCoachPanel(QWidget):
             return
         if self.clear_store.delete(rid):
             self._refresh_records_table()
-            self.rec_detail_browser.setHtml("<span style='color:#94a3b8;'>선택한 기록을 삭제했습니다.</span>")
+            self.rec_detail_browser.setHtml("<span style='color:#a8a29e;'>선택한 기록을 삭제했습니다.</span>")
             self.status_message.emit(f"기록 [{rid}] 삭제 완료 — 모델 재학습 시작")
             self.retrain_model()
 
@@ -5295,14 +5300,14 @@ class MapAiCoachPanel(QWidget):
                 self.run_min_spec_for_current()
         self.status_message.emit("트랜스포머 가중치를 물리 초기값으로 초기화했습니다.")
 
-    # ------------------------------------------------------------------ 3x3 Pattern Compression & Inference
+    # ------------------------------------------------------------------ 3x3 + 4x3 Pattern Compression & Inference
     def _update_codebook_status_label(self) -> None:
         if self._pattern_codebook is None:
             self.pat_status_lbl.setText("코드북 미생성 — '코드북 재학습'을 누르세요")
         else:
             cb = self._pattern_codebook
             self.pat_status_lbl.setText(
-                f"코드북: {len(cb.corpus_stage_ids)}개 맵 압축 · {cb.k}개 대표 3×3 패턴"
+                f"코드북: {len(cb.corpus_stage_ids)}개 맵 압축 · 3×3 {cb.k_3x3}개 + 4×3 {cb.k_4x3}개 패턴"
             )
 
     def _load_or_build_codebook(self, *, force: bool = False) -> None:
@@ -5321,7 +5326,7 @@ class MapAiCoachPanel(QWidget):
         self._update_codebook_status_label()
         self._refresh_pattern_analysis_for_current()
         self.status_message.emit(
-            f"맵 타일 패턴 코드북 구축 완료 ({len(cb.corpus_stage_ids)}개 맵 → {cb.k}개 대표 3×3 패턴)"
+            f"맵 타일 패턴 코드북 구축 완료 ({len(cb.corpus_stage_ids)}개 맵 → 3×3 {cb.k_3x3}개 + 4×3 {cb.k_4x3}개 패턴)"
         )
 
     def _on_codebook_failed(self, err: str) -> None:
@@ -5332,38 +5337,42 @@ class MapAiCoachPanel(QWidget):
     def _refresh_pattern_analysis_for_current(self) -> None:
         if self._current_stage is None:
             return
-        if self._pattern_codebook is None:
+        if self._pattern_codebook is None or not self._pattern_codebook.has_4x3:
             self._load_or_build_codebook(force=False)
             return
         cb = self._pattern_codebook
-        recon = cb.reconstruct_map(self._current_stage, top_motifs=8, top_similar_stages=5)
+        recon = cb.reconstruct_map(self._current_stage, top_motifs=10, top_similar_stages=5)
         self._current_recon = recon
 
         fid_pct = recon.reconstruction_fidelity * 100.0
         fid_c = "#34d399" if fid_pct >= 70.0 else ("#fbbf24" if fid_pct >= 55.0 else "#fb7185")
-        dom_names = " · ".join(html.escape(d.motif.name_kr) for d in recon.dominant_motifs[:3])
+        dom_names = " · ".join(
+            f"[{d.motif.scale_label}] {html.escape(d.motif.name_kr)}" for d in recon.dominant_motifs[:3]
+        )
         self.pat_summary_browser.setHtml(
-            f"<div style='font-size:12px;font-weight:700;color:#f8fafc;'>"
-            f"[{html.escape(recon.stage_code)}] 3×3 패턴 압축 재해석 "
+            f"<div style='font-size:12px;font-weight:700;color:#fafaf9;'>"
+            f"[{html.escape(recon.stage_code)}] 3×3·4×3 멀티스케일 패턴 재해석 "
             f"<span style='color:{fid_c};'>(재현율 {fid_pct:.1f}%)</span></div>"
-            f"<div style='color:#94a3b8;font-size:11px;margin-top:3px;'>"
-            f"추출된 3×3 유효 패치 <b>{recon.total_patches}개</b>를 기존 <b>{cb.k}개 대표 패턴</b>의 조합으로 재구성했습니다.</div>"
-            f"<div style='color:#e2e8f0;font-size:11px;margin-top:4px;'>"
+            f"<div style='color:#a8a29e;font-size:11px;margin-top:3px;'>"
+            f"3×3 패치 <b>{recon.total_patches_3x3}개</b> ({recon.fidelity_3x3*100:.0f}%) + "
+            f"4×3 패치 <b>{recon.total_patches_4x3}개</b> ({recon.fidelity_4x3*100:.0f}%)를 "
+            f"<b>{cb.k}개 대표 패턴</b>의 조합으로 재구성했습니다.</div>"
+            f"<div style='color:#e7e5e4;font-size:11px;margin-top:4px;'>"
             f"<b>핵심 패턴 조합:</b> {dom_names or '없음'}</div>"
         )
 
-        # Populate motif breakdown table with miniature 3x3 icons
+        # Populate motif breakdown table with miniature 3x3 / 4x3 icons
         self.motif_table.setRowCount(len(recon.dominant_motifs))
         for r_idx, d in enumerate(recon.dominant_motifs):
             m = d.motif
-            it_icon = QTableWidgetItem()
+            it_icon = QTableWidgetItem(m.scale_label)
             it_icon.setIcon(_make_motif_icon(m.preview_grid, cell_px=8))
-            it_icon.setToolTip(m.description_kr)
-            it_icon.setData(Qt.UserRole, d.matched_centers)
+            it_icon.setToolTip(f"[{m.scale_label}] {m.description_kr}")
+            it_icon.setData(Qt.UserRole, d.matched_cells())
             self.motif_table.setItem(r_idx, 0, it_icon)
 
             it_name = QTableWidgetItem(m.name_kr)
-            it_name.setToolTip(m.description_kr)
+            it_name.setToolTip(f"[{m.scale_label}] {m.description_kr}")
             self.motif_table.setItem(r_idx, 1, it_name)
 
             it_pct = QTableWidgetItem(f"{d.share_ratio*100:.0f}% ({d.patch_count})")
@@ -5382,7 +5391,7 @@ class MapAiCoachPanel(QWidget):
 
             it_s = QTableWidgetItem(f"{sim.pattern_similarity*100:.0f}%")
             it_s.setTextAlignment(Qt.AlignCenter)
-            it_s.setForeground(QColor("#38bdf8"))
+            it_s.setForeground(QColor("#facc15"))
             self.sim_stage_table.setItem(r_idx, 1, it_s)
 
             it_ov = QTableWidgetItem(", ".join(sim.shared_motifs))
@@ -5392,13 +5401,8 @@ class MapAiCoachPanel(QWidget):
         it = self.motif_table.item(row, 0)
         if it is None:
             return
-        centers = it.data(Qt.UserRole) or []
-        cells: list[tuple[int, int]] = []
-        for cr, cc in centers:
-            for dr in (-1, 0, 1):
-                for dc in (-1, 0, 1):
-                    cells.append((cr + dr, cc + dc))
-        self.pattern_highlights_ready.emit(cells)
+        cells = it.data(Qt.UserRole) or []
+        self.pattern_highlights_ready.emit(list(cells))
 
     def _on_sim_stage_double_clicked(self, row: int, _col: int) -> None:
         it = self.sim_stage_table.item(row, 0)
@@ -5436,10 +5440,10 @@ class MapAiCoachPanel(QWidget):
         self.pat_summary_browser.setHtml(
             f"<div style='font-size:12px;font-weight:700;color:#e879f9;'>"
             f"[{html.escape(res.reconstruction.stage_code)}] 패턴 기반 무데이터 편성 추론 완료"
-            f"<span style='color:#94a3b8;font-size:10px;'>{tr_note}</span></div>"
-            f"<div style='color:#f8fafc;font-size:11px;margin-top:4px;'>{sq_html}</div>"
-            f"<div style='color:#7dd3fc;font-size:10px;margin-top:4px;'><b>패턴 추정 핵심 축:</b> {axes_html}</div>"
-            f"<div style='color:#94a3b8;font-size:10px;margin-top:2px;'>추천 배치 위치가 3D 맵에 표시되었습니다.</div>"
+            f"<span style='color:#a8a29e;font-size:10px;'>{tr_note}</span></div>"
+            f"<div style='color:#fafaf9;font-size:11px;margin-top:4px;'>{sq_html}</div>"
+            f"<div style='color:#fde047;font-size:10px;margin-top:4px;'><b>패턴 추정 핵심 축:</b> {axes_html}</div>"
+            f"<div style='color:#a8a29e;font-size:10px;margin-top:2px;'>추천 배치 위치가 3D 맵에 표시되었습니다.</div>"
         )
         self._stop_and_clear_sim()
         self._custom_squad = [m.loadout for m in res.members]
@@ -5457,7 +5461,7 @@ class MapAiCoachPanel(QWidget):
         self._sync_action_buttons()
         self._emit_active_placements()
         self.status_message.emit(
-            f"[{res.reconstruction.stage_code}] 적 정보 없이 3×3 타일 패턴만으로 {len(res.members)}인 편성·배치 추론 완료"
+            f"[{res.reconstruction.stage_code}] 적 정보 없이 3×3·4×3 타일 패턴만으로 {len(res.members)}인 편성·배치 추론 완료"
         )
 
     # ------------------------------------------------------------------ Battle Simulator & 3D Playback
@@ -5494,7 +5498,7 @@ class MapAiCoachPanel(QWidget):
         if hasattr(self, "btn_opt_sim"):
             self.btn_opt_sim.setEnabled(False)
         self.sim_panel.setVisible(True)
-        self.sim_verdict_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:700; border:none;")
+        self.sim_verdict_lbl.setStyleSheet("color:#fde047; font-size:11px; font-weight:700; border:none;")
         self.sim_verdict_lbl.setText(f"[{self._current_stage.code}] 0.2초 틱 전투 시뮬레이션 실행 중...")
         self.sim_events_lbl.setText("")
 

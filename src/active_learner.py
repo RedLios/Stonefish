@@ -1820,7 +1820,7 @@ def recommend_tile_placements(
 
 @dataclass(frozen=True)
 class PatternInferredRecommendation:
-    """Zero-data squad & tile-placement inference derived purely from 3x3 VQ tile patterns."""
+    """Zero-data squad & tile-placement inference derived purely from 3x3 + 4x3 VQ tile patterns."""
 
     reconstruction: MapPatternReconstruction
     members: list[RecommendedSquadMember]
@@ -1970,7 +1970,7 @@ def infer_squad_from_patterns(
     squad_size: int = 5,
     max_rarity: int | None = None,
 ) -> PatternInferredRecommendation:
-    """Infer a suitable squad & placements for an unseen map purely from 3x3 VQ tile patterns."""
+    """Infer a suitable squad & placements for an unseen map purely from 3x3 + 4x3 VQ tile patterns."""
     active_roster = roster or UserRoster()
     recon = codebook.reconstruct_map(stage_or_layout)
     virt_stage = _build_geometry_only_stage_profile(stage_or_layout, recon)
@@ -2086,7 +2086,8 @@ def infer_squad_from_patterns(
     sim_str = ", ".join(f"{s.stage_code}({s.pattern_similarity*100:.0f}%)" for s in recon.similar_stages[:3])
     tr_txt = f" · 유사 패턴 클리어 전이 {len(transfer_aff)}건 반영" if transfer_aff else ""
     summary = (
-        f"적 정보 없이 타일 3×3 패턴 압축만으로 재해석 (재현율 {recon.reconstruction_fidelity*100:.1f}%)\n"
+        f"적 정보 없이 타일 3×3·4×3 멀티스케일 패턴 압축만으로 재해석 "
+        f"(재현율 {recon.reconstruction_fidelity*100:.1f}% · 3×3 {recon.total_patches_3x3}개 / 4×3 {recon.total_patches_4x3}개)\n"
         f"주요 구성 패턴: {dom_str}\n"
         f"구조적 유사 맵: {sim_str}{tr_txt}"
     )

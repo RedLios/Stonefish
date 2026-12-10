@@ -41,4 +41,9 @@ records/local_profile.json
 records/user_roster.json
 records/*.migrated.bak
 
+# Web / Electron frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/release/
+
 

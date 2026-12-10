@@ -189,7 +189,8 @@ class GameController(ABC):
     ) -> None:
         """Execute Arknights' 2-step deployment gesture: card -> tile drag, then facing swipe."""
         direction = int(direction) % 4
-        d_row, d_col = DIR_VECTORS[direction]
+        # `geometry.DIR_VECTORS` uses (d_col, d_row): Right=(1, 0), Down=(0, 1), Left=(-1, 0), Up=(0, -1)
+        d_col, d_row = DIR_VECTORS[direction]
         swipe_dist_x, swipe_dist_y = self.scale_delta(
             d_col * self.anchors.deploy_swipe_distance,
             d_row * self.anchors.deploy_swipe_distance,

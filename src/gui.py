@@ -47,6 +47,7 @@ from src.config import ARTIFACTS_DIR, LOADOUT_GROUP_WEIGHTS, LOCK_FILE
 from src.gui_search import OperatorSearchWidget
 from src.gui_stage_map_tab import StageMapViewerTab
 from src.gui_surface_tabs import PointSurfaceMatchTab, SurfaceCompareTab
+from src.gui_theme import CRYSTAL_MAIN_STYLESHEET
 from src.loadout import (
     LoadoutSimilarityEngine,
     LoadoutVectorMode,
@@ -237,184 +238,7 @@ QUICK_PICKS: tuple[str, ...] = (
     "텍사스",
 )
 
-DARK_STYLESHEET = """
-QMainWindow, QWidget {
-    background-color: #0f141b;
-    color: #e2e8f0;
-    font-family: "Malgun Gothic", "Segoe UI", sans-serif;
-    font-size: 13px;
-}
-QFrame#HeaderBar {
-    background-color: #151c27;
-    border-bottom: 1px solid #263244;
-}
-QLabel#AppTitle {
-    font-size: 17px;
-    font-weight: 700;
-    color: #38bdf8;
-    letter-spacing: 0.5px;
-}
-QLabel#MetaBadge {
-    background-color: #1e293b;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    padding: 4px 10px;
-    color: #94a3b8;
-    font-size: 12px;
-}
-QGroupBox {
-    background-color: #151c27;
-    border: 1px solid #263244;
-    border-radius: 8px;
-    margin-top: 12px;
-    padding: 12px 10px 10px 10px;
-    font-weight: 600;
-    color: #cbd5e1;
-}
-QGroupBox::title {
-    subcontrol-origin: margin;
-    left: 10px;
-    padding: 0 6px;
-    color: #38bdf8;
-}
-QComboBox, QSpinBox {
-    background-color: #1e2736;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    padding: 5px 8px;
-    color: #f1f5f9;
-    min-height: 22px;
-}
-QComboBox:focus, QSpinBox:focus {
-    border-color: #38bdf8;
-}
-QComboBox QAbstractItemView {
-    background-color: #1e2736;
-    color: #f1f5f9;
-    selection-background-color: #0284c7;
-    border: 1px solid #334155;
-}
-QPushButton {
-    background-color: #1e293b;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    padding: 6px 12px;
-    color: #e2e8f0;
-    font-weight: 600;
-}
-QPushButton:hover {
-    background-color: #293548;
-    border-color: #38bdf8;
-}
-QPushButton:pressed {
-    background-color: #0284c7;
-}
-QPushButton:disabled {
-    color: #64748b;
-    background-color: #151c27;
-    border-color: #1e293b;
-}
-QPushButton#PrimaryBtn {
-    background-color: #0284c7;
-    border-color: #0ea5e9;
-    color: #ffffff;
-}
-QPushButton#PrimaryBtn:hover {
-    background-color: #0369a1;
-}
-QPushButton#QuickPickBtn {
-    padding: 3px 8px;
-    font-size: 12px;
-    font-weight: 500;
-    background-color: #1b2432;
-}
-QTableWidget {
-    background-color: #131a24;
-    alternate-background-color: #17202d;
-    gridline-color: #243041;
-    border: 1px solid #263244;
-    border-radius: 6px;
-    selection-background-color: #0c4a6e;
-    selection-color: #f8fafc;
-}
-QHeaderView::section {
-    background-color: #1a2332;
-    color: #94a3b8;
-    padding: 6px 6px;
-    border: none;
-    border-right: 1px solid #263244;
-    border-bottom: 1px solid #263244;
-    font-weight: 600;
-    font-size: 12px;
-}
-QSlider::groove:horizontal {
-    height: 6px;
-    background: #243041;
-    border-radius: 3px;
-}
-QSlider::sub-page:horizontal {
-    background: #0ea5e9;
-    border-radius: 3px;
-}
-QSlider::handle:horizontal {
-    background: #e2e8f0;
-    border: 2px solid #0ea5e9;
-    width: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
-}
-QProgressBar {
-    background-color: #1e2736;
-    border: 1px solid #2d3b4e;
-    border-radius: 5px;
-    text-align: center;
-    color: #f8fafc;
-    font-size: 11px;
-    font-weight: 600;
-    height: 18px;
-}
-QProgressBar::chunk {
-    background-color: #0ea5e9;
-    border-radius: 4px;
-}
-QScrollArea {
-    border: none;
-    background-color: transparent;
-}
-QStatusBar {
-    background-color: #151c27;
-    color: #94a3b8;
-    border-top: 1px solid #263244;
-}
-QSplitter::handle {
-    background-color: #263244;
-    width: 2px;
-}
-QTabWidget::pane {
-    border: none;
-    background-color: #0f141b;
-}
-QTabBar::tab {
-    background-color: #151c27;
-    color: #94a3b8;
-    padding: 8px 18px;
-    border: 1px solid #263244;
-    border-bottom: none;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    margin-right: 4px;
-    font-weight: 600;
-}
-QTabBar::tab:selected {
-    background-color: #1e293b;
-    color: #38bdf8;
-    border-color: #38bdf8;
-}
-QTabBar::tab:hover:!selected {
-    background-color: #1a2332;
-    color: #e2e8f0;
-}
-"""
+DARK_STYLESHEET = CRYSTAL_MAIN_STYLESHEET
 
 
 class PipelineWorker(QThread):
@@ -459,7 +283,7 @@ def _score_bar_color(score: float) -> str:
     if score >= 0.85:
         return "#10b981"  # emerald
     if score >= 0.55:
-        return "#0ea5e9"  # sky
+        return "#eab308"  # sky
     if score >= 0.20:
         return "#f59e0b"  # amber
     return "#f43f5e"  # rose
@@ -490,36 +314,36 @@ def _render_operator_kit_html(
         label for field, label in CAPABILITY_KR.items() if getattr(op.kit, field, 0.0) >= 0.5
     ]
     cap_html = "".join(
-        f'<span style="background:#1e293b;border:1px solid #334155;color:#7dd3fc;'
+        f'<span style="background:#1c1b21;border:1px solid #473b1c;color:#fde047;'
         f'padding:1px 6px;border-radius:4px;margin-right:4px;font-size:11px;">{esc(c)}</span>'
         for c in caps
     )
 
     parts = [
-        f'<div style="background:#151c27;border:1px solid #263244;border-left:3px solid {accent};'
+        f'<div style="background:#121216;border:1px solid #332b18;border-left:3px solid {accent};'
         f'border-radius:6px;padding:10px;margin-bottom:10px;">',
         f'<div style="font-size:14px;font-weight:700;color:{accent};">'
-        f'{esc(badge_prefix)} {esc(op.name)} <span style="color:#94a3b8;font-size:12px;">'
+        f'{esc(badge_prefix)} {esc(op.name)} <span style="color:#a8a29e;font-size:12px;">'
         f'({op.rarity}★ {esc(prof_kr)} · {esc(sub_kr)})</span></div>',
     ]
     if op.trait_description:
         parts.append(
-            f'<div style="color:#cbd5e1;font-size:12px;margin-top:4px;">'
-            f'<b style="color:#94a3b8;">특성:</b> {esc(op.trait_description)}</div>'
+            f'<div style="color:#d6d3d1;font-size:12px;margin-top:4px;">'
+            f'<b style="color:#a8a29e;">특성:</b> {esc(op.trait_description)}</div>'
         )
     if cap_html:
         parts.append(f'<div style="margin-top:6px;line-height:1.7;">{cap_html}</div>')
 
     if op.talents:
-        parts.append('<div style="color:#38bdf8;font-weight:700;font-size:12px;margin-top:8px;">재능</div>')
+        parts.append('<div style="color:#facc15;font-weight:700;font-size:12px;margin-top:8px;">재능</div>')
         for t in op.talents:
             parts.append(
-                f'<div style="font-size:12px;color:#e2e8f0;margin-top:2px;">'
-                f'<b>• {esc(t.name)}</b>: <span style="color:#cbd5e1;">{esc(t.description)}</span></div>'
+                f'<div style="font-size:12px;color:#e7e5e4;margin-top:2px;">'
+                f'<b>• {esc(t.name)}</b>: <span style="color:#d6d3d1;">{esc(t.description)}</span></div>'
             )
 
     if op.skills:
-        parts.append('<div style="color:#38bdf8;font-weight:700;font-size:12px;margin-top:8px;">스킬 (최대 마스터리)</div>')
+        parts.append('<div style="color:#facc15;font-weight:700;font-size:12px;margin-top:8px;">스킬 (최대 마스터리)</div>')
         for s in op.skills:
             st_kr = SKILL_TYPE_KR.get(s.skill_type, s.skill_type)
             sp_kr = SP_TYPE_KR.get(s.sp_type, s.sp_type)
@@ -534,25 +358,25 @@ def _render_operator_kit_html(
             extra = f" · {s.max_charge}스택" if s.max_charge > 1 else ""
             rng = f" · 사거리 {s.range_tiles}칸" if s.range_tiles > 0 else ""
             is_eq = equipped_slot == s.slot
-            border_css = f"border:1px solid {accent};background:#132234;" if is_eq else "border:1px solid #243041;background:#0f141b;"
+            border_css = f"border:1px solid {accent};background:#132234;" if is_eq else "border:1px solid #2a2314;background:#09090c;"
             eq_badge = f' <span style="color:{accent};">[★ 장착 중]</span>' if is_eq else ""
             parts.append(
                 f'<div style="{border_css}border-radius:5px;'
                 f'padding:6px 8px;margin-top:4px;font-size:12px;">'
-                f'<div style="font-weight:700;color:#f8fafc;">S{s.slot}. {esc(s.name)}{eq_badge} '
+                f'<div style="font-weight:700;color:#fafaf9;">S{s.slot}. {esc(s.name)}{eq_badge} '
                 f'<span style="color:#f59e0b;font-weight:600;font-size:11px;">'
                 f'[{esc(sp_kr)}/{esc(st_kr)} | SP {s.init_sp}/{s.sp_cost} | {dur}{extra}{rng}]</span></div>'
-                f'<div style="color:#cbd5e1;margin-top:2px;line-height:1.4;">{esc(s.description)}</div>'
+                f'<div style="color:#d6d3d1;margin-top:2px;line-height:1.4;">{esc(s.description)}</div>'
                 f'</div>'
             )
 
     if op.tokens:
         active_tok = op.token_for_skill(equipped_slot or 0)
-        parts.append('<div style="color:#38bdf8;font-weight:700;font-size:12px;margin-top:8px;">소환수 · 함정 · 지원 장치</div>')
+        parts.append('<div style="color:#facc15;font-weight:700;font-size:12px;margin-top:8px;">소환수 · 함정 · 지원 장치</div>')
         for tok in op.tokens:
             is_cur = active_tok is not None and active_tok.token_id == tok.token_id
             k_kr = TOKEN_KIND_KR.get(tok.kind, tok.kind)
-            border_css = f"border:1px solid {accent};background:#132234;" if is_cur else "border:1px solid #243041;background:#0f141b;"
+            border_css = f"border:1px solid {accent};background:#132234;" if is_cur else "border:1px solid #2a2314;background:#09090c;"
             cur_badge = f' <span style="color:{accent};">[★ 활성]</span>' if is_cur else ""
             if tok.kind == "TRAP":
                 stat_line = f"코스트 {tok.cost} · 쿨타임 {tok.respawn_time}s"
@@ -565,10 +389,10 @@ def _render_operator_kit_html(
                 )
             parts.append(
                 f'<div style="{border_css}border-radius:5px;padding:5px 8px;margin-top:4px;font-size:12px;">'
-                f'<div style="font-weight:700;color:#f8fafc;">{esc(tok.name)} '
+                f'<div style="font-weight:700;color:#fafaf9;">{esc(tok.name)} '
                 f'<span style="color:#f59e0b;font-size:11px;">[{esc(k_kr)}]</span>{cur_badge}</div>'
-                f'<div style="color:#94a3b8;font-size:11px;margin-top:1px;">{esc(stat_line)}</div>'
-                + (f'<div style="color:#cbd5e1;font-size:11px;margin-top:2px;">{esc(tok.description)}</div>' if tok.description else "")
+                f'<div style="color:#a8a29e;font-size:11px;margin-top:1px;">{esc(stat_line)}</div>'
+                + (f'<div style="color:#d6d3d1;font-size:11px;margin-top:2px;">{esc(tok.description)}</div>' if tok.description else "")
                 + '</div>'
             )
 
@@ -577,9 +401,9 @@ def _render_operator_kit_html(
             f"[{t}] {n}" for n, t in zip(op.modules.names, op.modules.type_names)
         )
         parts.append(
-            f'<div style="font-size:12px;color:#cbd5e1;margin-top:8px;">'
-            f'<b style="color:#38bdf8;">모듈 ({op.modules.count}개):</b> {esc(mod_list)}<br/>'
-            f'<span style="color:#94a3b8;">최대 보너스: HP +{op.modules.best_hp_bonus:g} / '
+            f'<div style="font-size:12px;color:#d6d3d1;margin-top:8px;">'
+            f'<b style="color:#facc15;">모듈 ({op.modules.count}개):</b> {esc(mod_list)}<br/>'
+            f'<span style="color:#a8a29e;">최대 보너스: HP +{op.modules.best_hp_bonus:g} / '
             f'ATK +{op.modules.best_atk_bonus:g} / DEF +{op.modules.best_def_bonus:g} / '
             f'RES +{op.modules.best_res_bonus:g} / ASPD +{op.modules.best_aspd_bonus:g}</span></div>'
         )
@@ -587,7 +411,7 @@ def _render_operator_kit_html(
     if op.potentials:
         pot_line = " | ".join(f"잠재{p.rank}: {p.description}" for p in op.potentials)
         parts.append(
-            f'<div style="font-size:11px;color:#94a3b8;margin-top:6px;">'
+            f'<div style="font-size:11px;color:#a8a29e;margin-top:6px;">'
             f'<b>잠재:</b> {esc(pot_line)}</div>'
         )
 
@@ -757,7 +581,7 @@ class StonefishWindow(QMainWindow):
         op_layout.addLayout(quick_grid)
 
         self.source_card_title = QLabel("-")
-        self.source_card_title.setStyleSheet("font-weight: 700; color: #f8fafc; font-size: 14px; margin-top: 4px;")
+        self.source_card_title.setStyleSheet("font-weight: 700; color: #fafaf9; font-size: 14px; margin-top: 4px;")
         self.source_card_title.setWordWrap(True)
         op_layout.addWidget(self.source_card_title)
 
@@ -768,8 +592,8 @@ class StonefishWindow(QMainWindow):
 
         self.source_stats_label = QLabel("-")
         self.source_stats_label.setStyleSheet(
-            "background-color: #0f141b; border: 1px solid #243041; border-radius: 6px; "
-            "padding: 8px; color: #cbd5e1; font-size: 12px; line-height: 1.45;"
+            "background-color: #09090c; border: 1px solid #2a2314; border-radius: 6px; "
+            "padding: 8px; color: #d6d3d1; font-size: 12px; line-height: 1.45;"
         )
         self.source_stats_label.setWordWrap(True)
         op_layout.addWidget(self.source_stats_label)
@@ -840,7 +664,7 @@ class StonefishWindow(QMainWindow):
             row = QHBoxLayout()
             lbl = QLabel(f"{GROUP_KR[g_key]} ({g_key})")
             lbl.setMinimumWidth(115)
-            lbl.setStyleSheet("font-size: 12px; color: #cbd5e1;")
+            lbl.setStyleSheet("font-size: 12px; color: #d6d3d1;")
 
             slider = QSlider(Qt.Horizontal)
             slider.setRange(0, 20)  # 0.0 to 2.0 in 0.1 steps
@@ -852,7 +676,7 @@ class StonefishWindow(QMainWindow):
             val_lbl = QLabel(f"{default_val / 10.0:.1f}")
             val_lbl.setMinimumWidth(28)
             val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            val_lbl.setStyleSheet("color: #38bdf8; font-weight: 700; font-size: 12px;")
+            val_lbl.setStyleSheet("color: #facc15; font-weight: 700; font-size: 12px;")
 
             row.addWidget(lbl)
             row.addWidget(slider, stretch=1)
@@ -880,11 +704,11 @@ class StonefishWindow(QMainWindow):
 
         hint_row = QHBoxLayout()
         self.results_header_label = QLabel("유사 오퍼레이터 랭킹")
-        self.results_header_label.setStyleSheet("font-size: 14px; font-weight: 700; color: #f8fafc;")
+        self.results_header_label.setStyleSheet("font-size: 14px; font-weight: 700; color: #fafaf9;")
         hint_row.addWidget(self.results_header_label)
         hint_row.addStretch(1)
         hint = QLabel("클릭: 오른쪽 1:1 비교  |  더블클릭: 기준 오퍼레이터 변경")
-        hint.setStyleSheet("color: #64748b; font-size: 12px;")
+        hint.setStyleSheet("color: #78716c; font-size: 12px;")
         hint_row.addWidget(hint)
         layout.addLayout(hint_row)
 
@@ -957,7 +781,7 @@ class StonefishWindow(QMainWindow):
         cmp_layout.addLayout(cmp_skill_row)
 
         self.compare_headline = QLabel("왼쪽 표에서 로드아웃을 클릭하세요.")
-        self.compare_headline.setStyleSheet("color: #94a3b8; font-size: 12px;")
+        self.compare_headline.setStyleSheet("color: #a8a29e; font-size: 12px;")
         self.compare_headline.setWordWrap(True)
         cmp_layout.addWidget(self.compare_headline)
 
@@ -977,7 +801,7 @@ class StonefishWindow(QMainWindow):
         ]
         for row_idx, (key, title) in enumerate(axis_specs):
             lbl = QLabel(title)
-            lbl.setStyleSheet("font-size: 12px; color: #cbd5e1;")
+            lbl.setStyleSheet("font-size: 12px; color: #d6d3d1;")
             bar = QProgressBar()
             bar.setRange(0, 100)
             bar.setValue(50)
@@ -1009,8 +833,8 @@ class StonefishWindow(QMainWindow):
         self.kit_detail_browser = QTextBrowser()
         self.kit_detail_browser.setOpenExternalLinks(False)
         self.kit_detail_browser.setStyleSheet(
-            "QTextBrowser { background-color: #0f141b; border: 1px solid #263244; "
-            "border-radius: 6px; padding: 6px; color: #e2e8f0; }"
+            "QTextBrowser { background-color: #09090c; border: 1px solid #332b18; "
+            "border-radius: 6px; padding: 6px; color: #e7e5e4; }"
         )
 
         self.compare_subtabs.addTab(self.diff_table, "스탯 비교")
@@ -1080,7 +904,7 @@ class StonefishWindow(QMainWindow):
         ctrl_grid.addWidget(self.sim_elem_fragile, 1, 3)
 
         rule_note = QLabel("스킬 발동 시 스탯 자동 반영 · 5% 최소 대미지 선적용")
-        rule_note.setStyleSheet("color: #64748b; font-size: 11px;")
+        rule_note.setStyleSheet("color: #78716c; font-size: 11px;")
         rule_note.setWordWrap(True)
         ctrl_grid.addWidget(rule_note, 2, 0, 1, 4)
 
@@ -1581,7 +1405,7 @@ class StonefishWindow(QMainWindow):
         if self._last_kit_pair != pair_key:
             self._last_kit_pair = pair_key
             html_content = (
-                _render_operator_kit_html(a, "[기준 A]", "#38bdf8", equipped_slot=lo_a.skill_slot)
+                _render_operator_kit_html(a, "[기준 A]", "#facc15", equipped_slot=lo_a.skill_slot)
                 + _render_operator_kit_html(b, "[대상 B]", "#34d399", equipped_slot=lo_b.skill_slot)
             )
             self.kit_detail_browser.setHtml(html_content)
@@ -1605,8 +1429,8 @@ class StonefishWindow(QMainWindow):
                         item.setText(text)
                     if is_header:
                         item.setFont(self._bold_font)
-                        item.setBackground(QColor("#1e293b"))
-                        item.setForeground(QColor("#38bdf8"))
+                        item.setBackground(QColor("#1c1b21"))
+                        item.setForeground(QColor("#facc15"))
                         item.setTextAlignment(
                             (Qt.AlignRight if c_idx == 3 else Qt.AlignLeft) | Qt.AlignVCenter
                         )
@@ -1621,9 +1445,9 @@ class StonefishWindow(QMainWindow):
                             elif diff_val < 0:
                                 item.setForeground(QColor("#fb7185"))
                             else:
-                                item.setForeground(QColor("#64748b"))
+                                item.setForeground(QColor("#78716c"))
                         else:
-                            item.setForeground(QColor("#e2e8f0"))
+                            item.setForeground(QColor("#e7e5e4"))
         finally:
             self.diff_table.setUpdatesEnabled(True)
 
@@ -1826,7 +1650,7 @@ class StonefishWindow(QMainWindow):
                         elif diff_val < 0:
                             item.setForeground(QColor("#fb7185"))
                         else:
-                            item.setForeground(QColor("#64748b"))
+                            item.setForeground(QColor("#78716c"))
         finally:
             self.combat_sim_table.setUpdatesEnabled(True)
 

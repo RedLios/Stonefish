@@ -77,6 +77,7 @@ from src.gui_map_renderer import (
     format_enemy_detail_html,
     render_stage_thumbnail_image,
 )
+from src.gui_theme import CRYSTAL_GALLERY_STYLESHEET
 from src.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
 from src.stage import StageListEntry, StageMapLayout, StageProfile, StageRepository, StageTileCell
 
@@ -97,120 +98,7 @@ LEVEL_TYPE_KR: dict[str, str] = {
     "NORMAL": "일반",
 }
 
-GALLERY_STYLESHEET = """
-QMainWindow, QWidget {
-    background-color: #0f141b;
-    color: #e2e8f0;
-    font-family: "Malgun Gothic", "Segoe UI", sans-serif;
-    font-size: 13px;
-}
-QFrame#HeaderBar {
-    background-color: #151c27;
-    border-bottom: 1px solid #263244;
-}
-QLabel#AppTitle {
-    color: #38bdf8;
-    font-size: 16px;
-    font-weight: 700;
-    letter-spacing: 0.4px;
-    background: transparent;
-}
-QLabel#MetaBadge {
-    color: #94a3b8;
-    background-color: #1e293b;
-    border: 1px solid #334155;
-    border-radius: 4px;
-    padding: 3px 8px;
-    font-size: 11px;
-}
-QLineEdit, QComboBox {
-    background-color: #18212f;
-    color: #f8fafc;
-    border: 1px solid #2d3b4e;
-    border-radius: 5px;
-    padding: 5px 8px;
-    selection-background-color: #0284c7;
-}
-QLineEdit:focus, QComboBox:focus {
-    border: 1px solid #38bdf8;
-}
-QComboBox QAbstractItemView {
-    background-color: #18212f;
-    color: #f8fafc;
-    selection-background-color: #0284c7;
-    border: 1px solid #2d3b4e;
-}
-QPushButton {
-    background-color: #1e293b;
-    color: #e2e8f0;
-    border: 1px solid #334155;
-    border-radius: 5px;
-    padding: 5px 12px;
-    font-weight: 600;
-}
-QPushButton:hover {
-    background-color: #27364d;
-    border-color: #475569;
-}
-QPushButton:pressed {
-    background-color: #16202e;
-}
-QPushButton:disabled {
-    color: #475569;
-    background-color: #141b25;
-    border-color: #1e293b;
-}
-QPushButton#PrimaryBtn {
-    background-color: #0284c7;
-    color: #ffffff;
-    border: 1px solid #0ea5e9;
-}
-QPushButton#PrimaryBtn:hover {
-    background-color: #0369a1;
-}
-QTableWidget {
-    background-color: #131a24;
-    alternate-background-color: #17202d;
-    gridline-color: #243041;
-    border: 1px solid #263244;
-    border-radius: 6px;
-    selection-background-color: #0c4a6e;
-    selection-color: #f8fafc;
-}
-QHeaderView::section {
-    background-color: #1a2332;
-    color: #94a3b8;
-    padding: 6px 6px;
-    border: none;
-    border-right: 1px solid #263244;
-    border-bottom: 1px solid #263244;
-    font-weight: 600;
-    font-size: 12px;
-}
-QScrollArea {
-    border: none;
-    background-color: transparent;
-}
-QStatusBar {
-    background-color: #151c27;
-    color: #94a3b8;
-    border-top: 1px solid #263244;
-}
-QSplitter::handle {
-    background-color: #263244;
-    width: 2px;
-    height: 2px;
-}
-QFrame#MapCard {
-    background-color: #151c27;
-    border: 1px solid #263244;
-    border-radius: 8px;
-}
-QFrame#MapCard:hover {
-    background-color: #1a2536;
-    border: 1px solid #38bdf8;
-}
-"""
+GALLERY_STYLESHEET = CRYSTAL_GALLERY_STYLESHEET
 
 
 def _format_zone_label(zone_id: str) -> str:
@@ -393,7 +281,7 @@ class MapGalleryCard(QFrame):
         self.thumb_label.setAlignment(Qt.AlignCenter)
         self.thumb_label.setWordWrap(True)
         self.thumb_label.setStyleSheet(
-            "background-color: #0b1017; color: #64748b; border: 1px solid #1f2a3a; "
+            "background-color: #09090c; color: #78716c; border: 1px solid #1f2a3a; "
             "border-radius: 5px; font-size: 11px;"
         )
         layout.addWidget(self.thumb_label)
@@ -402,19 +290,19 @@ class MapGalleryCard(QFrame):
         title_row.setSpacing(6)
         self.code_lbl = QLabel("")
         self.code_lbl.setStyleSheet(
-            "background-color: #0c4a6e; color: #e0f2fe; border-radius: 4px; "
+            "background-color: #33280a; color: #fef9c3; border-radius: 4px; "
             "padding: 1px 6px; font-weight: 700; font-size: 12px;"
         )
         self.code_lbl.setFixedHeight(20)
         title_row.addWidget(self.code_lbl, stretch=0)
 
         self.name_lbl = QLabel("")
-        self.name_lbl.setStyleSheet("color: #f8fafc; font-weight: 600; font-size: 12px; background: transparent;")
+        self.name_lbl.setStyleSheet("color: #fafaf9; font-weight: 600; font-size: 12px; background: transparent;")
         title_row.addWidget(self.name_lbl, stretch=1)
         layout.addLayout(title_row)
 
         self.sub_lbl = QLabel("")
-        self.sub_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; background: transparent;")
+        self.sub_lbl.setStyleSheet("color: #a8a29e; font-size: 11px; background: transparent;")
         layout.addWidget(self.sub_lbl)
 
     def bind_entry(
@@ -507,7 +395,7 @@ class MapGalleryPage(QWidget):
         # Filter bar
         filter_bar = QFrame()
         filter_bar.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         fb = QHBoxLayout(filter_bar)
         fb.setContentsMargins(10, 8, 10, 8)
@@ -553,7 +441,7 @@ class MapGalleryPage(QWidget):
         self.grid_layout.setVerticalSpacing(12)
         self.grid_layout.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.empty_lbl = QLabel("검색 조건과 일치하는 스테이지가 없습니다.")
-        self.empty_lbl.setStyleSheet("color: #64748b; font-size: 14px; padding: 40px;")
+        self.empty_lbl.setStyleSheet("color: #78716c; font-size: 14px; padding: 40px;")
         self.empty_lbl.hide()
         self.grid_layout.addWidget(self.empty_lbl, 0, 0)
         self.scroll.setWidget(self.grid_host)
@@ -562,21 +450,21 @@ class MapGalleryPage(QWidget):
         # Pagination bar
         pag_bar = QFrame()
         pag_bar.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         pb = QHBoxLayout(pag_bar)
         pb.setContentsMargins(10, 6, 10, 6)
         pb.setSpacing(8)
 
         self.count_label = QLabel("스테이지 목록을 불러오는 중...")
-        self.count_label.setStyleSheet("color: #94a3b8; border: none;")
+        self.count_label.setStyleSheet("color: #a8a29e; border: none;")
         pb.addWidget(self.count_label)
         pb.addStretch(1)
 
         self.btn_first = QPushButton("⏮ 처음")
         self.btn_prev = QPushButton("◀ 이전")
         self.page_label = QLabel("1 / 1")
-        self.page_label.setStyleSheet("color: #f8fafc; font-weight: 700; padding: 0 8px; border: none;")
+        self.page_label.setStyleSheet("color: #fafaf9; font-weight: 700; padding: 0 8px; border: none;")
         self.btn_next = QPushButton("다음 ▶")
         self.btn_last = QPushButton("끝 ⏭")
 
@@ -815,7 +703,7 @@ class MapDetailPage(QWidget):
         # Navigation & interactive toolbar
         nav_frame = QFrame()
         nav_frame.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         nav_outer = QVBoxLayout(nav_frame)
         nav_outer.setContentsMargins(10, 8, 10, 8)
@@ -841,7 +729,7 @@ class MapDetailPage(QWidget):
         self.stage_title_label = QLabel("스테이지 로딩 중...")
         self.stage_title_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.stage_title_label.setStyleSheet(
-            "font-size: 16px; font-weight: 700; color: #f8fafc; padding-left: 6px; border: none;"
+            "font-size: 16px; font-weight: 700; color: #fafaf9; padding-left: 6px; border: none;"
         )
         row1.addWidget(self.stage_title_label, stretch=1)
 
@@ -885,9 +773,9 @@ class MapDetailPage(QWidget):
         self.btn_toolbar_sim = QPushButton("▶ 전투 시뮬레이션")
         self.btn_toolbar_sim.setToolTip("현재 추천 편성·배치로 실제 웨이브·경로 기반 3D 전투 시뮬레이션 실행")
         self.btn_toolbar_sim.setStyleSheet(
-            "QPushButton { background-color: #0369a1; color: #f0f9ff; border: 1px solid #38bdf8; "
+            "QPushButton { background-color: #855b06; color: #f0f9ff; border: 1px solid #facc15; "
             "border-radius: 5px; padding: 5px 14px; font-weight: 700; } "
-            "QPushButton:hover { background-color: #0284c7; }"
+            "QPushButton:hover { background-color: #9a6b06; }"
         )
         self.btn_toolbar_sim.clicked.connect(self._on_toolbar_sim_clicked)
         row1.addWidget(self.btn_toolbar_sim)
@@ -929,11 +817,11 @@ class MapDetailPage(QWidget):
         row2.addWidget(self.btn_clear_markers)
 
         legend = QLabel(
-            "<span style='color:#94a3b8;'>■ 근거리</span> "
-            "<span style='color:#60a5fa;'>■ 원거리</span> "
+            "<span style='color:#a8a29e;'>■ 근거리</span> "
+            "<span style='color:#facc15;'>■ 원거리</span> "
             "<span style='color:#2dd4bf;'>■ 겸용</span> "
             "<span style='color:#f87171;'>» 출현</span> "
-            "<span style='color:#93c5fd;'>▣ 방어</span> "
+            "<span style='color:#fde047;'>▣ 방어</span> "
             "<span style='color:#fb923c;'>▲ 위험</span> "
             "<span style='color:#34d399;'>＋ 버프</span> "
             "<span style='color:#fbbf24;'>× 구멍</span> "
@@ -968,8 +856,8 @@ class MapDetailPage(QWidget):
         )
         self.hover_bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.hover_bar.setStyleSheet(
-            "background-color: #151c27; border: 1px solid #263244; border-radius: 5px; "
-            "color: #cbd5e1; font-size: 12px; padding: 5px 10px;"
+            "background-color: #121216; border: 1px solid #332b18; border-radius: 5px; "
+            "color: #d6d3d1; font-size: 12px; padding: 5px 10px;"
         )
         cl.addWidget(self.hover_bar)
         body_split.addWidget(canvas_wrap)
@@ -979,10 +867,10 @@ class MapDetailPage(QWidget):
         self.right_tabs.setMinimumWidth(380)
         self.right_tabs.setStyleSheet(
             "QTabWidget::pane { border: none; background: transparent; }"
-            "QTabBar::tab { background: #151c27; color: #94a3b8; padding: 7px 14px; "
-            "border: 1px solid #263244; border-bottom: none; border-top-left-radius: 6px; "
+            "QTabBar::tab { background: #121216; color: #a8a29e; padding: 7px 14px; "
+            "border: 1px solid #332b18; border-bottom: none; border-top-left-radius: 6px; "
             "border-top-right-radius: 6px; font-weight: 700; font-size: 12px; }"
-            "QTabBar::tab:selected { background: #1e293b; color: #38bdf8; }"
+            "QTabBar::tab:selected { background: #1c1b21; color: #facc15; }"
         )
 
         right_panel = QFrame()
@@ -992,12 +880,12 @@ class MapDetailPage(QWidget):
 
         # 1) Selected Tile Inspector Card
         tile_title = QLabel("선택한 타일 상호작용")
-        tile_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #38bdf8;")
+        tile_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #facc15;")
         rl.addWidget(tile_title)
 
         tile_card = QFrame()
         tile_card.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         tcl = QVBoxLayout(tile_card)
         tcl.setContentsMargins(10, 8, 10, 8)
@@ -1008,7 +896,7 @@ class MapDetailPage(QWidget):
         )
         self.tile_info_label.setWordWrap(True)
         self.tile_info_label.setTextFormat(Qt.RichText)
-        self.tile_info_label.setStyleSheet("color: #cbd5e1; font-size: 12px; border: none;")
+        self.tile_info_label.setStyleSheet("color: #d6d3d1; font-size: 12px; border: none;")
         tcl.addWidget(self.tile_info_label)
 
         marker_row = QHBoxLayout()
@@ -1027,21 +915,21 @@ class MapDetailPage(QWidget):
 
         # 2) Stage Tactical Summary
         s_title = QLabel("스테이지 전술 요약")
-        s_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #38bdf8;")
+        s_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #facc15;")
         rl.addWidget(s_title)
 
         self.summary_box = QLabel("스테이지 데이터를 불러오는 중...")
         self.summary_box.setWordWrap(True)
         self.summary_box.setTextFormat(Qt.RichText)
         self.summary_box.setStyleSheet(
-            "background-color: #151c27; border: 1px solid #263244; border-radius: 6px; "
-            "padding: 10px; color: #cbd5e1; font-size: 12px; line-height: 1.5;"
+            "background-color: #121216; border: 1px solid #332b18; border-radius: 6px; "
+            "padding: 10px; color: #d6d3d1; font-size: 12px; line-height: 1.5;"
         )
         rl.addWidget(self.summary_box)
 
         # 3) Enemy Table + Clickable Enemy Gimmick Detail Card
         e_title = QLabel("등장 적 목록 (클릭 시 특수 기믹 · 도감 표시)")
-        e_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #38bdf8;")
+        e_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #facc15;")
         rl.addWidget(e_title)
 
         enemy_split = QSplitter(Qt.Vertical)
@@ -1066,11 +954,11 @@ class MapDetailPage(QWidget):
         self.enemy_detail_browser = QTextBrowser()
         self.enemy_detail_browser.setOpenExternalLinks(False)
         self.enemy_detail_browser.setStyleSheet(
-            "QTextBrowser { background-color: #151c27; border: 1px solid #263244; "
-            "border-radius: 6px; padding: 8px; color: #cbd5e1; font-size: 12px; }"
+            "QTextBrowser { background-color: #121216; border: 1px solid #332b18; "
+            "border-radius: 6px; padding: 8px; color: #d6d3d1; font-size: 12px; }"
         )
         self.enemy_detail_browser.setHtml(
-            "<span style='color:#64748b;'>적 목록에서 항목을 클릭하면 공식 도감 설명과 특수 기믹(침묵 가능 여부 포함)을 표시합니다.</span>"
+            "<span style='color:#78716c;'>적 목록에서 항목을 클릭하면 공식 도감 설명과 특수 기믹(침묵 가능 여부 포함)을 표시합니다.</span>"
         )
         enemy_split.addWidget(self.enemy_detail_browser)
         enemy_split.setSizes([240, 210])
@@ -1172,7 +1060,7 @@ class MapDetailPage(QWidget):
         self.summary_box.setText("적군 웨이브와 스탯 정보를 불러오는 중...")
         self.enemy_table.setRowCount(0)
         self.enemy_detail_browser.setHtml(
-            "<span style='color:#64748b;'>적 도감 및 기믹 정보를 불러오는 중...</span>"
+            "<span style='color:#78716c;'>적 도감 및 기믹 정보를 불러오는 중...</span>"
         )
         self.status_changed.emit(f"스테이지 '{stage_query}' 로딩 중...")
 
@@ -1372,7 +1260,7 @@ class MapDetailPage(QWidget):
             self.stage_title_label.setText("레벨 JSON 미포함 스테이지 (404)")
             self.summary_box.setText(friendly)
             self.enemy_detail_browser.setHtml(
-                "<span style='color:#94a3b8;'>이 스테이지는 최신 클라이언트에 레벨 JSON이 없어 적 웨이브 정보를 불러올 수 없습니다.</span>"
+                "<span style='color:#a8a29e;'>이 스테이지는 최신 클라이언트에 레벨 JSON이 없어 적 웨이브 정보를 불러올 수 없습니다.</span>"
             )
             self.status_changed.emit("최신 클라이언트에 레벨 JSON이 포함되지 않은 스테이지입니다.")
             return
@@ -1427,7 +1315,7 @@ class MapDetailPage(QWidget):
                 elif ent.level_type == "ELITE":
                     item.setForeground(QColor("#fbbf24"))
                 elif ent.motion == "FLY" and c_idx == 3:
-                    item.setForeground(QColor("#38bdf8"))
+                    item.setForeground(QColor("#facc15"))
                 if ent.gimmick_tags:
                     item.setToolTip("기믹: " + ", ".join(ent.gimmick_tags))
                 self.enemy_table.setItem(r_idx, c_idx, item)
@@ -1435,7 +1323,7 @@ class MapDetailPage(QWidget):
             self.enemy_table.selectRow(0)
             self.enemy_detail_browser.setHtml(format_enemy_detail_html(entries[0]))
         else:
-            self.enemy_detail_browser.setHtml("<span style='color:#64748b;'>등장 적 없음</span>")
+            self.enemy_detail_browser.setHtml("<span style='color:#78716c;'>등장 적 없음</span>")
 
     def _on_enemy_row_changed(self, row: int, _col: int, _prev_row: int, _prev_col: int) -> None:
         if self._current_stage is None:
@@ -1466,14 +1354,14 @@ class MapDetailPage(QWidget):
         h_kr = HEIGHT_KR.get(cell.height_type, cell.height_type)
         p_kr = PASSABLE_KR.get(cell.passable_mask, cell.passable_mask)
         marker_txt = (
-            f"<br/><b>배치 마커:</b> <span style='color:#38bdf8;'>활성 — 방향 {DIR_LABELS[marker_dir % 4]}</span>"
+            f"<br/><b>배치 마커:</b> <span style='color:#facc15;'>활성 — 방향 {DIR_LABELS[marker_dir % 4]}</span>"
             if marker_dir >= 0
             else ""
         )
         ai_ov = self.map_canvas.get_ai_overlay_at(cell.row, cell.col)
         ai_txt = (
             f"<br/><b>배치 오퍼레이터:</b> <span style='color:#f472b6;'>{ai_ov.label} ({DIR_LABELS[ai_ov.direction % 4]})</span>"
-            f" · <span style='color:#7dd3fc;'>{ai_ov.range_summary}</span>"
+            f" · <span style='color:#fde047;'>{ai_ov.range_summary}</span>"
             if ai_ov is not None
             else ""
         )
@@ -1481,7 +1369,7 @@ class MapDetailPage(QWidget):
         if self._current_danger_map is not None:
             th_v = self._current_danger_map.threat_at(cell.row, cell.col) * 100.0
             ex_v = self._current_danger_map.exposure_at(cell.row, cell.col) * 100.0
-            th_c = "#fb7185" if th_v >= 65 else ("#fbbf24" if th_v >= 35 else "#94a3b8")
+            th_c = "#fb7185" if th_v >= 65 else ("#fbbf24" if th_v >= 35 else "#a8a29e")
             ex_c = "#fb7185" if ex_v >= 65 else ("#fbbf24" if ex_v >= 35 else "#34d399")
             dz_txt = (
                 f"<br/><b>위험 영역:</b> 적 위협도 <span style='color:{th_c};font-weight:700;'>{th_v:.0f}%</span>"
@@ -1502,16 +1390,16 @@ class MapDetailPage(QWidget):
                     d_dir = f" ({DIR_LABELS[d.direction % 4]})" if d.direction in (0, 1, 2, 3) else ""
                     line = f"<span style='color:#fb923c;font-weight:700;'>{d_name}</span>{d_dir}"
                     if d_desc:
-                        line += f" — <span style='color:#cbd5e1;'>{d_desc}</span>"
+                        line += f" — <span style='color:#d6d3d1;'>{d_desc}</span>"
                     parts.append(line)
                 dev_txt = "<br/><b>기믹 장치:</b> " + "<br/>".join(parts)
         self.tile_info_label.setText(
-            f"<b style='color:#f8fafc;'>{title}</b> "
-            f"<span style='color:#7dd3fc;'>({cell.col}, {unity_row})</span> "
-            f"<span style='color:#64748b;'>[{cell.tile_key}]</span><br/>"
+            f"<b style='color:#fafaf9;'>{title}</b> "
+            f"<span style='color:#fde047;'>({cell.col}, {unity_row})</span> "
+            f"<span style='color:#78716c;'>[{cell.tile_key}]</span><br/>"
             f"<b>배치/높이:</b> {b_kr} · {h_kr}<br/>"
             f"<b>통과 속성:</b> {p_kr} · <b>통과 경로:</b> {route_hits}개<br/>"
-            f"<span style='color:#94a3b8;'>{desc}</span>{dev_txt}{dz_txt}{marker_txt}{ai_txt}"
+            f"<span style='color:#a8a29e;'>{desc}</span>{dev_txt}{dz_txt}{marker_txt}{ai_txt}"
         )
         can_deploy = cell.buildable_type != "NONE"
         self.btn_place_marker.setEnabled(can_deploy)
@@ -1597,9 +1485,9 @@ class MapGalleryWindow(QMainWindow):
         self.btn_mode_normal.setChecked(True)
         self.btn_mode_normal.setToolTip("전체 작전 갤러리 (메인·이벤트·섬멸·기존 방식의 통합전략 필터 포함)")
         self.btn_mode_normal.setStyleSheet(
-            "QPushButton { background-color: #1e293b; color: #cbd5e1; border: 1px solid #334155; "
+            "QPushButton { background-color: #1c1b21; color: #d6d3d1; border: 1px solid #473b1c; "
             "border-radius: 5px; padding: 5px 12px; font-weight: 600; } "
-            "QPushButton:checked { background-color: #0369a1; color: #f0f9ff; border: 1px solid #38bdf8; font-weight: 700; }"
+            "QPushButton:checked { background-color: #855b06; color: #f0f9ff; border: 1px solid #facc15; font-weight: 700; }"
         )
         self.btn_mode_normal.clicked.connect(self.show_normal_mode)
         self._mode_btn_group.addButton(self.btn_mode_normal)
@@ -1609,7 +1497,7 @@ class MapGalleryWindow(QMainWindow):
         self.btn_mode_roguelike.setCheckable(True)
         self.btn_mode_roguelike.setToolTip("IS2~IS6 테마별로 승천·소장품·패시브 컨텍스트를 분리해 탐색·시뮬레이션합니다")
         self.btn_mode_roguelike.setStyleSheet(
-            "QPushButton { background-color: #1e293b; color: #d8b4fe; border: 1px solid #4c1d95; "
+            "QPushButton { background-color: #1c1b21; color: #d8b4fe; border: 1px solid #4c1d95; "
             "border-radius: 5px; padding: 5px 12px; font-weight: 600; } "
             "QPushButton:hover { background-color: #2e1065; } "
             "QPushButton:checked { background-color: #7e22ce; color: #faf5ff; border: 1px solid #c084fc; font-weight: 700; }"

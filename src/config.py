@@ -30,6 +30,7 @@ LOCAL_PROFILE_FILE = RECORDS_DIR / "local_profile.json"
 USER_ROSTER_FILE = RECORDS_DIR / "user_roster.json"
 SIMPLEX_MODEL_FILE = RECORDS_DIR / "simplex_transformer.pt"
 PLACEMENT_MODEL_FILE = RECORDS_DIR / "placement_transformer.pt"
+SYNERGY_MODEL_FILE = RECORDS_DIR / "synergy_transformer.pt"
 PLACEMENT_DATASET_FILE = RECORDS_DIR / "placement_dataset.jsonl"
 EXPERIMENT_QUEUE_FILE = RECORDS_DIR / "experiment_queue.jsonl"
 SIM_VS_REAL_LOG_FILE = RECORDS_DIR / "sim_vs_real_log.jsonl"
@@ -342,4 +343,4 @@ LOADOUT_GROUP_WEIGHTS: dict[str, float] = {
     "role": 0.7,
 }
 
-SCHEMA_VERSION = "4.6.0"
+SCHEMA_VERSION = "4.7.0"

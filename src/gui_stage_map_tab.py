@@ -146,7 +146,7 @@ class StageMapViewerTab(QWidget):
         layout.setSpacing(8)
 
         title = QLabel("스테이지 탐색기")
-        title.setStyleSheet("font-size: 13px; font-weight: 700; color: #38bdf8;")
+        title.setStyleSheet("font-size: 13px; font-weight: 700; color: #facc15;")
         layout.addWidget(title)
 
         self.search_input = QLineEdit()
@@ -163,14 +163,14 @@ class StageMapViewerTab(QWidget):
         layout.addWidget(self.type_combo)
 
         self.list_count_label = QLabel("스테이지 목록 대기 중...")
-        self.list_count_label.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self.list_count_label.setStyleSheet("color: #a8a29e; font-size: 11px;")
         layout.addWidget(self.list_count_label)
 
         self.stage_list = QListWidget()
         self.stage_list.setStyleSheet(
-            "QListWidget { background-color: #131a24; border: 1px solid #263244; border-radius: 6px; padding: 2px; }"
-            "QListWidget::item { padding: 5px 8px; border-bottom: 1px solid #1b2432; color: #e2e8f0; }"
-            "QListWidget::item:selected { background-color: #0c4a6e; color: #f8fafc; font-weight: 600; }"
+            "QListWidget { background-color: #111115; border: 1px solid #332b18; border-radius: 6px; padding: 2px; }"
+            "QListWidget::item { padding: 5px 8px; border-bottom: 1px solid #1b2432; color: #e7e5e4; }"
+            "QListWidget::item:selected { background-color: #33280a; color: #fafaf9; font-weight: 600; }"
             "QListWidget::item:hover:!selected { background-color: #1a2433; }"
         )
         self.stage_list.currentRowChanged.connect(self._on_stage_row_changed)
@@ -195,7 +195,7 @@ class StageMapViewerTab(QWidget):
 
         hdr = QFrame()
         hdr.setStyleSheet(
-            "QFrame { background-color: #151c27; border: 1px solid #263244; border-radius: 6px; }"
+            "QFrame { background-color: #121216; border: 1px solid #332b18; border-radius: 6px; }"
         )
         hl = QVBoxLayout(hdr)
         hl.setContentsMargins(10, 8, 10, 8)
@@ -204,7 +204,7 @@ class StageMapViewerTab(QWidget):
         top = QHBoxLayout()
         self.stage_title_label = QLabel("스테이지를 선택하세요")
         self.stage_title_label.setStyleSheet(
-            "font-size: 15px; font-weight: 700; color: #f8fafc; border: none;"
+            "font-size: 15px; font-weight: 700; color: #fafaf9; border: none;"
         )
         top.addWidget(self.stage_title_label, stretch=1)
 
@@ -237,14 +237,14 @@ class StageMapViewerTab(QWidget):
         hl.addLayout(top)
 
         legend = QLabel(
-            "<span style='color:#94a3b8;'>■ 근거리</span>  "
-            "<span style='color:#60a5fa;'>■ 원거리(고지)</span>  "
+            "<span style='color:#a8a29e;'>■ 근거리</span>  "
+            "<span style='color:#facc15;'>■ 원거리(고지)</span>  "
             "<span style='color:#f87171;'>» 출현</span>  "
-            "<span style='color:#93c5fd;'>▣ 방어선</span>  "
+            "<span style='color:#fde047;'>▣ 방어선</span>  "
             "<span style='color:#fb923c;'>▲ 위험</span>  "
             "<span style='color:#34d399;'>＋ 버프</span>  "
             "<span style='color:#fbbf24;'>× 구멍</span>"
-            "  |  <span style='color:#7dd3fc;'>좌클릭: 선택·경로강조 · 우클릭: 배치마커/회전 · 휠: 확대</span>"
+            "  |  <span style='color:#fde047;'>좌클릭: 선택·경로강조 · 우클릭: 배치마커/회전 · 휠: 확대</span>"
         )
         legend.setStyleSheet("font-size: 11px; border: none;")
         hl.addWidget(legend)
@@ -262,8 +262,8 @@ class StageMapViewerTab(QWidget):
             "타일을 좌클릭해 상세 정보·통과 경로를 확인하거나, 배치 가능 타일을 우클릭해 방향 마커를 놓으세요."
         )
         self.hover_info_label.setStyleSheet(
-            "background-color: #151c27; border: 1px solid #263244; border-radius: 5px; "
-            "color: #cbd5e1; font-size: 11px; padding: 4px 8px;"
+            "background-color: #121216; border: 1px solid #332b18; border-radius: 5px; "
+            "color: #d6d3d1; font-size: 11px; padding: 4px 8px;"
         )
         layout.addWidget(self.hover_info_label)
 
@@ -277,33 +277,33 @@ class StageMapViewerTab(QWidget):
         layout.setSpacing(8)
 
         t_title = QLabel("선택한 타일 정보")
-        t_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #38bdf8;")
+        t_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #facc15;")
         layout.addWidget(t_title)
 
         self.tile_info_label = QLabel("맵에서 타일을 클릭하면 상세 정보를 표시합니다.")
         self.tile_info_label.setWordWrap(True)
         self.tile_info_label.setTextFormat(Qt.RichText)
         self.tile_info_label.setStyleSheet(
-            "background-color: #151c27; border: 1px solid #263244; border-radius: 6px; "
-            "padding: 8px; color: #cbd5e1; font-size: 12px;"
+            "background-color: #121216; border: 1px solid #332b18; border-radius: 6px; "
+            "padding: 8px; color: #d6d3d1; font-size: 12px;"
         )
         layout.addWidget(self.tile_info_label)
 
         summary_title = QLabel("스테이지 타일 · 웨이브 요약")
-        summary_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #38bdf8;")
+        summary_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #facc15;")
         layout.addWidget(summary_title)
 
         self.summary_box = QLabel("스테이지를 선택하면 타일 비율과 적 방어력/마법저항 분포를 표시합니다.")
         self.summary_box.setWordWrap(True)
         self.summary_box.setTextFormat(Qt.RichText)
         self.summary_box.setStyleSheet(
-            "background-color: #151c27; border: 1px solid #263244; border-radius: 6px; "
-            "padding: 10px; color: #cbd5e1; font-size: 12px; line-height: 1.5;"
+            "background-color: #121216; border: 1px solid #332b18; border-radius: 6px; "
+            "padding: 10px; color: #d6d3d1; font-size: 12px; line-height: 1.5;"
         )
         layout.addWidget(self.summary_box)
 
         enemy_title = QLabel("등장 적 목록 (클릭 시 특수 기믹 · 도감 표시)")
-        enemy_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #38bdf8;")
+        enemy_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #facc15;")
         layout.addWidget(enemy_title)
 
         enemy_split = QSplitter(Qt.Vertical)
@@ -328,11 +328,11 @@ class StageMapViewerTab(QWidget):
         self.enemy_detail_browser = QTextBrowser()
         self.enemy_detail_browser.setOpenExternalLinks(False)
         self.enemy_detail_browser.setStyleSheet(
-            "QTextBrowser { background-color: #151c27; border: 1px solid #263244; "
-            "border-radius: 6px; padding: 8px; color: #cbd5e1; font-size: 12px; }"
+            "QTextBrowser { background-color: #121216; border: 1px solid #332b18; "
+            "border-radius: 6px; padding: 8px; color: #d6d3d1; font-size: 12px; }"
         )
         self.enemy_detail_browser.setHtml(
-            "<span style='color:#64748b;'>적을 클릭하면 공식 도감 설명과 특수 기믹을 표시합니다.</span>"
+            "<span style='color:#78716c;'>적을 클릭하면 공식 도감 설명과 특수 기믹을 표시합니다.</span>"
         )
         enemy_split.addWidget(self.enemy_detail_browser)
         enemy_split.setSizes([210, 190])
@@ -491,7 +491,7 @@ class StageMapViewerTab(QWidget):
                 elif ent.level_type == "ELITE":
                     item.setForeground(QColor("#fbbf24"))
                 elif ent.motion == "FLY" and c_idx == 3:
-                    item.setForeground(QColor("#38bdf8"))
+                    item.setForeground(QColor("#facc15"))
                 if ent.gimmick_tags:
                     item.setToolTip("기믹: " + ", ".join(ent.gimmick_tags))
                 self.enemy_table.setItem(r_idx, c_idx, item)
@@ -499,7 +499,7 @@ class StageMapViewerTab(QWidget):
             self.enemy_table.selectRow(0)
             self.enemy_detail_browser.setHtml(format_enemy_detail_html(entries[0]))
         else:
-            self.enemy_detail_browser.setHtml("<span style='color:#64748b;'>등장 적 없음</span>")
+            self.enemy_detail_browser.setHtml("<span style='color:#78716c;'>등장 적 없음</span>")
 
     def _on_enemy_row_changed(self, row: int, _col: int, _prev_row: int, _prev_col: int) -> None:
         if self._current_stage is None:
@@ -527,5 +527,5 @@ class StageMapViewerTab(QWidget):
         self.tile_info_label.setText(
             f"<b>{title}</b> ({cell.col}, {unity_row}) [{cell.tile_key}]<br/>"
             f"{b_kr} · {h_kr} · {p_kr} · 통과 경로 {route_hits}개<br/>"
-            f"<span style='color:#94a3b8;'>{desc}</span>{m_txt}"
+            f"<span style='color:#a8a29e;'>{desc}</span>{m_txt}"
         )

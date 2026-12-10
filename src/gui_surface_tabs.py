@@ -80,7 +80,7 @@ def _closeness_color(closeness: float) -> str:
     if closeness >= 0.70:
         return "#10b981"
     if closeness >= 0.45:
-        return "#0ea5e9"
+        return "#eab308"
     if closeness >= 0.25:
         return "#f59e0b"
     return "#f43f5e"
@@ -176,7 +176,7 @@ def _populate_surface_diff_panel(
                     elif diff < 0:
                         item.setForeground(QColor("#fb7185"))
                     else:
-                        item.setForeground(QColor("#64748b"))
+                        item.setForeground(QColor("#78716c"))
     finally:
         diff_table.setUpdatesEnabled(True)
 
@@ -228,8 +228,8 @@ class SurfaceCompareTab(QWidget):
         )
         desc.setWordWrap(True)
         desc.setStyleSheet(
-            "background-color: #151c27; border: 1px solid #263244; border-radius: 6px; "
-            "padding: 8px; color: #94a3b8; font-size: 12px;"
+            "background-color: #121216; border: 1px solid #332b18; border-radius: 6px; "
+            "padding: 8px; color: #a8a29e; font-size: 12px;"
         )
         layout.addWidget(desc)
 
@@ -319,11 +319,11 @@ class SurfaceCompareTab(QWidget):
 
         hdr = QHBoxLayout()
         self.table_title = QLabel("일반 모드: 두 면의 최단 거리 랭킹")
-        self.table_title.setStyleSheet("font-size: 14px; font-weight: 700; color: #f8fafc;")
+        self.table_title.setStyleSheet("font-size: 14px; font-weight: 700; color: #fafaf9;")
         hdr.addWidget(self.table_title)
         hdr.addStretch(1)
         hint = QLabel("클릭: 겹침 지점 스탯 비교  |  더블클릭: 기준 변경")
-        hint.setStyleSheet("color: #64748b; font-size: 12px;")
+        hint.setStyleSheet("color: #78716c; font-size: 12px;")
         hdr.addWidget(hint)
         layout.addLayout(hdr)
 
@@ -371,7 +371,7 @@ class SurfaceCompareTab(QWidget):
         box = QGroupBox("최단 거리 지점 1:1 스탯 비교")
         bl = QVBoxLayout(box)
         self.headline_label = QLabel("왼쪽 표에서 오퍼레이터를 선택하세요.")
-        self.headline_label.setStyleSheet("color: #cbd5e1; font-size: 12px; line-height: 1.4;")
+        self.headline_label.setStyleSheet("color: #d6d3d1; font-size: 12px; line-height: 1.4;")
         self.headline_label.setWordWrap(True)
         bl.addWidget(self.headline_label)
 
@@ -651,8 +651,8 @@ class PointSurfaceMatchTab(QWidget):
         self.state_stats_card = QLabel("-")
         self.state_stats_card.setWordWrap(True)
         self.state_stats_card.setStyleSheet(
-            "background-color: #0f141b; border: 1px solid #243041; border-radius: 6px; "
-            "padding: 8px; color: #cbd5e1; font-size: 12px; line-height: 1.45;"
+            "background-color: #09090c; border: 1px solid #2a2314; border-radius: 6px; "
+            "padding: 8px; color: #d6d3d1; font-size: 12px; line-height: 1.45;"
         )
         ol.addWidget(self.state_stats_card)
         layout.addWidget(op_box)
@@ -716,8 +716,8 @@ class PointSurfaceMatchTab(QWidget):
         self.summary_banner = QLabel("오퍼레이터와 정예화·레벨·신뢰도를 설정하세요.")
         self.summary_banner.setWordWrap(True)
         self.summary_banner.setStyleSheet(
-            "background-color: #132234; border: 1px solid #0284c7; border-radius: 8px; "
-            "padding: 10px 12px; color: #e0f2fe; font-size: 13px; font-weight: 600;"
+            "background-color: #132234; border: 1px solid #9a6b06; border-radius: 8px; "
+            "padding: 10px 12px; color: #fef9c3; font-size: 13px; font-weight: 600;"
         )
         layout.addWidget(self.summary_banner)
 
@@ -766,7 +766,7 @@ class PointSurfaceMatchTab(QWidget):
         box = QGroupBox("투영 매칭 1:1 스탯 비교")
         bl = QVBoxLayout(box)
         self.headline_label = QLabel("왼쪽 표에서 오퍼레이터를 선택하세요.")
-        self.headline_label.setStyleSheet("color: #cbd5e1; font-size: 12px; line-height: 1.4;")
+        self.headline_label.setStyleSheet("color: #d6d3d1; font-size: 12px; line-height: 1.4;")
         self.headline_label.setWordWrap(True)
         bl.addWidget(self.headline_label)
 

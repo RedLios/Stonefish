@@ -131,9 +131,9 @@ class OperatorSearchWidget(QWidget):
         self.search_input.setPlaceholderText(placeholder)
         self.search_input.setClearButtonEnabled(True)
         self.search_input.setStyleSheet(
-            "QLineEdit { background-color: #1a2433; border: 1px solid #38bdf8; "
-            "border-radius: 6px; padding: 5px 8px; color: #f8fafc; }"
-            "QLineEdit:focus { border: 1px solid #7dd3fc; background-color: #1f2b3d; }"
+            "QLineEdit { background-color: #131317; border: 1px solid #eab308; "
+            "border-radius: 3px; padding: 5px 8px; color: #fafaf9; }"
+            "QLineEdit:focus { border: 1px solid #fde047; background-color: #1a170e; }"
         )
         self.search_input.textChanged.connect(self._on_text_changed)
         self.search_input.returnPressed.connect(self._select_highlighted_or_first)
@@ -144,11 +144,11 @@ class OperatorSearchWidget(QWidget):
         self.results_list.setVisible(False)
         self.results_list.setMaximumHeight(140 if compact else 180)
         self.results_list.setStyleSheet(
-            "QListWidget { background-color: #131c28; border: 1px solid #0284c7; "
-            "border-radius: 6px; padding: 2px; color: #e2e8f0; font-size: 12px; }"
-            "QListWidget::item { padding: 4px 6px; border-radius: 4px; }"
-            "QListWidget::item:selected { background-color: #0284c7; color: #ffffff; }"
-            "QListWidget::item:hover:!selected { background-color: #1e293b; }"
+            "QListWidget { background-color: #0e0e12; border: 1px solid #ca8a04; "
+            "border-radius: 3px; padding: 2px; color: #e7e5e4; font-size: 12px; }"
+            "QListWidget::item { padding: 4px 6px; border-radius: 2px; }"
+            "QListWidget::item:selected { background-color: #ca8a04; color: #09090c; font-weight: 700; }"
+            "QListWidget::item:hover:!selected { background-color: #211d11; color: #fef08a; }"
         )
         self.results_list.itemClicked.connect(self._on_result_item_clicked)
         layout.addWidget(self.results_list)

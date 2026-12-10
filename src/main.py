@@ -1615,6 +1615,120 @@ def _cmd_auto_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_seed_loadout_spec(raw: str, engine: LoadoutSimilarityEngine):
+    """Parse `'글래디아#S1'` or `'백파이프'` into an `OperatorLoadout`."""
+    token = raw.strip()
+    slot: int | None = None
+    if "#" in token:
+        name_part, sk_part = token.split("#", 1)
+        sk_s = sk_part.strip().upper().lstrip("S")
+        if sk_s.isdigit():
+            slot = int(sk_s)
+        token = name_part.strip()
+    _, lo = engine.resolve_loadout(token, skill_slot=slot)
+    return lo
+
+
+def _cmd_next_op(args: argparse.Namespace) -> int:
+    from src.map_patterns import get_or_build_pattern_codebook
+    from src.roster import UserRosterStore
+    from src.synergy_transformer import SynergyModelManager
+
+    engine = LoadoutSimilarityEngine.from_artifacts()
+    stage_repo = StageRepository()
+    stage = stage_repo.load_stage(args.stage)
+    codebook = get_or_build_pattern_codebook(stage_repo, force_rebuild=False)
+    roster = UserRosterStore().load()
+
+    seed_loadouts = []
+    for raw_seed in args.seed or []:
+        try:
+            seed_loadouts.append(_parse_seed_loadout_spec(raw_seed, engine))
+        except Exception as exc:
+            print(f"오류: 시드 오퍼레이터 '{raw_seed}' 해석 실패 — {exc}", file=sys.stderr)
+            return 1
+
+    mgr = SynergyModelManager(
+        engine,
+        model_path=Path(args.model) if args.model else None,
+    ) if args.model else SynergyModelManager(engine)
+
+    suggestions = mgr.suggest_next_operators(
+        stage,
+        seed_loadouts,
+        codebook=codebook,
+        roster=roster,
+        top_k=max(1, int(args.top_k)),
+    )
+
+    seed_desc = ", ".join(f"{lo.operator.name}#S{lo.skill_slot}" for lo in seed_loadouts) or "(없음)"
+    print(f"[다음 오퍼레이터 시너지 추론] {stage.code} {stage.name} | 현재 편성: {seed_desc}")
+    print(
+        f"{'순위':>4}  {'오퍼레이터':<16}  {'스킬':<4}  {'총점':>6}  {'스테이지':>7}  "
+        f"{'재능시너지':>8}  {'잔차':>6}  {'추천 근거'}"
+    )
+    print("-" * 102)
+    for idx, s in enumerate(suggestions, start=1):
+        op = s.loadout.operator
+        sk = f"S{s.loadout.skill_slot}" if s.loadout.skill_slot > 0 else "기본"
+        reason_str = " · ".join(s.synergy_reasons) if s.synergy_reasons else "-"
+        if s.best_partner_name and s.talent_synergy_score >= 0.4:
+            reason_str = f"({s.best_partner_name} 연계) {reason_str}"
+        print(
+            f"{idx:>4}  {f'{op.rarity}★ {op.name}':<16}  {sk:<4}  {s.total_score:>6.2f}  "
+            f"{s.stage_gap_score:>7.2f}  {s.talent_synergy_score:>8.2f}  {s.neural_residual:>+6.2f}  {reason_str}"
+        )
+    return 0
+
+
+def _cmd_synergy_train(args: argparse.Namespace) -> int:
+    from src.active_learner import build_stage_lookup
+    from src.map_patterns import get_or_build_pattern_codebook
+    from src.synergy_transformer import SynergyModelManager
+
+    engine = LoadoutSimilarityEngine.from_artifacts()
+    stage_repo = StageRepository()
+    store = ClearRecordStore()
+    records, _ = store.load_for_training()
+    lookup = build_stage_lookup(records, stage_repo)
+    codebook = get_or_build_pattern_codebook(stage_repo, force_rebuild=False)
+
+    mgr = (
+        SynergyModelManager(engine, model_path=Path(args.model))
+        if args.model
+        else SynergyModelManager(engine)
+    )
+    summary = mgr.train_from_records(
+        records,
+        lookup,
+        codebook=codebook,
+        epochs=max(1, int(args.epochs)),
+        lr=float(args.lr),
+        save=True,
+    )
+    print(
+        f"[시너지 트랜스포머 학습 완료] records={summary.records_used} | masked_samples={summary.masked_samples} | "
+        f"epochs={summary.epochs} | loss={summary.final_loss:.4f} | "
+        f"Top-5 Recall={summary.top5_recall*100:.1f}% | MRR={summary.mrr:.3f}\n"
+        f"  체크포인트: {summary.model_path}"
+    )
+    return 0
+
+
+def _cmd_api(args: argparse.Namespace) -> int:
+    from src.api_server import create_api_server
+
+    server = create_api_server(host=args.host, port=args.port)
+    print(f"[Stonefish Safe API] http://{args.host}:{args.port} 에서 대기 중 (Ctrl+C로 종료)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def _register_optional_addons(sub: argparse._SubParsersAction) -> None:
     """Load optional local addons when installed; silent no-op in Safe distributions."""
     try:
@@ -1950,6 +2064,38 @@ def build_parser() -> argparse.ArgumentParser:
     p_ap.add_argument("--seed", type=int, default=42, help="난수 시드 (기본 42)")
     p_ap.add_argument("-o", "--output", default="", help=f"실험 큐 저장 경로 (기본 {EXPERIMENT_QUEUE_FILE})")
     p_ap.set_defaults(func=_cmd_auto_plan)
+
+    p_no = sub.add_parser(
+        "next-op",
+        help="스테이지 3×3·4×3 패턴·적·현재 편성 기반 방향/거리·재능 시너지 다음 오퍼레이터 추론",
+    )
+    p_no.add_argument("stage", help="스테이지 코드 또는 ID (예: 1-7, 7-18)")
+    p_no.add_argument(
+        "--seed",
+        nargs="*",
+        default=[],
+        help="이미 편성한 시드 오퍼레이터 목록 (예: 글래디아#S1 백파이프#S3)",
+    )
+    p_no.add_argument("-k", "--top-k", type=int, default=10, help="상위 K명 추천 (기본 10)")
+    p_no.add_argument("--model", default="", help="사용자 지정 시너지 모델 체크포인트 경로")
+    p_no.set_defaults(func=_cmd_next_op)
+
+    p_st_tr = sub.add_parser(
+        "synergy-train",
+        help="클리어 기록으로 방향·거리/재능 시너지 트랜스포머(Masked Set Completion) 학습",
+    )
+    p_st_tr.add_argument("--epochs", type=int, default=25, help="학습 에폭 수 (기본 25)")
+    p_st_tr.add_argument("--lr", type=float, default=2e-3, help="학습률 (기본 0.002)")
+    p_st_tr.add_argument("--model", default="", help="사용자 지정 체크포인트 저장 경로")
+    p_st_tr.set_defaults(func=_cmd_synergy_train)
+
+    p_api = sub.add_parser(
+        "api",
+        help="웹 / Electron 통합 GUI용 로컬 Safe REST API 서버 실행",
+    )
+    p_api.add_argument("--host", default="127.0.0.1", help="바인딩 호스트 (기본 127.0.0.1)")
+    p_api.add_argument("--port", type=int, default=8765, help="포트 번호 (기본 8765)")
+    p_api.set_defaults(func=_cmd_api)
 
     _register_optional_addons(sub)
 

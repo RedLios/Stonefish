@@ -203,7 +203,8 @@ def test_dry_run_controller_gestures_scaling_and_overlay(tmp_path: Path):
     labels = [g.label for g in ctrl.gestures]
     assert labels[0] == "pause_toggle"
     assert any(":place" in lb for lb in labels)
-    assert any(":face_Right" in lb for lb in labels)
+    face_g = next(g for g in ctrl.gestures if ":face_Right" in g.label)
+    assert face_g.x2 > face_g.x1 and face_g.y2 == face_g.y1
     assert labels[3] == "pause_toggle"
     assert "skill:test:activate" in labels
     assert "retreat:test:confirm" in labels
