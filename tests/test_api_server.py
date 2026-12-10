@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import threading
 import urllib.request
+from pathlib import Path
 
 from src.api_server import StonefishApiService, create_api_server
+from src.clear_records import ClearRecordStore
+from src.roster import UserRosterStore
 
 
 def _get_json(url: str) -> dict:
-    with urllib.request.urlopen(url, timeout=15) as resp:
+    with urllib.request.urlopen(url, timeout=20) as resp:
         assert resp.status == 200
         return json.loads(resp.read().decode("utf-8"))
 
@@ -23,13 +26,23 @@ def _post_json(url: str, payload: dict) -> dict:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with urllib.request.urlopen(req, timeout=30) as resp:
         assert resp.status == 200
         return json.loads(resp.read().decode("utf-8"))
 
 
-def test_api_server_endpoints_end_to_end():
-    svc = StonefishApiService()
+def _delete_json(url: str) -> dict:
+    req = urllib.request.Request(url, method="DELETE")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        assert resp.status == 200
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def test_api_server_full_gui_parity_end_to_end(tmp_path: Path):
+    rec_store = ClearRecordStore(tmp_path / "records")
+    svc = StonefishApiService(record_store=rec_store)
+    svc._roster_store = UserRosterStore(tmp_path / "user_roster.json")
+
     server = create_api_server("127.0.0.1", 0, service=svc)
     port = server.server_address[1]
     base = f"http://127.0.0.1:{port}"
@@ -43,18 +56,84 @@ def test_api_server_endpoints_end_to_end():
         assert health["operator_count"] >= 300
         assert health["codebook_k_3x3"] >= 8
         assert health["codebook_k_4x3"] >= 8
+        assert "simplex_trained_samples" in health
+        assert "synergy_trained_samples" in health
 
-        # 2. Operators search with Korean chosung
-        ops = _get_json(f"{base}/api/operators?q=%E3%85%85%E3%85%82%E3%85%87%E3%85%85&limit=10")  # ㅅㅂㅇㅅ
+        # 2. Operators search (Korean chosung) & full operator detail
+        ops = _get_json(
+            f"{base}/api/operators?q=%E3%85%85%E3%85%82%E3%85%87%E3%85%85&limit=10"
+        )  # ㅅㅂㅇㅅ
         assert ops["total"] >= 1
         assert any("실버애쉬" in o["name"] for o in ops["items"])
 
-        # 3. Similar loadouts
-        sim = _get_json(f"{base}/api/loadout/similar?query=char_172_svrash&skill=3&top_k=5")
-        assert sim["source"]["char_id"] == "char_172_svrash"
-        assert len(sim["matches"]) == 5
+        op_detail = _get_json(f"{base}/api/operators/char_172_svrash")
+        assert op_detail["char_id"] == "char_172_svrash"
+        assert "trait_description" in op_detail
+        assert len(op_detail["skills"]) >= 3
+        assert len(op_detail["phases"]) >= 3
 
-        # 4. Stage list & stage detail with 3x3 + 4x3 patterns
+        # 3. Loadout similar (GET + POST custom 5-axis weights), 1:1 compare, Combat DPS compare
+        sim_get = _get_json(f"{base}/api/loadout/similar?query=char_172_svrash&skill=3&top_k=5")
+        assert sim_get["source"]["char_id"] == "char_172_svrash"
+        assert len(sim_get["matches"]) == 5
+
+        sim_post = _post_json(
+            f"{base}/api/loadout/similar",
+            {
+                "query": "char_172_svrash",
+                "skill_slot": 3,
+                "top_k": 5,
+                "mode": "custom",
+                "custom_weights": {
+                    "offense": 2.0,
+                    "survivability": 0.5,
+                    "utility": 1.0,
+                    "skill": 1.5,
+                    "role": 1.0,
+                },
+                "exclude_same_operator": True,
+            },
+        )
+        assert len(sim_post["matches"]) == 5
+
+        cmp_pair = _post_json(
+            f"{base}/api/loadout/compare",
+            {"query_a": "실버애쉬", "skill_a": 3, "query_b": "무에나", "skill_b": 3},
+        )
+        assert 0.0 <= cmp_pair["similarity_full"] <= 1.0
+        assert "offense" in cmp_pair["feature_diffs"]
+
+        combat = _post_json(
+            f"{base}/api/combat/compare",
+            {
+                "query_a": "실버애쉬",
+                "skill_a": 3,
+                "query_b": "엑시아",
+                "skill_b": 3,
+                "enemy_def": 500,
+                "enemy_res": 20,
+                "fragile_pct": 10,
+                "elemental_fragile_pct": 0,
+            },
+        )
+        assert combat["a"]["active_single_dps"] > 0
+        assert combat["b"]["cycle_single_dps"] > 0
+
+        # 4. Surface compare & point match
+        surf = _post_json(
+            f"{base}/api/surface/compare",
+            {"query": "실버애쉬", "top_k": 5, "source_phase": 2, "target_phase": 2},
+        )
+        assert len(surf["matches"]) == 5
+
+        surf_pt = _post_json(
+            f"{base}/api/surface/match",
+            {"query": "실버애쉬", "phase": 2, "level": 60, "trust": 100, "top_k": 5},
+        )
+        assert surf_pt["source_point"]["phase"] == 2
+        assert len(surf_pt["matches"]) == 5
+
+        # 5. Stage list & stage detail with 3x3 + 4x3 patterns & danger map
         st_list = _get_json(f"{base}/api/stages?q=1-7&limit=10")
         assert st_list["total"] >= 1
         detail = _get_json(f"{base}/api/stages/1-7")
@@ -62,8 +141,106 @@ def test_api_server_endpoints_end_to_end():
         assert detail["patterns"]["total_patches_3x3"] > 0
         assert detail["patterns"]["total_patches_4x3"] > 0
         assert len(detail["patterns"]["dominant_motifs"]) >= 4
+        assert "danger" in detail["tile_grid"][0][0]
+        assert "threat" in detail["tile_grid"][0][0]
+        assert "exposure" in detail["tile_grid"][0][0]
+        assert isinstance(detail["devices"], list)
+        assert isinstance(detail["tile_info"], dict)
+        assert "immunities" in detail["enemies"][0]
+        assert "abilities" in detail["enemies"][0]
 
-        # 5. Next-operator directional/talent synergy endpoint
+        gallery = _get_json(f"{base}/api/stages-gallery?type=MAIN&page=1&page_size=6")
+        assert gallery["total"] >= 6
+        assert len(gallery["items"]) == 6
+        assert len(gallery["items"][0]["mini_grid"]) >= 1
+
+        # 6. Min-spec, Pattern-only, Custom placement, Battle Sim & Sim Optimize
+        ms = _post_json(
+            f"{base}/api/recommend/min-spec",
+            {"stage_id": "1-7", "target_prob": 0.65, "verify_with_sim": False},
+        )
+        assert ms["stage_code"] == "1-7"
+        assert len(ms["members"]) >= 1
+        assert len(ms["placements"]) >= 1
+        assert len(ms["gates"]) >= 1
+
+        ev_sq = _post_json(
+            f"{base}/api/recommend/evaluate",
+            {"stage_id": "1-7", "squad": ["실버애쉬#S3", "사리아#S1"]},
+        )
+        assert 0.0 <= ev_sq["clear_prob"] <= 1.0
+        assert len(ev_sq["gates"]) >= 1
+
+        man_rng = _post_json(
+            f"{base}/api/placements/manual-range",
+            {
+                "stage_id": "1-7",
+                "char_id": "char_172_svrash",
+                "skill_slot": 3,
+                "row": ms["placements"][0]["row"],
+                "col": ms["placements"][0]["col"],
+                "direction": 0,
+            },
+        )
+        assert len(man_rng["base_range_cells"]) >= 1
+
+        pat = _post_json(
+            f"{base}/api/recommend/pattern-only",
+            {"stage_id": "1-7", "squad_size": 4},
+        )
+        assert pat["stage_code"] == "1-7"
+        assert len(pat["members"]) >= 1
+
+        custom_pl = _post_json(
+            f"{base}/api/placements/recommend",
+            {"stage_id": "1-7", "squad": ["실버애쉬#S3", "사리아#S1"]},
+        )
+        assert len(custom_pl["placements"]) >= 2
+
+        sim_run = _post_json(
+            f"{base}/api/sim/run",
+            {
+                "stage_id": "1-7",
+                "placements": [
+                    {
+                        "char_id": p["char_id"],
+                        "skill_slot": p["skill_slot"],
+                        "row": p["row"],
+                        "col": p["col"],
+                        "direction": p["direction"],
+                    }
+                    for p in custom_pl["placements"]
+                    if not p["is_token"]
+                ],
+            },
+        )
+        assert sim_run["stage_code"] == "1-7"
+        assert len(sim_run["frames"]) >= 1
+
+        sim_opt = _post_json(
+            f"{base}/api/sim/optimize",
+            {
+                "stage_id": "1-7",
+                "max_evals": 6,
+                "placements": [
+                    {
+                        "char_id": p["char_id"],
+                        "skill_slot": p["skill_slot"],
+                        "row": p["row"],
+                        "col": p["col"],
+                        "direction": p["direction"],
+                    }
+                    for p in custom_pl["placements"]
+                    if not p["is_token"]
+                ],
+            },
+        )
+        assert "summary_kr" in sim_opt and len(sim_opt["placements"]) >= 1
+
+        # 7. Active learning queries & Next-op synergy
+        al = _get_json(f"{base}/api/active-learning/queries?stage_id=1-7&top_k=2")
+        assert "items" in al
+
         next_op = _post_json(
             f"{base}/api/synergy/next-op",
             {"stage_id": "7-18", "seeds": ["글래디아#S1"], "top_k": 5},
@@ -72,18 +249,127 @@ def test_api_server_endpoints_end_to_end():
         assert len(next_op["suggestions"]) == 5
         assert any(s["group_id"] == "abyssal" for s in next_op["suggestions"])
 
-        # 6. Min-spec recommendation
-        ms = _post_json(
-            f"{base}/api/recommend/min-spec",
-            {"stage_id": "1-7", "target_prob": 0.65, "verify_with_sim": False},
+        # 8. Records add, list, contributor trust, copilot export/import, delete
+        added = _post_json(
+            f"{base}/api/records/add",
+            {
+                "stage_id": "1-7",
+                "squad": ["실버애쉬#S3"],
+                "placements": [
+                    {
+                        "char_id": custom_pl["placements"][0]["char_id"],
+                        "row": custom_pl["placements"][0]["row"],
+                        "col": custom_pl["placements"][0]["col"],
+                        "direction": custom_pl["placements"][0]["direction"],
+                    }
+                ],
+                "cleared": True,
+                "stars": 3,
+                "notes": "api test",
+            },
         )
-        assert ms["stage_code"] == "1-7"
-        assert len(ms["members"]) >= 1
-        assert len(ms["placements"]) >= 1
+        assert added["ok"] is True
+        rid = added["record_id"]
 
-        # 7. Records endpoint
         recs = _get_json(f"{base}/api/records?limit=10")
-        assert "total" in recs and "items" in recs
+        assert recs["total"] >= 1
+        assert any(r["record_id"] == rid for r in recs["items"])
+        assert "audit" in recs["items"][0]
+        cid = recs["contributors"][0]["contributor_id"]
+
+        b_exp = _post_json(f"{base}/api/records/bundle/export", {"include_all_trusted": True})
+        assert b_exp["ok"] is True and b_exp["record_count"] >= 1
+        b_imp = _post_json(f"{base}/api/records/bundle/import", {"bundle": b_exp["bundle"]})
+        assert b_imp["ok"] is True
+
+        tr_q = _post_json(
+            f"{base}/api/records/trust",
+            {"contributor_id": cid, "action": "quarantine", "reason": "test"},
+        )
+        assert tr_q["status"] == "quarantined"
+        tr_r = _post_json(
+            f"{base}/api/records/trust",
+            {"contributor_id": cid, "action": "restore"},
+        )
+        assert tr_r["status"] == "trusted"
+
+        cop_exp = _post_json(
+            f"{base}/api/copilot/export",
+            {
+                "stage_id": "1-7",
+                "squad": [{"char_id": "char_172_svrash", "skill_slot": 3, "phase": 2, "level": 90}],
+                "placements": [
+                    {
+                        "char_id": "char_172_svrash",
+                        "row": custom_pl["placements"][0]["row"],
+                        "col": custom_pl["placements"][0]["col"],
+                        "direction": 0,
+                    }
+                ],
+            },
+        )
+        assert "opers" in cop_exp and "stage_name" in cop_exp
+
+        cop_imp = _post_json(f"{base}/api/copilot/import", {"copilot": cop_exp})
+        assert cop_imp["ok"] is True
+
+        deleted = _delete_json(f"{base}/api/records/{rid}")
+        assert deleted["ok"] is True
+
+        # 9. Roster get & save
+        ros0 = _get_json(f"{base}/api/roster")
+        assert ros0["owned_count"] == 0
+        ros1 = _post_json(
+            f"{base}/api/roster",
+            {
+                "restrict_to_owned": False,
+                "default_max_level": True,
+                "entries": {
+                    "char_172_svrash": {
+                        "char_id": "char_172_svrash",
+                        "owned": True,
+                        "phase": 2,
+                        "level": 90,
+                    }
+                },
+            },
+        )
+        assert ros1["owned_count"] == 1
+
+        # 10. Roguelike (IS2~6) topics, detail, relics aggregate, draft copilot
+        rl_topics = _get_json(f"{base}/api/roguelike/topics")
+        if rl_topics["topics"]:
+            tid = rl_topics["topics"][0]["topic_id"]
+            rl_det = _get_json(f"{base}/api/roguelike/topic/{tid}")
+            assert rl_det["topic"]["topic_id"] == tid
+            assert len(rl_det["stages"]) >= 1
+            if rl_det["relics"]:
+                agg = _post_json(
+                    f"{base}/api/roguelike/relics/aggregate",
+                    {"topic_id": tid, "relic_ids": [rl_det["relics"][0]["relic_id"]], "ingots": 20},
+                )
+                assert "summary_lines" in agg
+            draft = _post_json(
+                f"{base}/api/roguelike/draft",
+                {
+                    "topic_id": tid,
+                    "stage_ids": [rl_det["stages"][0]["stage_id"]],
+                    "tickets": ["WARRIOR"],
+                    "squad": [],
+                    "hope": 6,
+                    "grade": 0,
+                    "relic_ids": [],
+                    "ingots": 0,
+                    "top_k": 5,
+                },
+            )
+            assert "picks" in draft and len(draft["picks"]) >= 1
+
+        # 11. Live monitor visible windows & unscanned (read-only)
+        wins = _get_json(f"{base}/api/monitor/windows")
+        assert "windows" in wins and isinstance(wins["windows"], list)
+        unsc = _get_json(f"{base}/api/monitor/unscanned?exclude_owned=1")
+        assert "total" in unsc and isinstance(unsc["items"], list)
     finally:
         server.shutdown()
         server.server_close()

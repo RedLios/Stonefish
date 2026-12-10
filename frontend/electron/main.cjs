@@ -59,11 +59,13 @@ async function createMainWindow() {
   const repoRoot = path.resolve(__dirname, "..", "..");
   await ensurePythonApi(repoRoot);
 
+  const iconPath = path.join(repoRoot, "icon", "StonefishIcon.png");
   const win = new BrowserWindow({
     width: 1420,
     height: 880,
     minWidth: 1080,
     minHeight: 700,
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: "#070709",
     titleBarStyle: "hidden",
     titleBarOverlay: {

@@ -24,6 +24,10 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+// ---------------------------------------------------------------------------
+// System & Health
+// ---------------------------------------------------------------------------
+
 export interface HealthResponse {
   ok: boolean;
   mode: string;
@@ -34,6 +38,38 @@ export interface HealthResponse {
   codebook_k_3x3: number;
   codebook_k_4x3: number;
   clear_record_count: number;
+  simplex_trained_samples: number;
+  synergy_trained_samples: number;
+}
+
+export interface SystemBuildResponse {
+  ok: boolean;
+  sync: { updated: boolean; sha: string } | null;
+  operator_count: number;
+  schema_version: string;
+}
+
+export interface PatternRebuildResponse {
+  ok: boolean;
+  stages: number;
+  k: number;
+  k_3x3: number;
+  k_4x3: number;
+}
+
+// ---------------------------------------------------------------------------
+// Operators, Loadouts, Combat, Surface
+// ---------------------------------------------------------------------------
+
+export interface OperatorSkillItem {
+  slot: number;
+  name: string;
+  sp_cost: number;
+  init_sp: number;
+  duration: number;
+  skill_type: string;
+  sp_type: string;
+  description: string;
 }
 
 export interface OperatorItem {
@@ -48,15 +84,56 @@ export interface OperatorItem {
   nation_id: string;
   group_id: string;
   team_id: string;
+  max_phase: number;
+  max_level: number;
   cost: number;
   block_cnt: number;
   max_hp: number;
   atk: number;
   defense: number;
   magic_resistance: number;
-  skills: { slot: number; name: string; sp_cost: number; skill_type: string }[];
+  base_attack_time: number;
+  respawn_time: number;
+  basic_damage_type: string;
+  skills: OperatorSkillItem[];
   talents: { name: string; description: string }[];
   avatar_url: string | null;
+}
+
+export interface OperatorDetail extends OperatorItem {
+  trait_description: string;
+  tags: string[];
+  phases: {
+    phase: number;
+    max_level: number;
+    min_hp: number;
+    max_hp: number;
+    min_atk: number;
+    max_atk: number;
+    min_def: number;
+    max_def: number;
+    cost: number;
+    block_cnt: number;
+  }[];
+  modules: {
+    module_count: number;
+    module_names: string[];
+    bonus_hp: number;
+    bonus_atk: number;
+    bonus_def: number;
+    bonus_res: number;
+    bonus_aspd: number;
+  };
+  tokens: {
+    token_id: string;
+    name: string;
+    kind: string;
+    max_hp: number;
+    atk: number;
+    defense: number;
+    cost: number;
+    block_cnt: number;
+  }[];
 }
 
 export interface LoadoutSummary {
@@ -85,6 +162,86 @@ export interface SimilarLoadoutsResponse {
   })[];
 }
 
+export interface LoadoutCompareResponse {
+  source: LoadoutSummary;
+  target: LoadoutSummary;
+  similarity_full: number;
+  similarity_stats: number;
+  group_similarities: Record<string, number>;
+  feature_diffs: Record<
+    string,
+    { feature: string; a: number; b: number; diff: number }[]
+  >;
+}
+
+export interface CombatEvalSide {
+  loadout: LoadoutSummary;
+  damage_type: string;
+  active_atk: number;
+  attack_interval: number;
+  hit_damage: number;
+  active_single_dps: number;
+  active_multi_dps: number;
+  inactive_single_dps: number;
+  cycle_single_dps: number;
+  cycle_multi_dps: number;
+  combined_cycle_dps: number;
+  uptime: number;
+  first_cast_sec: number;
+  cycle_sec: number;
+  archetype: string;
+}
+
+export interface CombatCompareResponse {
+  enemy: {
+    enemy_def: number;
+    enemy_res: number;
+    fragile_pct: number;
+    elemental_fragile_pct: number;
+  };
+  a: CombatEvalSide;
+  b: CombatEvalSide;
+}
+
+export interface SurfaceMatchItem {
+  source_label: string;
+  target_char_id: string;
+  target_name: string;
+  target_rarity: number;
+  target_profession: string;
+  target_sub_profession: string;
+  target_phase: number;
+  target_level: number;
+  target_trust: number;
+  target_label: string;
+  distance: number;
+  closeness: number;
+  stat_diffs: Record<string, { src: number; dst: number; diff: number }>;
+}
+
+export interface SurfaceCompareResponse {
+  source: OperatorItem;
+  matches: SurfaceMatchItem[];
+}
+
+export interface SurfacePointMatchResponse {
+  source_point: {
+    char_id: string;
+    name: string;
+    rarity: number;
+    phase: number;
+    level: number;
+    trust: number;
+    label: string;
+    stats: Record<string, number>;
+  };
+  matches: SurfaceMatchItem[];
+}
+
+// ---------------------------------------------------------------------------
+// Stages, Placements, Battle Sim, Active Learning
+// ---------------------------------------------------------------------------
+
 export interface StageListItem {
   stage_id: string;
   code: string;
@@ -101,6 +258,9 @@ export interface TileCell {
   buildable_type: string;
   height_type: string;
   passable_mask: string;
+  danger: number;
+  threat: number;
+  exposure: number;
 }
 
 export interface MotifShare {
@@ -115,6 +275,78 @@ export interface MotifShare {
   matched_cells: [number, number][];
 }
 
+export interface StageDevice {
+  device_id: string;
+  alias: string;
+  row: number;
+  col: number;
+  direction: number;
+  hidden: boolean;
+  is_card: boolean;
+}
+
+export interface StageEnemyDetail {
+  enemy_id: string;
+  name: string;
+  description: string;
+  level_type: string;
+  count: number;
+  max_hp: number;
+  atk: number;
+  defense: number;
+  magic_resistance: number;
+  motion: string;
+  apply_way: string;
+  races: string[];
+  damage_types: string[];
+  move_speed: number;
+  base_attack_time: number;
+  mass_level: number;
+  range_radius: number;
+  life_point_reduce: number;
+  deals_arts: boolean;
+  deals_true_damage: boolean;
+  deals_elemental: boolean;
+  gimmick_tags: string[];
+  immunities: string[];
+  sim_notes: string[];
+  abilities: { text: string; text_format: string }[];
+}
+
+export interface RoguelikeStageContext {
+  topic_id: string;
+  theme_short: string;
+  grade: number;
+  floor: number;
+  is_emergency: boolean;
+  is_boss: boolean;
+  all_hp_mult: number;
+  all_atk_mult: number;
+  all_def_mult: number;
+  rule_summaries: string[];
+  relic_summary: string[];
+}
+
+export interface StageGalleryCard {
+  stage_id: string;
+  code: string;
+  name: string;
+  zone_id: string;
+  stage_type: string;
+  danger_level: string;
+  rows: number;
+  cols: number;
+  mini_grid: string[][];
+}
+
+export interface StageGalleryResponse {
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  items: StageGalleryCard[];
+}
+
 export interface StageDetailResponse {
   stage_id: string;
   code: string;
@@ -125,20 +357,12 @@ export interface StageDetailResponse {
   initial_cost: number;
   rows: number;
   cols: number;
+  roguelike_context?: RoguelikeStageContext | null;
   tile_grid: TileCell[][];
   routes_preview: { motion_mode: string; points: [number, number][] }[];
-  enemies: {
-    enemy_id: string;
-    name: string;
-    level_type: string;
-    count: number;
-    max_hp: number;
-    atk: number;
-    defense: number;
-    magic_resistance: number;
-    motion: string;
-    gimmick_tags: string[];
-  }[];
+  devices: StageDevice[];
+  tile_info: Record<string, { name: string; description: string }>;
+  enemies: StageEnemyDetail[];
   enemy_summary: {
     total_enemies: number;
     boss_count: number;
@@ -164,6 +388,174 @@ export interface StageDetailResponse {
     }[];
   };
 }
+
+export interface PlacementHint {
+  char_id: string;
+  name: string;
+  skill_slot: number;
+  row: number;
+  col: number;
+  direction: number;
+  role_tag: string;
+  is_token: boolean;
+  token_name?: string;
+  pre_deployed?: boolean;
+  reason: string;
+  base_range_cells: [number, number][];
+  skill_range_cells?: [number, number][];
+}
+
+export interface RecommendedMember {
+  loadout_id: string;
+  char_id: string;
+  name: string;
+  rarity: number;
+  profession: string;
+  skill_slot: number;
+  phase: number;
+  level: number;
+  role_tag: string;
+  primary_gate_name: string;
+}
+
+export interface SimplexGateEval {
+  gate_idx: number;
+  gate_name: string;
+  demand: number;
+  active: boolean;
+  ratio: number;
+  margin: number;
+  threshold_tau: number;
+}
+
+export interface MinSpecResponse {
+  stage_id: string;
+  stage_code: string;
+  stage_name: string;
+  clear_prob: number;
+  bottleneck_gate_name?: string;
+  bottleneck_margin?: number;
+  gates?: SimplexGateEval[];
+  total_spec_cost: number;
+  sim_verified_stars: number;
+  members: RecommendedMember[];
+  placements: PlacementHint[];
+}
+
+export interface CustomSquadEvalResponse {
+  stage_id: string;
+  stage_code: string;
+  clear_prob: number;
+  uncertainty: number;
+  bottleneck_gate_name: string;
+  bottleneck_margin: number;
+  gates: SimplexGateEval[];
+  placements: PlacementHint[];
+  member_count: number;
+}
+
+export interface PatternOnlyResponse {
+  stage_id: string;
+  stage_code: string;
+  stage_name: string;
+  summary_kr: string;
+  transferred_count: number;
+  top_inferred_axes: [string, number][];
+  members: RecommendedMember[];
+  placements: PlacementHint[];
+}
+
+export interface SimFrameEnemy {
+  col: number;
+  row: number;
+  hp_ratio: number;
+  is_fly: boolean;
+  is_boss: boolean;
+  is_stealth: boolean;
+  name: string;
+}
+
+export interface SimFrameAlly {
+  col: number;
+  row: number;
+  hp_ratio: number;
+  skill_active: boolean;
+  sp_ratio: number;
+  sp_ready: boolean;
+  is_token: boolean;
+  label: string;
+  direction: number;
+}
+
+export interface SimFrame {
+  time_sec: number;
+  dp: number;
+  life_points: number;
+  killed: number;
+  total_enemies: number;
+  deploy_used: number;
+  deploy_limit: number;
+  enemies: SimFrameEnemy[];
+  allies: SimFrameAlly[];
+}
+
+export interface BattleSimResult {
+  stage_id: string;
+  stage_code: string;
+  cleared: boolean;
+  stars: number;
+  life_points_left: number;
+  max_life_points: number;
+  enemies_killed: number;
+  total_enemies: number;
+  leaked_count: number;
+  ally_deaths: number;
+  duration_sec: number;
+  retreats: number;
+  bottleneck_summary_kr: string;
+  events: {
+    time_sec: number;
+    kind: string;
+    actor: string;
+    pos: [number, number];
+    detail: string;
+  }[];
+  frames: SimFrame[];
+}
+
+export interface BattleOptimizeResponse {
+  improved: boolean;
+  initial_stars: number;
+  final_stars: number;
+  evals_used: number;
+  summary_kr: string;
+  placements: PlacementHint[];
+  sim: BattleSimResult;
+}
+
+export interface ActiveLearningQueryItem {
+  query_id: string;
+  stage_id: string;
+  stage_code: string;
+  stage_name: string;
+  probe_kind: string;
+  reason_kr: string;
+  info_gain: number;
+  clear_prob: number;
+  members: {
+    loadout_id: string;
+    char_id: string;
+    name: string;
+    skill_slot: number;
+    rarity: number;
+    role_tag: string;
+  }[];
+  placements: PlacementHint[];
+}
+
+// ---------------------------------------------------------------------------
+// Synergy, Records, Models, Roster
+// ---------------------------------------------------------------------------
 
 export interface NextOpSuggestion {
   loadout_id: string;
@@ -204,39 +596,6 @@ export interface NextOpResponse {
   suggestions: NextOpSuggestion[];
 }
 
-export interface MinSpecResponse {
-  stage_id: string;
-  stage_code: string;
-  stage_name: string;
-  clear_prob: number;
-  total_spec_cost: number;
-  sim_verified_stars: number;
-  members: {
-    loadout_id: string;
-    char_id: string;
-    name: string;
-    rarity: number;
-    profession: string;
-    skill_slot: number;
-    phase: number;
-    level: number;
-    role_tag: string;
-    primary_gate_name: string;
-  }[];
-  placements: {
-    char_id: string;
-    name: string;
-    skill_slot: number;
-    row: number;
-    col: number;
-    direction: number;
-    role_tag: string;
-    is_token: boolean;
-    reason: string;
-    base_range_cells: [number, number][];
-  }[];
-}
-
 export interface RecordsResponse {
   total: number;
   contributors: {
@@ -245,6 +604,8 @@ export interface RecordsResponse {
     status: string;
     record_count: number;
     clear_count: number;
+    fail_count: number;
+    suspect_label: string;
   }[];
   items: {
     record_id: string;
@@ -252,43 +613,609 @@ export interface RecordsResponse {
     stage_code: string;
     cleared: boolean;
     stars: number;
+    challenge_mode: boolean;
+    fail_reason: string;
     source: string;
     contributor_id: string;
     created_at: string;
     notes: string;
     squad: { char_id: string; skill_slot: number; phase: number; level: number }[];
     placement_count: number;
+    audit?: {
+      severity: "ok" | "warn" | "error";
+      badge: string;
+      reasons: string[];
+    };
   }[];
 }
 
+export interface ScannedRosterItemDto {
+  char_id: string;
+  name: string;
+  rarity: number;
+  profession: string;
+  phase: number;
+  level: number;
+  confidence: number;
+  raw_name: string;
+  raw_level: string;
+  phase_uncertain: boolean;
+  warnings: string[];
+  already_owned: boolean;
+}
+
+export interface RosterScanResponse {
+  ok: boolean;
+  engine_used: string;
+  image_count: number;
+  cards_detected: number;
+  warnings: string[];
+  unmatched_texts: string[];
+  items: ScannedRosterItemDto[];
+}
+
+export interface RosterEntry {
+  char_id: string;
+  owned: boolean;
+  phase: number;
+  level: number;
+}
+
+export interface RosterResponse {
+  restrict_to_owned: boolean;
+  default_max_level: boolean;
+  owned_count: number;
+  entries: Record<string, RosterEntry>;
+}
+
+// ---------------------------------------------------------------------------
+// Roguelike (IS2~6)
+// ---------------------------------------------------------------------------
+
+export interface RoguelikeTopicSummary {
+  topic_id: string;
+  short_code: string;
+  name: string;
+  max_grade: number;
+  stage_count: number;
+  relic_count: number;
+}
+
+export interface RoguelikeTopicDetail {
+  topic: {
+    topic_id: string;
+    short_code: string;
+    name: string;
+    max_grade: number;
+  };
+  stages: {
+    stage_id: string;
+    code: string;
+    name: string;
+    floor: number;
+    is_boss: boolean;
+    is_emergency: boolean;
+  }[];
+  relics: {
+    relic_id: string;
+    name: string;
+    usage: string;
+    is_band: boolean;
+    buff_count: number;
+  }[];
+}
+
+export interface RoguelikeRelicAggResponse {
+  relic_names: string[];
+  summary_lines: string[];
+  deploy_limit_bonus: number;
+  initial_dp_bonus: number;
+  global_aspd_add: number;
+}
+
+export interface RoguelikeDraftResponse {
+  topic_name: string;
+  grade: number;
+  available_hope: number;
+  target_stage_codes: string[];
+  baseline_clear_prob: number;
+  baseline_bottleneck_gate: string;
+  relic_summary: string[];
+  picks: {
+    char_id: string;
+    name: string;
+    rarity: number;
+    profession: string;
+    action: string;
+    target_phase: number;
+    skill_label: string;
+    hope_cost: number;
+    new_clear_prob: number;
+    delta_clear_prob: number;
+    reason: string;
+  }[];
+}
+
+// ---------------------------------------------------------------------------
+// Live Monitor (Read-Only)
+// ---------------------------------------------------------------------------
+
+export interface MonitorWindowInfo {
+  hwnd: number;
+  title: string;
+  process_name: string;
+  pid: number;
+  width: number;
+  height: number;
+  is_game_candidate: boolean;
+  label: string;
+}
+
+export interface MonitorDraftDto {
+  draft_id: string;
+  stage_code: string;
+  stage_id: string;
+  cleared: boolean;
+  stars: number;
+  challenge_mode: boolean;
+  squad_count: number;
+  operator_names: string[];
+  placement_count: number;
+  captured_at: string;
+  notes: string;
+}
+
+export interface MonitorCaptureResponse {
+  ok: boolean;
+  status: string;
+  method?: string;
+  screen_kind?: string;
+  screen_kind_kr?: string;
+  message: string;
+  roster_added?: number;
+  roster_updated?: number;
+  can_undo_roster?: boolean;
+  preview_data_url?: string;
+  draft?: MonitorDraftDto | null;
+  drafts?: MonitorDraftDto[];
+}
+
+// ---------------------------------------------------------------------------
+// API Methods
+// ---------------------------------------------------------------------------
+
 export const api = {
+  // System
   health: () => requestJson<HealthResponse>("/api/health"),
-  operators: (q = "", profession = "ALL", limit = 80) =>
-    requestJson<{ total: number; items: OperatorItem[] }>(
-      `/api/operators?q=${encodeURIComponent(q)}&profession=${encodeURIComponent(profession)}&limit=${limit}`
-    ),
+  systemBuild: (sync = false, updateLock = false) =>
+    requestJson<SystemBuildResponse>("/api/system/build", {
+      method: "POST",
+      body: JSON.stringify({ sync, update_lock: updateLock }),
+    }),
+  rebuildCodebook: () =>
+    requestJson<PatternRebuildResponse>("/api/patterns/rebuild", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
+  // Operators & Loadouts & Combat & Surface
+  operators: (q = "", profession = "ALL", limit = 80, rarity?: number) => {
+    const rar = rarity !== undefined ? `&rarity=${rarity}` : "";
+    return requestJson<{ total: number; items: OperatorItem[] }>(
+      `/api/operators?q=${encodeURIComponent(q)}&profession=${encodeURIComponent(profession)}&limit=${limit}${rar}`
+    );
+  },
+  operatorDetail: (query: string) =>
+    requestJson<OperatorDetail>(`/api/operators/${encodeURIComponent(query)}`),
   similarLoadouts: (query: string, skill?: number, topK = 12) => {
     const sk = skill !== undefined ? `&skill=${skill}` : "";
     return requestJson<SimilarLoadoutsResponse>(
       `/api/loadout/similar?query=${encodeURIComponent(query)}${sk}&top_k=${topK}`
     );
   },
+  similarLoadoutsPost: (payload: {
+    query: string;
+    skill_slot?: number;
+    top_k?: number;
+    mode?: string;
+    custom_weights?: Record<string, number>;
+    profession?: string;
+    rarity?: number | null;
+    exclude_same_operator?: boolean;
+  }) =>
+    requestJson<SimilarLoadoutsResponse>("/api/loadout/similar", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  compareLoadouts: (payload: {
+    query_a: string;
+    skill_a?: number;
+    query_b: string;
+    skill_b?: number;
+  }) =>
+    requestJson<LoadoutCompareResponse>("/api/loadout/compare", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  compareCombat: (payload: {
+    query_a: string;
+    skill_a?: number;
+    query_b: string;
+    skill_b?: number;
+    enemy_def: number;
+    enemy_res: number;
+    fragile_pct: number;
+    elemental_fragile_pct: number;
+  }) =>
+    requestJson<CombatCompareResponse>("/api/combat/compare", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  compareSurfaces: (payload: {
+    query: string;
+    top_k?: number;
+    source_phase?: number | null;
+    target_phase?: number | null;
+    profession?: string;
+  }) =>
+    requestJson<SurfaceCompareResponse>("/api/surface/compare", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  matchSurfacePoint: (payload: {
+    query: string;
+    phase: number;
+    level: number;
+    trust: number;
+    top_k?: number;
+    target_phase?: number | null;
+    profession?: string;
+  }) =>
+    requestJson<SurfacePointMatchResponse>("/api/surface/match", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  // Stages, Recommend, Placements, Battle Sim, Active Learning
   stages: (q = "", type = "ALL", limit = 80) =>
     requestJson<{ total: number; items: StageListItem[] }>(
       `/api/stages?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&limit=${limit}`
     ),
-  stageDetail: (stageId: string) =>
-    requestJson<StageDetailResponse>(`/api/stages/${encodeURIComponent(stageId)}`),
+  stagesGallery: (q = "", type = "ALL", page = 1, pageSize = 18) =>
+    requestJson<StageGalleryResponse>(
+      `/api/stages-gallery?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&page=${page}&page_size=${pageSize}`
+    ),
+  stageDetail: (
+    stageId: string,
+    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number }
+  ) => {
+    const params = new URLSearchParams();
+    if (isOpts?.grade) params.set("grade", String(isOpts.grade));
+    if (isOpts?.relicIds?.length) params.set("relics", isOpts.relicIds.join(","));
+    if (isOpts?.ingots) params.set("ingots", String(isOpts.ingots));
+    const qs = params.toString();
+    return requestJson<StageDetailResponse>(
+      `/api/stages/${encodeURIComponent(stageId)}${qs ? `?${qs}` : ""}`
+    );
+  },
+  minSpecRecommend: (
+    stageId: string,
+    targetProb = 0.65,
+    verifyWithSim = false,
+    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number }
+  ) =>
+    requestJson<MinSpecResponse>("/api/recommend/min-spec", {
+      method: "POST",
+      body: JSON.stringify({
+        stage_id: stageId,
+        target_prob: targetProb,
+        verify_with_sim: verifyWithSim,
+        roguelike_grade: isOpts?.grade || 0,
+        roguelike_relic_ids: isOpts?.relicIds || [],
+        roguelike_ingots: isOpts?.ingots || 0,
+      }),
+    }),
+  evaluateCustomSquad: (
+    stageId: string,
+    squad: (string | { char_id: string; skill_slot: number; phase: number; level: number })[],
+    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number }
+  ) =>
+    requestJson<CustomSquadEvalResponse>("/api/recommend/evaluate", {
+      method: "POST",
+      body: JSON.stringify({
+        stage_id: stageId,
+        squad,
+        roguelike_grade: isOpts?.grade || 0,
+        roguelike_relic_ids: isOpts?.relicIds || [],
+        roguelike_ingots: isOpts?.ingots || 0,
+      }),
+    }),
+  manualPlacementRange: (payload: {
+    stage_id: string;
+    char_id: string;
+    skill_slot: number;
+    row: number;
+    col: number;
+    direction: number;
+  }) =>
+    requestJson<PlacementHint>("/api/placements/manual-range", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patternOnlyRecommend: (stageId: string, squadSize = 5) =>
+    requestJson<PatternOnlyResponse>("/api/recommend/pattern-only", {
+      method: "POST",
+      body: JSON.stringify({ stage_id: stageId, squad_size: squadSize }),
+    }),
+  recommendCustomPlacements: (stageId: string, squad: string[]) =>
+    requestJson<{ stage_id: string; placements: PlacementHint[] }>(
+      "/api/placements/recommend",
+      {
+        method: "POST",
+        body: JSON.stringify({ stage_id: stageId, squad }),
+      }
+    ),
+  runBattleSim: (
+    stageId: string,
+    placements: { char_id: string; skill_slot?: number; row: number; col: number; direction: number }[],
+    challengeMode = false,
+    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number }
+  ) =>
+    requestJson<BattleSimResult>("/api/sim/run", {
+      method: "POST",
+      body: JSON.stringify({
+        stage_id: stageId,
+        placements,
+        challenge_mode: challengeMode,
+        roguelike_grade: isOpts?.grade || 0,
+        roguelike_relic_ids: isOpts?.relicIds || [],
+        roguelike_ingots: isOpts?.ingots || 0,
+      }),
+    }),
+  optimizeBattlePlacements: (
+    stageId: string,
+    placements: { char_id: string; skill_slot?: number; row: number; col: number; direction: number }[],
+    maxEvals = 24,
+    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number }
+  ) =>
+    requestJson<BattleOptimizeResponse>("/api/sim/optimize", {
+      method: "POST",
+      body: JSON.stringify({
+        stage_id: stageId,
+        placements,
+        max_evals: maxEvals,
+        roguelike_grade: isOpts?.grade || 0,
+        roguelike_relic_ids: isOpts?.relicIds || [],
+        roguelike_ingots: isOpts?.ingots || 0,
+      }),
+    }),
+  activeLearningQueries: (stageId = "", topK = 5) =>
+    requestJson<{ items: ActiveLearningQueryItem[] }>(
+      `/api/active-learning/queries?stage_id=${encodeURIComponent(stageId)}&top_k=${topK}`
+    ),
+
+  // Synergy & Models
   nextOperators: (stageId: string, seeds: string[], topK = 10) =>
     requestJson<NextOpResponse>("/api/synergy/next-op", {
       method: "POST",
       body: JSON.stringify({ stage_id: stageId, seeds, top_k: topK }),
     }),
-  minSpecRecommend: (stageId: string) =>
-    requestJson<MinSpecResponse>("/api/recommend/min-spec", {
+  trainSynergy: (epochs = 20) =>
+    requestJson<{
+      ok: boolean;
+      epochs: number;
+      records_used: number;
+      masked_samples: number;
+      final_loss: number;
+      top5_recall: number;
+      mrr: number;
+    }>("/api/synergy/train", {
       method: "POST",
-      body: JSON.stringify({ stage_id: stageId, target_prob: 0.65, verify_with_sim: false }),
+      body: JSON.stringify({ epochs }),
     }),
-  records: (limit = 60) => requestJson<RecordsResponse>(`/api/records?limit=${limit}`),
+  trainSimplex: (epochs = 60) =>
+    requestJson<{
+      ok: boolean;
+      epochs: number;
+      real_record_count: number;
+      clear_count: number;
+      fail_count: number;
+      final_loss: number;
+      real_accuracy: number;
+    }>("/api/models/simplex/train", {
+      method: "POST",
+      body: JSON.stringify({ epochs }),
+    }),
+  resetSimplex: () =>
+    requestJson<{ ok: boolean }>("/api/models/simplex/reset", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
+  // Records & Copilot
+  records: (limit = 80) => requestJson<RecordsResponse>(`/api/records?limit=${limit}`),
+  addClearRecord: (payload: {
+    stage_id: string;
+    squad: (string | { char_id: string; skill_slot: number; phase: number; level: number })[];
+    placements?: { char_id: string; row: number; col: number; direction: number }[];
+    cleared: boolean;
+    stars?: number;
+    challenge_mode?: boolean;
+    fail_reason?: string;
+    notes?: string;
+    source?: string;
+  }) =>
+    requestJson<{ ok: boolean; record_id: string }>("/api/records/add", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteClearRecord: (recordId: string) =>
+    requestJson<{ ok: boolean; record_id: string }>(
+      `/api/records/${encodeURIComponent(recordId)}`,
+      { method: "DELETE" }
+    ),
+  updateContributorTrust: (contributorId: string, action: "quarantine" | "restore", reason = "") =>
+    requestJson<{ ok: boolean; contributor_id: string; status: string }>("/api/records/trust", {
+      method: "POST",
+      body: JSON.stringify({ contributor_id: contributorId, action, reason }),
+    }),
+  exportCopilot: (payload: {
+    stage_id: string;
+    squad: { char_id: string; skill_slot: number; phase: number; level: number }[];
+    placements: { char_id: string; row: number; col: number; direction: number }[];
+  }) =>
+    requestJson<Record<string, unknown>>("/api/copilot/export", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  importCopilot: (copilot: Record<string, unknown>) =>
+    requestJson<{
+      ok: boolean;
+      record_id: string;
+      stage_code: string;
+      squad_count: number;
+      placement_count: number;
+    }>("/api/copilot/import", {
+      method: "POST",
+      body: JSON.stringify({ copilot }),
+    }),
+
+  exportRecordsBundle: (includeAllTrusted = true, contributorId?: string) =>
+    requestJson<{ ok: boolean; record_count: number; bundle: Record<string, unknown> }>(
+      "/api/records/bundle/export",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          include_all_trusted: includeAllTrusted,
+          contributor_id: contributorId || "",
+        }),
+      }
+    ),
+  importRecordsBundle: (bundle: Record<string, unknown>) =>
+    requestJson<{
+      ok: boolean;
+      imported_count: number;
+      skipped_duplicates: number;
+      rejected_blocked: number;
+      integrity_verified: boolean;
+      summary_kr: string;
+    }>("/api/records/bundle/import", {
+      method: "POST",
+      body: JSON.stringify({ bundle }),
+    }),
+
+  // Roster & Scanner & Avatars
+  getRoster: () => requestJson<RosterResponse>("/api/roster"),
+  saveRoster: (payload: {
+    restrict_to_owned?: boolean;
+    default_max_level?: boolean;
+    entries?: Record<string, RosterEntry>;
+  }) =>
+    requestJson<RosterResponse>("/api/roster", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  scanRosterImages: (images: { name: string; data_url: string }[]) =>
+    requestJson<RosterScanResponse>("/api/roster/scan-images", {
+      method: "POST",
+      body: JSON.stringify({ images }),
+    }),
+  applyScannedRoster: (
+    items: { char_id: string; phase: number; level: number; confidence?: number }[],
+    replaceOwned = false,
+    enableRestrict = false
+  ) =>
+    requestJson<{ ok: boolean; applied_count: number; roster: RosterResponse }>(
+      "/api/roster/apply-scan",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          items,
+          replace_owned: replaceOwned,
+          enable_restrict: enableRestrict,
+        }),
+      }
+    ),
+  syncAvatars: () =>
+    requestJson<{ ok: boolean; total: number; downloaded: number; skipped: number; failed: number }>(
+      "/api/avatars/sync",
+      { method: "POST", body: JSON.stringify({}) }
+    ),
+
+  // Roguelike (IS2~6)
+  roguelikeTopics: () =>
+    requestJson<{ topics: RoguelikeTopicSummary[] }>("/api/roguelike/topics"),
+  roguelikeTopicDetail: (topicId: string) =>
+    requestJson<RoguelikeTopicDetail>(
+      `/api/roguelike/topic/${encodeURIComponent(topicId)}`
+    ),
+  aggregateRelics: (topicId: string, relicIds: string[], ingots = 0) =>
+    requestJson<RoguelikeRelicAggResponse>("/api/roguelike/relics/aggregate", {
+      method: "POST",
+      body: JSON.stringify({ topic_id: topicId, relic_ids: relicIds, ingots }),
+    }),
+  recommendRoguelikeDraft: (payload: {
+    topic_id: string;
+    stage_ids: string[];
+    tickets: string[];
+    squad: (string | { char_id: string; phase: number; skill_slot: number })[];
+    hope: number;
+    grade: number;
+    relic_ids: string[];
+    ingots: number;
+    top_k?: number;
+  }) =>
+    requestJson<RoguelikeDraftResponse>("/api/roguelike/draft", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  // Live Monitor
+  monitorWindows: () =>
+    requestJson<{ windows: MonitorWindowInfo[] }>("/api/monitor/windows"),
+  monitorCapture: (
+    hwnd: number,
+    opts?: {
+      prefer_gpu_compat?: boolean;
+      force_analyze?: boolean;
+      enable_roster_watch?: boolean;
+      enable_battle_watch?: boolean;
+      auto_save_roster?: boolean;
+    }
+  ) =>
+    requestJson<MonitorCaptureResponse>("/api/monitor/capture", {
+      method: "POST",
+      body: JSON.stringify({ hwnd, ...opts }),
+    }),
+  monitorUndoRoster: () =>
+    requestJson<{ ok: boolean; message?: string }>("/api/monitor/undo-roster", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  monitorSaveDraft: (payload?: {
+    draft_id?: string;
+    stage_code?: string;
+    cleared?: boolean;
+    stars?: number;
+    challenge_mode?: boolean;
+    notes?: string;
+  }) =>
+    requestJson<{ ok: boolean; record_id: string; stage_code: string }>(
+      "/api/monitor/save-draft",
+      {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+      }
+    ),
+  monitorDiscardDraft: (draftId = "") =>
+    requestJson<{ ok: boolean; removed: number }>("/api/monitor/discard-draft", {
+      method: "POST",
+      body: JSON.stringify({ draft_id: draftId }),
+    }),
+  monitorUnscanned: (excludeOwned = true) =>
+    requestJson<{ total: number; items: OperatorItem[] }>(
+      `/api/monitor/unscanned?exclude_owned=${excludeOwned ? "1" : "0"}`
+    ),
+
   assetUrl: (rel: string | null) => (rel ? `${API_BASE}${rel}` : null),
 };

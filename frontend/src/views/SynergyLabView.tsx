@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { api, type NextOpResponse, type OperatorItem, type StageListItem } from "../api/client";
 
-export const SynergyLabView: React.FC = () => {
+interface Props {
+  onSendToMap?: (stageId: string, squadSpecs: string[]) => void;
+}
+
+export const SynergyLabView: React.FC<Props> = ({ onSendToMap }) => {
   const [stageQuery, setStageQuery] = useState("7-18");
   const [stages, setStages] = useState<StageListItem[]>([]);
   const [stageId, setStageId] = useState("main_07-18");
@@ -12,7 +16,8 @@ export const SynergyLabView: React.FC = () => {
 
   const [result, setResult] = useState<NextOpResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [training, setTraining] = useState(false);
+  const [banner, setBanner] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   useEffect(() => {
     api
@@ -32,14 +37,13 @@ export const SynergyLabView: React.FC = () => {
     if (!stageId) return;
     let alive = true;
     setLoading(true);
-    setError("");
     api
       .nextOperators(stageId, seeds, 12)
       .then((res) => {
         if (alive) setResult(res);
       })
       .catch((e) => {
-        if (alive) setError(String(e));
+        if (alive) setBanner({ kind: "error", text: String(e) });
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -58,6 +62,22 @@ export const SynergyLabView: React.FC = () => {
 
   const removeSeed = (spec: string) => {
     setSeeds(seeds.filter((s) => s !== spec));
+  };
+
+  const handleTrainSynergy = async () => {
+    setTraining(true);
+    setBanner(null);
+    try {
+      const res = await api.trainSynergy(20);
+      setBanner({
+        kind: "ok",
+        text: `시너지 트랜스포머 학습 완료 (기록 ${res.records_used}건 · 샘플 ${res.masked_samples}개 · Top-5 ${(res.top5_recall * 100).toFixed(1)}% · MRR ${res.mrr.toFixed(3)})`,
+      });
+    } catch (e) {
+      setBanner({ kind: "error", text: String(e) });
+    } finally {
+      setTraining(false);
+    }
   };
 
   return (
@@ -92,15 +112,21 @@ export const SynergyLabView: React.FC = () => {
         <div>
           <div className="panel-heading" style={{ marginBottom: 6 }}>
             <h3 className="panel-title">2. 시드 편성 ({seeds.length}/12)</h3>
-            {seeds.length > 0 && (
-              <button
-                className="crystal-btn"
-                style={{ padding: "3px 8px", fontSize: 11 }}
-                onClick={() => setSeeds([])}
-              >
-                초기화
-              </button>
-            )}
+            <div style={{ display: "flex", gap: 4 }}>
+              {seeds.length > 0 && onSendToMap && (
+                <button
+                  className="crystal-btn sm primary"
+                  onClick={() => onSendToMap(stageId, seeds)}
+                >
+                  맵/시뮬로 보내기
+                </button>
+              )}
+              {seeds.length > 0 && (
+                <button className="crystal-btn sm" onClick={() => setSeeds([])}>
+                  초기화
+                </button>
+              )}
+            </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
             {seeds.length === 0 ? (
@@ -157,19 +183,26 @@ export const SynergyLabView: React.FC = () => {
       <div className="crystal-panel scroll-col" style={{ gap: 10 }}>
         <div className="panel-heading" style={{ marginBottom: 0 }}>
           <div>
-            <h3 className="panel-title">
-              방향·거리 & 재능·특성 시너지 다음 오퍼레이터 추론
-            </h3>
+            <h3 className="panel-title">방향·거리 & 재능·특성 시너지 다음 오퍼레이터 추론</h3>
             <div className="panel-sub">
               {result
                 ? `[${result.stage_code}] ${result.stage_name} — 3×3·4×3 맵 패턴 + 적 위협 + 진영/재능/SP/특성 셀프-어텐션`
                 : "스테이지와 시드 편성을 불러오는 중..."}
             </div>
           </div>
-          {loading && <span className="crystal-pill">추론 중...</span>}
+          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            {loading && <span className="crystal-pill">추론 중...</span>}
+            <button
+              className="crystal-btn sm"
+              disabled={training}
+              onClick={handleTrainSynergy}
+            >
+              {training ? "학습 중..." : "시너지 모델 학습"}
+            </button>
+          </div>
         </div>
 
-        {error && <div style={{ color: "#fb7185" }}>오류: {error}</div>}
+        {banner && <div className={`status-banner ${banner.kind}`}>{banner.text}</div>}
 
         <div className="scroll-list">
           {result?.suggestions.map((s, idx) => (
@@ -188,10 +221,11 @@ export const SynergyLabView: React.FC = () => {
                       display: "inline-flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      background: idx < 3 ? "linear-gradient(135deg,#fef08a,#ca8a04)" : "#1f1d16",
+                      background:
+                        idx < 3 ? "linear-gradient(135deg,#fef08a,#ca8a04)" : "#1f1d16",
                       color: idx < 3 ? "#09090c" : "#fde047",
                       fontWeight: 800,
-                      borderRadius: 2,
+                      borderRadius: 0,
                       fontSize: 12,
                     }}
                   >
@@ -218,7 +252,7 @@ export const SynergyLabView: React.FC = () => {
                 </div>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
                     <span style={{ color: "#a8a29e" }}>재능·진영 시너지</span>
@@ -235,7 +269,21 @@ export const SynergyLabView: React.FC = () => {
                 </div>
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
-                    <span style={{ color: "#a8a29e" }}>스테이지 부족 축 보완</span>
+                    <span style={{ color: "#a8a29e" }}>방향·거리 공간</span>
+                    <span style={{ color: "#fde047", fontWeight: 700 }}>
+                      {s.spatial_synergy_score.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="bar-track" style={{ marginTop: 3 }}>
+                    <div
+                      className="bar-fill"
+                      style={{ width: `${Math.min(100, (s.spatial_synergy_score / 1.5) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
+                    <span style={{ color: "#a8a29e" }}>스테이지 부족 보완</span>
                     <span style={{ color: "#fef9c3", fontWeight: 700 }}>
                       {s.stage_gap_score.toFixed(2)}
                     </span>

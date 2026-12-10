@@ -1,25 +1,31 @@
 :root {
-  --bg-void: #070709;
-  --bg-base: #0b0b0f;
-  --bg-surface: rgba(18, 18, 24, 0.86);
-  --bg-surface-strong: rgba(24, 23, 29, 0.94);
-  --border-subtle: rgba(250, 204, 21, 0.16);
-  --border-strong: rgba(250, 204, 21, 0.42);
+  --bg-void: #08090b;
+  --bg-base: #0d0e12;
+  --bg-surface: #121419;
+  --bg-surface-strong: #181a21;
+  --bg-elevated: #1e212a;
+  --border-subtle: rgba(255, 255, 255, 0.10);
+  --border-gold: rgba(250, 204, 21, 0.28);
+  --border-strong: rgba(250, 204, 21, 0.65);
   --gold-gleam: #fef9c3;
   --gold-light: #fde047;
   --gold-primary: #facc15;
   --gold-mid: #eab308;
   --gold-deep: #ca8a04;
-  --text-primary: #fafaf9;
-  --text-body: #e7e5e4;
-  --text-muted: #a8a29e;
-  --text-dim: #78716c;
+  --prts-cyan: #38bdf8;
+  --text-primary: #f8fafc;
+  --text-body: #e2e8f0;
+  --text-muted: #94a3b8;
+  --text-dim: #64748b;
   --success: #4ade80;
-  --danger: #fb7185;
+  --danger: #f43f5e;
+  --font-tech: "Bahnschrift", "DIN Alternate", "Pretendard", "Malgun Gothic", "Segoe UI", sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
 }
 
 * {
   box-sizing: border-box;
+  border-radius: 0;
 }
 
 html,
@@ -31,45 +37,53 @@ body,
   width: 100%;
   background-color: var(--bg-void);
   color: var(--text-body);
-  font-family: "Malgun Gothic", "Pretendard", "Segoe UI", system-ui, sans-serif;
+  font-family: "Pretendard", "Malgun Gothic", "Segoe UI", system-ui, sans-serif;
   font-size: 13px;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
 
-/* Ambient Originium Crystal Backdrop */
+/* Arknights PRTS Terminal Shell */
 .crystal-app {
   display: flex;
   flex-direction: column;
   height: 100vh;
   background:
-    radial-gradient(circle at 12% 10%, rgba(250, 204, 21, 0.10), transparent 36%),
-    radial-gradient(circle at 88% 85%, rgba(202, 138, 4, 0.09), transparent 40%),
-    linear-gradient(135deg, #070709 0%, #0d0d12 52%, #110f0a 100%);
+    linear-gradient(180deg, #0b0c10 0%, #08090b 100%);
   position: relative;
 }
 
+/* Subtle Blueprint Grid Overlay */
 .crystal-app::before {
   content: "";
   position: fixed;
   inset: 0;
   pointer-events: none;
   background-image:
-    linear-gradient(rgba(250, 204, 21, 0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(250, 204, 21, 0.03) 1px, transparent 1px);
-  background-size: 42px 42px;
-  mask-image: radial-gradient(circle at 50% 30%, black 35%, transparent 90%);
+    linear-gradient(rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
+  background-size: 36px 36px;
+  z-index: 0;
 }
 
-/* Custom Titlebar / Top Crystal Header */
+/* Top PRTS Tactical Header with 2px Originium Signal Rail & 45-deg Pinstripes */
 .crystal-topbar {
   height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 148px 0 18px;
-  background: linear-gradient(90deg, rgba(16, 15, 20, 0.96), rgba(11, 11, 15, 0.95) 60%, rgba(30, 24, 10, 0.92));
-  border-bottom: 1px solid rgba(250, 204, 21, 0.28);
+  padding: 0 14px;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(250, 204, 21, 0.03) 0px,
+      rgba(250, 204, 21, 0.03) 4px,
+      transparent 4px,
+      transparent 10px
+    ),
+    linear-gradient(90deg, #12141a 0%, #0d0e13 55%, #16140c 100%);
+  border-top: 2px solid var(--gold-primary);
+  border-bottom: 1px solid rgba(250, 204, 21, 0.34);
   -webkit-app-region: drag;
   z-index: 20;
   flex-shrink: 0;
@@ -81,59 +95,70 @@ body,
   gap: 10px;
 }
 
-.crystal-diamond {
-  width: 16px;
-  height: 16px;
-  transform: rotate(45deg);
-  background: linear-gradient(135deg, #fef9c3 0%, #facc15 48%, #a16207 100%);
-  box-shadow: 0 0 14px rgba(250, 204, 21, 0.65);
-  border: 1px solid #ffffff;
+/* Stonefish Official Brand Logo */
+.brand-logo {
+  width: 28px;
+  height: 28px;
+  display: block;
+  object-fit: contain;
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  background: #1a1a1a;
+  flex-shrink: 0;
 }
 
 .brand-title {
-  font-size: 15px;
+  font-family: var(--font-tech);
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.4px;
-  color: var(--gold-light);
-  text-shadow: 0 0 16px rgba(250, 204, 21, 0.35);
+  letter-spacing: 2.4px;
+  color: var(--text-primary);
 }
 
 .brand-sub {
-  font-size: 11px;
-  color: var(--text-muted);
-  letter-spacing: 0.4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--gold-primary);
+  letter-spacing: 1px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(250, 204, 21, 0.35);
 }
 
 .topbar-badges {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   -webkit-app-region: no-drag;
 }
 
+/* Sharp Chamfered PRTS Telemetry Pills */
 .crystal-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   padding: 3px 9px;
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
   font-weight: 700;
-  color: var(--gold-gleam);
+  letter-spacing: 0.5px;
+  color: var(--gold-light);
   background: rgba(250, 204, 21, 0.10);
-  border: 1px solid rgba(250, 204, 21, 0.34);
-  border-radius: 2px;
+  border: 1px solid rgba(250, 204, 21, 0.42);
+  border-left: 3px solid var(--gold-primary);
+  border-radius: 0;
 }
 
 .crystal-pill.safe {
-  color: #bbf7d0;
-  background: rgba(74, 222, 128, 0.10);
-  border-color: rgba(74, 222, 128, 0.35);
+  color: #86efac;
+  background: rgba(74, 222, 128, 0.08);
+  border-color: rgba(74, 222, 128, 0.38);
+  border-left: 3px solid #4ade80;
 }
 
 .crystal-pill.offline {
-  color: #fecdd3;
-  background: rgba(251, 113, 133, 0.12);
-  border-color: rgba(251, 113, 133, 0.4);
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.12);
+  border-color: rgba(244, 63, 94, 0.45);
+  border-left: 3px solid #f43f5e;
 }
 
 /* Main Body Layout */
@@ -145,66 +170,105 @@ body,
   z-index: 1;
 }
 
-/* Left Crystal Navigation Rail */
+/* Left Rhodes Island PRTS Navigation Rail */
 .crystal-sidebar {
-  width: 210px;
+  width: 214px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  padding: 14px 10px;
-  gap: 6px;
-  background: linear-gradient(180deg, rgba(14, 14, 18, 0.92), rgba(9, 9, 12, 0.96));
-  border-right: 1px solid var(--border-subtle);
-  backdrop-filter: blur(14px);
+  padding: 0;
+  gap: 0;
+  background: #0c0d11;
+  border-right: 1px solid rgba(250, 204, 21, 0.22);
 }
 
 .nav-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 1.4px;
+  letter-spacing: 1.5px;
   color: var(--text-dim);
-  padding: 6px 10px 4px;
+  padding: 9px 12px 7px;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.025) 0px,
+      rgba(255, 255, 255, 0.025) 3px,
+      transparent 3px,
+      transparent 7px
+    );
+  border-bottom: 1px solid var(--border-subtle);
   text-transform: uppercase;
 }
 
 .nav-btn {
   display: flex;
-  flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
+  gap: 9px;
   width: 100%;
   padding: 10px 12px;
-  border: 1px solid transparent;
-  border-left: 2px solid transparent;
-  border-radius: 3px;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-left: 3px solid transparent;
+  border-radius: 0;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   text-align: left;
-  transition: all 140ms ease;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .nav-btn:hover {
-  background: rgba(250, 204, 21, 0.07);
-  color: var(--gold-gleam);
-  border-color: rgba(250, 204, 21, 0.22);
+  background: rgba(250, 204, 21, 0.06);
+  color: var(--text-primary);
+  border-left-color: rgba(250, 204, 21, 0.45);
 }
 
 .nav-btn.active {
-  background: linear-gradient(90deg, rgba(250, 204, 21, 0.18), rgba(202, 138, 4, 0.05));
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(250, 204, 21, 0.07) 0px,
+      rgba(250, 204, 21, 0.07) 4px,
+      transparent 4px,
+      transparent 10px
+    ),
+    linear-gradient(90deg, rgba(250, 204, 21, 0.16), rgba(250, 204, 21, 0.02));
   color: var(--gold-light);
-  border-color: rgba(250, 204, 21, 0.35);
   border-left: 3px solid var(--gold-primary);
-  box-shadow: inset 0 1px 0 rgba(254, 249, 195, 0.14);
+}
+
+.nav-btn-index {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--text-dim);
+  padding-top: 2px;
+  min-width: 18px;
+}
+
+.nav-btn.active .nav-btn-index {
+  color: var(--gold-primary);
+}
+
+.nav-btn-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .nav-btn-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
+  letter-spacing: 0.2px;
 }
 
 .nav-btn-desc {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--text-dim);
 }
 
@@ -214,38 +278,46 @@ body,
 
 .sidebar-footer {
   margin-top: auto;
-  padding: 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 3px;
-  background: rgba(250, 204, 21, 0.04);
-  font-size: 11px;
+  padding: 10px 12px;
+  border-top: 1px solid rgba(250, 204, 21, 0.24);
+  border-radius: 0;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(250, 204, 21, 0.03) 0px,
+      rgba(250, 204, 21, 0.03) 3px,
+      transparent 3px,
+      transparent 8px
+    ),
+    #0a0b0e;
+  font-size: 10.5px;
   color: var(--text-muted);
   line-height: 1.45;
 }
 
-/* Content Stage */
+/* Content Stage — Edge-to-Edge Zero Outer Padding */
 .crystal-main {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 14px 16px;
-  overflow: auto;
+  padding: 0;
+  overflow: hidden;
 }
 
-/* Glassmorphic Obsidian Crystal Panel */
+/* Flush Tactical Module Panel */
 .crystal-panel {
-  background: linear-gradient(
-    140deg,
-    rgba(23, 22, 28, 0.88) 0%,
-    rgba(12, 12, 16, 0.94) 55%,
-    rgba(28, 22, 10, 0.84) 100%
-  );
-  border: 1px solid var(--border-subtle);
-  border-top: 1px solid rgba(254, 240, 138, 0.26);
-  border-radius: 4px;
-  backdrop-filter: blur(14px);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  padding: 14px;
+  background: linear-gradient(180deg, rgba(20, 22, 28, 0.96) 0%, rgba(12, 13, 17, 0.98) 100%);
+  border: none;
+  border-right: 1px solid rgba(255, 255, 255, 0.09);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 10px 12px;
+}
+
+.split-2 > .crystal-panel:last-child,
+.split-3 > .crystal-panel:last-child {
+  border-right: none;
 }
 
 .panel-heading {
@@ -253,83 +325,137 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .panel-title {
   margin: 0;
+  font-family: var(--font-tech);
   font-size: 14px;
   font-weight: 800;
-  color: var(--gold-light);
-  letter-spacing: 0.3px;
+  color: var(--text-primary);
+  letter-spacing: 0.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.panel-title::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 12px;
+  background: var(--gold-primary);
+  flex-shrink: 0;
 }
 
 .panel-sub {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
-/* Controls */
+/* Sharp PRTS Terminal Inputs & Selects */
 .crystal-input,
 .crystal-select {
-  background: rgba(11, 11, 15, 0.92);
+  background: #090a0d;
   color: var(--text-primary);
-  border: 1px solid rgba(250, 204, 21, 0.24);
-  border-radius: 3px;
-  padding: 7px 10px;
-  font-size: 12.5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-bottom: 1px solid rgba(250, 204, 21, 0.35);
+  border-radius: 0;
+  padding: 6px 9px;
+  font-size: 12px;
   outline: none;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color 120ms ease, background 120ms ease;
 }
 
 .crystal-input:focus,
 .crystal-select:focus {
   border-color: var(--gold-primary);
-  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.16);
+  background: #0e1016;
+  box-shadow: inset 0 -1px 0 var(--gold-primary);
 }
 
+/* Angular Machined Arknights Buttons (45-deg corner cut, ZERO radius) */
 .crystal-btn {
-  padding: 7px 13px;
-  border-radius: 3px;
-  border: 1px solid rgba(250, 204, 21, 0.3);
-  background: linear-gradient(180deg, #211f27 0%, #141318 100%);
+  padding: 6px 12px;
+  border-radius: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-left: 2px solid rgba(250, 204, 21, 0.55);
+  background: #171920;
   color: var(--text-primary);
-  font-size: 12px;
+  font-family: var(--font-tech);
+  font-size: 11.5px;
   font-weight: 700;
+  letter-spacing: 0.3px;
   cursor: pointer;
-  transition: all 140ms ease;
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
 }
 
 .crystal-btn:hover {
   border-color: var(--gold-primary);
-  color: var(--gold-gleam);
-  background: linear-gradient(135deg, #2d2612, #1b170d);
+  color: var(--gold-light);
+  background: #23221a;
 }
 
 .crystal-btn.primary {
-  background: linear-gradient(135deg, #fef08a 0%, #facc15 45%, #ca8a04 100%);
-  color: #09090c;
-  border: 1px solid #fef9c3;
+  background: var(--gold-primary);
+  color: #08090b;
+  border: 1px solid var(--gold-light);
+  border-left: 2px solid #ffffff;
   clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
   font-weight: 800;
-  box-shadow: 0 0 18px rgba(250, 204, 21, 0.26);
 }
 
 .crystal-btn.primary:hover {
-  filter: brightness(1.08);
-  box-shadow: 0 0 24px rgba(250, 204, 21, 0.42);
+  background: var(--gold-light);
+  color: #08090b;
+}
+
+.crystal-btn.danger {
+  border-color: rgba(244, 63, 94, 0.6);
+  border-left: 2px solid #f43f5e;
+  color: #fda4af;
+  background: rgba(136, 19, 55, 0.36);
+}
+
+.crystal-btn.danger:hover {
+  border-color: #f43f5e;
+  background: rgba(159, 18, 57, 0.55);
+  color: #fff1f2;
+}
+
+.crystal-btn.success {
+  border-color: rgba(74, 222, 128, 0.55);
+  border-left: 2px solid #4ade80;
+  color: #bbf7d0;
+  background: rgba(20, 83, 45, 0.40);
+}
+
+.crystal-btn.success:hover {
+  border-color: #4ade80;
+  background: rgba(22, 101, 52, 0.55);
+  color: #f0fdf4;
+}
+
+.crystal-btn.sm {
+  padding: 4px 8px;
+  font-size: 11px;
+  clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%);
 }
 
 .crystal-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.38;
   cursor: not-allowed;
 }
 
-/* Grid helpers */
+/* Grid helpers — Flush Edge-to-Edge Split Panes */
 .split-2 {
   display: grid;
   grid-template-columns: 310px 1fr;
-  gap: 14px;
+  gap: 0;
   height: 100%;
   min-height: 0;
 }
@@ -337,7 +463,7 @@ body,
 .split-3 {
   display: grid;
   grid-template-columns: 260px 1fr 330px;
-  gap: 12px;
+  gap: 0;
   height: 100%;
   min-height: 0;
 }
@@ -355,107 +481,300 @@ body,
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-right: 3px;
+  gap: 4px;
+  padding-right: 2px;
 }
 
-/* Custom gold scrollbar */
+/* Sharp Industrial Scrollbar */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0a0a0d;
+  background: #090a0d;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(250, 204, 21, 0.26);
-  border-radius: 3px;
+  background: rgba(250, 204, 21, 0.28);
+  border-radius: 0;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(250, 204, 21, 0.55);
+  background: var(--gold-primary);
 }
 
-/* List Items & Cards */
+/* Stark Tactical List Cards (Zero Radius, Left Signal Bar) */
 .list-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px;
-  border-radius: 3px;
-  border: 1px solid rgba(250, 204, 21, 0.14);
-  background: rgba(15, 15, 20, 0.78);
+  padding: 7px 10px;
+  border-radius: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-left: 2px solid rgba(255, 255, 255, 0.16);
+  background: rgba(16, 18, 24, 0.90);
   cursor: pointer;
-  transition: all 120ms ease;
+  transition: background 110ms ease, border-color 110ms ease;
 }
 
 .list-card:hover {
-  border-color: rgba(250, 204, 21, 0.48);
-  background: rgba(34, 28, 12, 0.65);
+  border-color: rgba(250, 204, 21, 0.40);
+  border-left-color: var(--gold-primary);
+  background: rgba(34, 30, 16, 0.72);
 }
 
 .list-card.selected {
-  border-color: var(--gold-primary);
-  background: linear-gradient(90deg, rgba(250, 204, 21, 0.20), rgba(20, 18, 12, 0.85));
+  border-color: rgba(250, 204, 21, 0.55);
+  border-left: 3px solid var(--gold-primary);
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(250, 204, 21, 0.05) 0px,
+      rgba(250, 204, 21, 0.05) 4px,
+      transparent 4px,
+      transparent 10px
+    ),
+    linear-gradient(90deg, rgba(250, 204, 21, 0.16), rgba(18, 19, 24, 0.94));
 }
 
 .rarity-6 { color: #fb923c; font-weight: 800; }
 .rarity-5 { color: #fde047; font-weight: 700; }
 .rarity-4 { color: #c084fc; font-weight: 700; }
-.rarity-3 { color: #60a5fa; font-weight: 700; }
+.rarity-3 { color: #38bdf8; font-weight: 700; }
 
+/* Sharp Rectangular Micro-Tags */
 .tag-chip {
   display: inline-flex;
   align-items: center;
-  padding: 2px 7px;
-  font-size: 10.5px;
+  padding: 2px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
   font-weight: 700;
-  border-radius: 2px;
-  background: rgba(250, 204, 21, 0.12);
-  border: 1px solid rgba(250, 204, 21, 0.30);
+  border-radius: 0;
+  background: rgba(250, 204, 21, 0.10);
+  border: 1px solid rgba(250, 204, 21, 0.34);
   color: var(--gold-gleam);
 }
 
 .tag-chip.scale-4x3 {
-  background: rgba(251, 146, 60, 0.16);
-  border-color: rgba(251, 146, 60, 0.45);
+  background: rgba(251, 146, 60, 0.14);
+  border-color: rgba(251, 146, 60, 0.55);
   color: #fed7aa;
 }
 
+/* Crisp Segmented Telemetry Bar */
 .bar-track {
-  height: 7px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(250, 204, 21, 0.16);
-  border-radius: 2px;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 0;
   overflow: hidden;
 }
 
 .bar-fill {
   height: 100%;
-  background: linear-gradient(90deg, #a16207, #facc15 65%, #fef08a);
+  background: linear-gradient(90deg, #ca8a04, #facc15 70%, #fef08a);
 }
 
+/* PRTS Telemetry KPI Blocks */
 .stat-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+  gap: 0;
+  border-bottom: 1px solid rgba(250, 204, 21, 0.24);
 }
 
 .stat-box {
+  position: relative;
   padding: 8px 10px;
-  background: rgba(12, 12, 16, 0.85);
-  border: 1px solid rgba(250, 204, 21, 0.18);
-  border-radius: 3px;
+  background: #0d0f14;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-top: 2px solid rgba(250, 204, 21, 0.35);
+  border-radius: 0;
+}
+
+.stat-grid > .stat-box {
+  border: none;
+  border-right: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.stat-grid > .stat-box:last-child {
+  border-right: none;
 }
 
 .stat-label {
-  font-size: 10.5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
   color: var(--text-muted);
 }
 
 .stat-value {
-  font-size: 16px;
+  font-family: var(--font-tech);
+  font-size: 17px;
   font-weight: 800;
+  font-variant-numeric: tabular-nums;
   color: var(--gold-light);
   margin-top: 2px;
+}
+
+/* Brutalist Arknights Sub-Tab Strip */
+.subtab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  border-bottom: 1px solid rgba(250, 204, 21, 0.28);
+  padding-bottom: 0;
+}
+
+.subtab-btn {
+  padding: 6px 12px;
+  font-family: var(--font-tech);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  border-radius: 0;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-bottom: 2px solid transparent;
+  background: #101218;
+  color: var(--text-muted);
+  cursor: pointer;
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+  transition: all 110ms ease;
+}
+
+.subtab-btn:hover {
+  color: var(--text-primary);
+  background: #191c25;
+}
+
+.subtab-btn.active {
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(250, 204, 21, 0.08) 0px,
+      rgba(250, 204, 21, 0.08) 3px,
+      transparent 3px,
+      transparent 8px
+    ),
+    #1c1a10;
+  color: var(--gold-light);
+  border-color: rgba(250, 204, 21, 0.45);
+  border-bottom: 2px solid var(--gold-primary);
+}
+
+.crystal-range {
+  accent-color: var(--gold-primary);
+  cursor: pointer;
+}
+
+/* Crisp Technical Data Table */
+.crystal-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.crystal-table th {
+  text-align: left;
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--gold-light);
+  border-bottom: 2px solid rgba(250, 204, 21, 0.45);
+  background: rgba(250, 204, 21, 0.06);
+}
+
+.crystal-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  color: var(--text-body);
+}
+
+.crystal-table tr:hover td {
+  background: rgba(250, 204, 21, 0.06);
+}
+
+.crystal-textarea {
+  background: #090a0d;
+  color: var(--text-primary);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-bottom: 1px solid rgba(250, 204, 21, 0.35);
+  border-radius: 0;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  resize: vertical;
+  outline: none;
+}
+
+.crystal-textarea:focus {
+  border-color: var(--gold-primary);
+}
+
+.crystal-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-body);
+  cursor: pointer;
+  user-select: none;
+}
+
+.crystal-check input {
+  accent-color: var(--gold-primary);
+}
+
+/* Hazard-Accented PRTS Status Banners */
+.status-banner {
+  padding: 6px 10px;
+  border-radius: 0;
+  font-size: 11.5px;
+  border: 1px solid rgba(250, 204, 21, 0.36);
+  border-left: 4px solid var(--gold-primary);
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(250, 204, 21, 0.05) 0px,
+      rgba(250, 204, 21, 0.05) 4px,
+      transparent 4px,
+      transparent 10px
+    ),
+    rgba(24, 21, 10, 0.85);
+  color: var(--gold-gleam);
+}
+
+.status-banner.error {
+  border-color: rgba(244, 63, 94, 0.45);
+  border-left: 4px solid #f43f5e;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(244, 63, 94, 0.07) 0px,
+      rgba(244, 63, 94, 0.07) 4px,
+      transparent 4px,
+      transparent 10px
+    ),
+    rgba(35, 10, 16, 0.88);
+  color: #fda4af;
+}
+
+.status-banner.ok {
+  border-color: rgba(74, 222, 128, 0.42);
+  border-left: 4px solid #4ade80;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(74, 222, 128, 0.05) 0px,
+      rgba(74, 222, 128, 0.05) 4px,
+      transparent 4px,
+      transparent 10px
+    ),
+    rgba(10, 28, 18, 0.88);
+  color: #bbf7d0;
 }

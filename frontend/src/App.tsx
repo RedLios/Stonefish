@@ -1,17 +1,33 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { api, type HealthResponse } from "./api/client";
-import { MapViewerView } from "./views/MapViewerView";
+import { LiveMonitorView } from "./views/LiveMonitorView";
+import { MapViewerView, type IncomingIsContext } from "./views/MapViewerView";
 import { OperatorLabView } from "./views/OperatorLabView";
 import { RecordsView } from "./views/RecordsView";
+import { RoguelikeView } from "./views/RoguelikeView";
+import { RosterView } from "./views/RosterView";
+import { SurfaceLabView } from "./views/SurfaceLabView";
 import { SynergyLabView } from "./views/SynergyLabView";
 
-type TabId = "map" | "synergy" | "operator" | "records";
+type TabId =
+  | "map"
+  | "synergy"
+  | "operator"
+  | "surface"
+  | "roguelike"
+  | "monitor"
+  | "roster"
+  | "records";
 
 const NAV_ITEMS: { id: TabId; title: string; desc: string }[] = [
-  { id: "map", title: "3D/전술 맵 뷰어", desc: "3×3·4×3 패턴 · 타일 코멘트" },
+  { id: "map", title: "3D/전술 맵 · 시뮬", desc: "패턴 · 위험도 · 전투시뮬" },
   { id: "synergy", title: "시너지 편성 랩", desc: "방향·거리·재능 연쇄 추론" },
-  { id: "operator", title: "오퍼레이터 분석", desc: "5축 로드아웃 유사도·DPS" },
-  { id: "records", title: "클리어 데이터 · Safe", desc: "샤드 기록 · 코드북 현황" },
+  { id: "operator", title: "오퍼 · 전투 계산기", desc: "5축 유사도 · 1:1 · DPS" },
+  { id: "surface", title: "육성 면/점 매칭", desc: "정예화·레벨·신뢰도 곡면" },
+  { id: "roguelike", title: "통합전략 (IS2~6)", desc: "분대·유물·모집 코파일럿" },
+  { id: "monitor", title: "라이브 모니터", desc: "Safe 읽기 전용 창 캡처" },
+  { id: "roster", title: "내 로스터 관리", desc: "보유 오퍼·정예화·레벨" },
+  { id: "records", title: "클리어 기록 · Copilot", desc: "샤드 신뢰 · JSON 가져오기" },
 ];
 
 export const App: React.FC = () => {
@@ -19,74 +35,123 @@ export const App: React.FC = () => {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [offline, setOffline] = useState(false);
 
-  useEffect(() => {
-    let alive = true;
+  // Cross-view handoff state
+  const [jumpStageId, setJumpStageId] = useState<string | undefined>(undefined);
+  const [incomingSquad, setIncomingSquad] = useState<string[] | undefined>(undefined);
+  const [incomingIsContext, setIncomingIsContext] = useState<IncomingIsContext | undefined>(
+    undefined
+  );
+
+  const refreshHealth = useCallback(() => {
     api
       .health()
       .then((h) => {
-        if (alive) {
-          setHealth(h);
-          setOffline(false);
-        }
+        setHealth(h);
+        setOffline(false);
       })
-      .catch(() => {
-        if (alive) setOffline(true);
-      });
-    return () => {
-      alive = false;
-    };
+      .catch(() => setOffline(true));
   }, []);
+
+  useEffect(() => {
+    refreshHealth();
+  }, [refreshHealth]);
+
+  const handleOpenStageInMap = (stageId: string, isCtx?: IncomingIsContext) => {
+    setJumpStageId(stageId);
+    setIncomingIsContext(isCtx);
+    setTab("map");
+  };
+
+  const handleSendSynergyToMap = (
+    stageId: string,
+    squadSpecs: string[],
+    isCtx?: IncomingIsContext
+  ) => {
+    setJumpStageId(stageId);
+    setIncomingSquad(squadSpecs);
+    if (isCtx) setIncomingIsContext(isCtx);
+    setTab("map");
+  };
 
   return (
     <div className="crystal-app">
       <header className="crystal-topbar">
         <div className="brand-cluster">
-          <div className="crystal-diamond" />
-          <span className="brand-title">STONEFISH</span>
-          <span className="brand-sub">OBSIDIAN CRYSTAL TACTICAL CONSOLE</span>
+          <img
+            src="./stonefish-logo.svg"
+            alt="Stonefish Logo"
+            className="brand-logo"
+          />
+          <span className="brand-title">Stonefish</span>
+          <span className="brand-sub">BETA Ver261210.0</span>
         </div>
         <div className="topbar-badges">
-          <span className="crystal-pill safe">SAFE READ-ONLY CORE</span>
+          <span className="crystal-pill safe">SAFE READ-ONLY</span>
           {health ? (
             <span className="crystal-pill">
-              {health.operator_count} OPS · 3×3({health.codebook_k_3x3}) + 4×3({health.codebook_k_4x3})
+              SYS.ONLINE · {health.operator_count} OPS · 3×3({health.codebook_k_3x3})+4×3({health.codebook_k_4x3}) · REC {health.clear_record_count}
             </span>
           ) : offline ? (
-            <span className="crystal-pill offline">API 미연결 (python -m src.main api)</span>
+            <span className="crystal-pill offline">API OFFLINE (python -m src.main api)</span>
           ) : (
-            <span className="crystal-pill">엔진 연결 중...</span>
+            <span className="crystal-pill">PRTS CONNECTING...</span>
           )}
         </div>
       </header>
 
       <div className="crystal-body">
         <aside className="crystal-sidebar">
-          <div className="nav-section-label">TACTICAL MODULES</div>
-          {NAV_ITEMS.map((item) => (
-            <button
-              key={item.id}
-              className={`nav-btn ${tab === item.id ? "active" : ""}`}
-              onClick={() => setTab(item.id)}
-            >
-              <span className="nav-btn-title">{item.title}</span>
-              <span className="nav-btn-desc">{item.desc}</span>
-            </button>
-          ))}
+          <div className="nav-section-label">
+            <span>TACTICAL MODULES</span>
+            <span>08</span>
+          </div>
+          <div className="scroll-list" style={{ gap: 0, paddingRight: 0 }}>
+            {NAV_ITEMS.map((item, idx) => (
+              <button
+                key={item.id}
+                className={`nav-btn ${tab === item.id ? "active" : ""}`}
+                onClick={() => setTab(item.id)}
+              >
+                <span className="nav-btn-index">{String(idx + 1).padStart(2, "0")}</span>
+                <span className="nav-btn-content">
+                  <span className="nav-btn-title">{item.title}</span>
+                  <span className="nav-btn-desc">{item.desc}</span>
+                </span>
+              </button>
+            ))}
+          </div>
 
           <div className="sidebar-footer">
-            <div style={{ color: "#fde047", fontWeight: 700, marginBottom: 4 }}>
-              Web + Electron 통합 쉘
+            <div style={{ color: "#facc15", fontWeight: 800, fontFamily: "var(--font-mono)", marginBottom: 4 }}>
+              PRTS // SAFE-CORE v{health?.schema_version || "4.7"}
             </div>
-            동일한 React 프론트엔드로 웹 공개(타일 코멘트·맵 뷰어)와 Safe 데스크톱 앱을 함께
-            배포할 수 있습니다.
+            읽기 전용 분석 · 3D 전술 시뮬 · 시너지 추론 통합 터미널
           </div>
         </aside>
 
         <main className="crystal-main">
-          {tab === "map" && <MapViewerView />}
-          {tab === "synergy" && <SynergyLabView />}
-          {tab === "operator" && <OperatorLabView />}
-          {tab === "records" && <RecordsView health={health} />}
+          {tab === "map" && (
+            <MapViewerView
+              initialStageId={jumpStageId}
+              incomingSquad={incomingSquad}
+              incomingIsContext={incomingIsContext}
+              onConsumeIncoming={() => setIncomingSquad(undefined)}
+            />
+          )}
+          {tab === "synergy" && <SynergyLabView onSendToMap={handleSendSynergyToMap} />}
+          {tab === "operator" && <OperatorLabView onDataRebuilt={refreshHealth} />}
+          {tab === "surface" && <SurfaceLabView />}
+          {tab === "roguelike" && (
+            <RoguelikeView
+              onOpenStageInMap={handleOpenStageInMap}
+              onSendSquadToMap={handleSendSynergyToMap}
+            />
+          )}
+          {tab === "monitor" && <LiveMonitorView />}
+          {tab === "roster" && <RosterView />}
+          {tab === "records" && (
+            <RecordsView health={health} onRecordsChanged={refreshHealth} />
+          )}
         </main>
       </div>
     </div>
