@@ -82,7 +82,7 @@ export const App: React.FC = () => {
             alt="Stonefish Logo"
             className="brand-logo"
           />
-          <span className="brand-title">Stonefish</span>
+          <span className="brand-title">Stonefish GUI</span>
           <span className="brand-sub">BETA Ver261210.0</span>
         </div>
         <div className="topbar-badges">
