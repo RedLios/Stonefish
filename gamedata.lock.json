@@ -2,8 +2,8 @@
   "repo": "ArknightsAssets/ArknightsGamedata",
   "branch": "master",
   "server": "kr",
-  "commit_sha": "50489b289cc4283a6a2fa00d5ab543de3b190b33",
-  "committed_at": "2026-11-30T15:55:15Z",
+  "commit_sha": "16e16b9a499d887da24b0d0a3d660d199fa73d66",
+  "committed_at": "2026-12-11T01:32:04Z",
   "files": [
     "kr/gamedata/excel/character_table.json",
     "kr/gamedata/excel/range_table.json",
@@ -13,17 +13,19 @@
     "kr/gamedata/excel/stage_table.json",
     "kr/gamedata/excel/zone_table.json",
     "kr/gamedata/levels/enemydata/enemy_database.json",
-    "kr/gamedata/excel/enemy_handbook_table.json"
+    "kr/gamedata/excel/enemy_handbook_table.json",
+    "kr/gamedata/excel/roguelike_topic_table.json"
   ],
   "file_hashes": {
-    "kr/gamedata/excel/character_table.json": "4e174baaa6eaa5bf4076708cd9c8d3aed9e331cc4f4a69ca9e0cf208c8c943bf",
+    "kr/gamedata/excel/character_table.json": "b90cfdeabb7fedf13d6cca57a880e0f5d92d19d065634016aaf355b030b6571c",
     "kr/gamedata/excel/range_table.json": "a98344d688a8933c4dd7ddaae3cb76c4347295359a18b60b918042cc2542d9d9",
+    "kr/gamedata/excel/skill_table.json": "4c3aede4e3b69d8d0769281c12f5eb77d51b6d83dabf9d9aa6d5c7119250b2e7",
     "kr/gamedata/excel/uniequip_table.json": "f56254c5fc8e12188c5c93601440d11755f7d6d65719a5f55176bc9418f94d5c",
     "kr/gamedata/excel/battle_equip_table.json": "54fac4ad303ff46dfe2edd13bf794cb93f7b289c7babb672c0b3b769682c4b60",
-    "kr/gamedata/excel/skill_table.json": "4c3aede4e3b69d8d0769281c12f5eb77d51b6d83dabf9d9aa6d5c7119250b2e7",
     "kr/gamedata/excel/stage_table.json": "459c420a4205bb1d03d824c38e3021896adba28429360194111e4b2a5c3ec608",
     "kr/gamedata/excel/zone_table.json": "90f85da2ed953ca89520000bddc1fa5043a38541ce548fec43c1960167071c06",
     "kr/gamedata/levels/enemydata/enemy_database.json": "99db4e9d8ca114616fc0cfec8e29af3d572bae7662346f7527420fd90d555ff1",
-    "kr/gamedata/excel/enemy_handbook_table.json": "e332d060b78fff2912920e5d7e083eb1df8090cb1fcfaed801db534d29447a4a"
+    "kr/gamedata/excel/enemy_handbook_table.json": "e332d060b78fff2912920e5d7e083eb1df8090cb1fcfaed801db534d29447a4a",
+    "kr/gamedata/excel/roguelike_topic_table.json": "a5e96a5543212f9012ae5067a4d0e45761de9bd37b96a43d9ecf289bcbbfd11c"
   }
 }
