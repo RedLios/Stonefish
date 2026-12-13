@@ -220,12 +220,21 @@ def _roster_fingerprint(roster: UserRoster) -> str:
 
 
 def build_stage_lookup(
-    records: Sequence[ClearRecord], stage_repo: StageRepository
+    records: Sequence[ClearRecord],
+    stage_repo: StageRepository,
+    *,
+    cached_only: bool = False,
 ) -> dict[str, StageProfile]:
     """Map stage_id and lower-cased stage code to the StageProfile of every loadable record stage."""
     lookup: dict[str, StageProfile] = {}
+    seen_missing: set[str] = set()
     for rec in records:
-        if rec.stage_id in lookup:
+        if rec.stage_id in lookup or rec.stage_id in seen_missing:
+            continue
+        if cached_only and not (
+            stage_repo.is_stage_cached(rec.stage_id) or stage_repo.is_stage_cached(rec.stage_code)
+        ):
+            seen_missing.add(rec.stage_id)
             continue
         try:
             st = stage_repo.load_stage(rec.stage_id)
@@ -233,6 +242,7 @@ def build_stage_lookup(
             try:
                 st = stage_repo.load_stage(rec.stage_code)
             except Exception:
+                seen_missing.add(rec.stage_id)
                 continue
         lookup[st.stage_id] = st
         lookup[st.code.lower()] = st

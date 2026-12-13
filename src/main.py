@@ -31,7 +31,13 @@ from src.recommender import StageRecommender
 from src.similarity import OperatorLookupError, SimilarityEngine, VALID_VECTOR_MODES
 from src.stage import StageRepository
 from src.surface import SurfaceEngine
-from src.sync import load_lock, sync_gamedata
+from src.sync import (
+    get_configured_servers,
+    list_cached_servers,
+    load_lock,
+    switch_server,
+    sync_gamedata,
+)
 from src.vectorizer import build_artifacts, load_artifacts
 
 PROFESSION_LABELS: dict[str, str] = {
@@ -90,6 +96,8 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         update_lock=args.update_lock,
         force=args.force,
         server=args.server,
+        servers=args.servers,
+        add_servers=args.add_server,
         check_only=args.check_only,
     )
     if args.check_only:
@@ -101,18 +109,38 @@ def _cmd_sync(args: argparse.Namespace) -> int:
             print(f"[UP TO DATE] {result.current_sha[:10]}")
         return 0
 
+    lock_data = load_lock(LOCK_FILE)
     status = "UPDATED" if result.updated else "PINNED"
     print(
-        f"[{status}] commit={result.current_sha[:10]} "
+        f"[{status}] active={lock_data.get('server')} servers={','.join(get_configured_servers(lock_data))} "
+        f"commit={result.current_sha[:10]} "
         f"downloaded={len(result.downloaded_files)} skipped={len(result.skipped_files)}"
     )
     return 0
 
 
+def _cmd_switch_server(args: argparse.Namespace) -> int:
+    result = switch_server(
+        args.server,
+        sync_if_missing=not args.no_sync,
+    )
+    print(
+        f"[SERVER SWITCHED] active={args.server} commit={result.current_sha[:10]} "
+        f"downloaded={len(result.downloaded_files)} cached={len(result.skipped_files)}"
+    )
+    if not args.no_rebuild:
+        _, metadata = build_artifacts(artifacts_dir=ARTIFACTS_DIR, server=args.server)
+        print(
+            f"[REBUILT] server={metadata.server} operators={metadata.operator_count} "
+            f"loadouts={metadata.loadout_count}"
+        )
+    return 0
+
+
 def _cmd_build(args: argparse.Namespace) -> int:
     if args.sync:
-        sync_gamedata(update_lock=args.update_lock)
-    _, metadata = build_artifacts(artifacts_dir=ARTIFACTS_DIR)
+        sync_gamedata(update_lock=args.update_lock, server=args.server)
+    _, metadata = build_artifacts(artifacts_dir=ARTIFACTS_DIR, server=args.server)
     group_dims = ", ".join(
         f"{g}={len(feats)}" for g, feats in metadata.stat_groups.items()
     )
@@ -318,10 +346,11 @@ def _cmd_model_train(args: argparse.Namespace) -> int:
     ctrl = ActiveLearningController(loadout_engine, stage_repo, _model_manager(args))
     summary = ctrl.model_manager.train_from_records(
         records,
-        build_stage_lookup(records, stage_repo),
+        build_stage_lookup(records, stage_repo, cached_only=bool(args.cached_only)),
         ctrl.loadout_by_id,
         contributor_weights=weights,
         epochs=args.epochs,
+        batch_size=int(args.batch_size),
     )
     if summary.real_record_count == 0:
         print(
@@ -432,7 +461,9 @@ def _cmd_info(_args: argparse.Namespace) -> int:
     lock_data = load_lock(LOCK_FILE)
     print("=== Lock 정보 (gamedata.lock.json) ===")
     print(f"  Repo:        {lock_data['repo']} ({lock_data.get('branch', 'master')})")
-    print(f"  Server:      {lock_data.get('server')}")
+    print(f"  Server:      {lock_data.get('server')} (configured: {', '.join(get_configured_servers(lock_data))})")
+    cached_srvs = list_cached_servers()
+    print(f"  Cached:      {', '.join(cached_srvs) if cached_srvs else '(없음)'}")
     print(f"  Commit SHA:  {lock_data.get('commit_sha')}")
     print(f"  Committed:   {lock_data.get('committed_at')}")
     print(f"  Files:       {len(lock_data.get('files', []))}")
@@ -1112,9 +1143,35 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     records, weights = store.load_for_training()
     loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     stage_repo = StageRepository()
+    if args.cached_only:
+        records = [
+            r for r in records
+            if stage_repo.is_stage_cached(r.stage_id) or stage_repo.is_stage_cached(r.stage_code)
+        ]
+    if args.max_stages and int(args.max_stages) > 0:
+        # Keep stages with the most records (plus all stages containing failure records)
+        by_st: dict[str, list[ClearRecord]] = {}
+        for r in records:
+            by_st.setdefault(r.stage_id, []).append(r)
+        ranked_stages = sorted(
+            by_st.keys(),
+            key=lambda sid: (0 if any(not r.cleared for r in by_st[sid]) else 1, -len(by_st[sid]), sid),
+        )
+        kept_stages = set(ranked_stages[: int(args.max_stages)])
+        records = [r for r in records if r.stage_id in kept_stages]
     report = run_scoreboard(
         records,
-        [BaseRateModel(), SimplexOutcomeModel(loadout_engine, stage_repo, contributor_weights=weights)],
+        [
+            BaseRateModel(),
+            SimplexOutcomeModel(
+                loadout_engine,
+                stage_repo,
+                epochs=int(args.epochs),
+                batch_size=int(args.batch_size),
+                cached_only=bool(args.cached_only),
+                contributor_weights=weights,
+            ),
+        ],
         [PopularityRanker(), StageRecommenderRanker(loadout_engine, stage_repo)],
         k=args.k,
     )
@@ -1749,12 +1806,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--update-lock", action="store_true", help="최신 커밋으로 Lock 갱신")
     p_sync.add_argument("--check-only", action="store_true", help="업데이트 여부만 확인")
     p_sync.add_argument("--force", action="store_true", help="캐시 무시하고 다시 다운로드")
-    p_sync.add_argument("--server", choices=SUPPORTED_SERVERS, default=None, help="대상 서버 변경")
+    p_sync.add_argument("--server", choices=SUPPORTED_SERVERS, default=None, help="활성 서버 전환 (기존 캐시 유지)")
+    p_sync.add_argument("--servers", nargs="+", choices=SUPPORTED_SERVERS, default=None, help="동기화할 서버 목록 지정 (예: --servers kr cn)")
+    p_sync.add_argument("--add-server", action="append", choices=SUPPORTED_SERVERS, default=None, help="기존 서버에 추가 동기화할 서버 (반복 가능)")
     p_sync.set_defaults(func=_cmd_sync)
+
+    p_sw = sub.add_parser("switch-server", help="캐시된 서버/언어로 활성 데이터 전환 (기본: 아티팩트 자동 재빌드)")
+    p_sw.add_argument("server", choices=SUPPORTED_SERVERS, help="전환할 서버 (kr, cn, en, jp, tw)")
+    p_sw.add_argument("--no-rebuild", action="store_true", help="Lock만 전환하고 아티팩트 재빌드 생략")
+    p_sw.add_argument("--no-sync", action="store_true", help="로컬 캐시가 없으면 다운로드하지 않고 오류 반환")
+    p_sw.set_defaults(func=_cmd_switch_server)
 
     p_build = sub.add_parser("build", help="캐시된 게임 데이터를 파싱하고 벡터 아티팩트 생성")
     p_build.add_argument("--sync", action="store_true", help="빌드 전에 sync 실행")
     p_build.add_argument("--update-lock", action="store_true", help="--sync와 함께 최신 커밋으로 갱신")
+    p_build.add_argument("--server", choices=SUPPORTED_SERVERS, default=None, help="특정 서버 캐시로 빌드")
     p_build.set_defaults(func=_cmd_build)
 
     p_sim = sub.add_parser("similar", help="지정한 오퍼레이터와 스탯이 유사한 오퍼레이터 검색")
@@ -1926,6 +1992,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval = sub.add_parser("eval", help="스코어보드: 스테이지 단위 교차검증으로 모델 평가 (클리어 확률·추천 순위)")
     p_eval.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
     p_eval.add_argument("--k", type=int, default=10, help="recall@k 의 k (기본 10)")
+    p_eval.add_argument("--epochs", type=int, default=30, help="폴드당 Simplex 학습 에폭 수 (기본 30)")
+    p_eval.add_argument("--batch-size", type=int, default=256, help="Simplex 미니배치 크기 (기본 256)")
+    p_eval.add_argument("--cached-only", action="store_true", help="로컬 캐시된 스테이지만 평가 (오프라인 고속)")
+    p_eval.add_argument("--max-stages", type=int, default=0, help="평가에 사용할 최대 스테이지 수 (0=전체, 대용량 고속 샘플링용)")
     p_eval.add_argument("--json", default=None, help="결과를 JSON 파일로 저장할 경로")
     p_eval.set_defaults(func=_cmd_eval)
 
@@ -1937,6 +2007,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_mt = sub.add_parser("model-train", help="저장된 클리어 기록으로 Simplex 모델 학습 후 체크포인트 저장")
     p_mt.add_argument("--records-file", default=None, help="사용자 지정 클리어 기록 디렉터리/JSONL 경로")
     p_mt.add_argument("--epochs", type=int, default=80, help="학습 에폭 수 (기본 80)")
+    p_mt.add_argument("--batch-size", type=int, default=256, help="미니배치 크기 (기본 256)")
+    p_mt.add_argument("--cached-only", action="store_true", help="로컬 캐시된 스테이지만 학습 (오프라인 고속)")
     p_mt.add_argument("--model-file", default=None, help=mf_help)
     p_mt.set_defaults(func=_cmd_model_train)
 

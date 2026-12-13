@@ -511,14 +511,15 @@ def _fetch_and_cache_gamedata_file(
     *,
     data_dir: Path = DATA_DIR,
     lock_file: Path = LOCK_FILE,
+    server: str | None = None,
     force: bool = False,
 ) -> Path:
     """Download a single gamedata file at the pinned lock SHA if not cached locally."""
     lock = _load_lock_cached(lock_file)
     repo = lock["repo"]
     sha = lock["commit_sha"]
-    server = lock.get("server", "kr")
-    full_rel = rel_path if rel_path.startswith(f"{server}/") else f"{server}/gamedata/{rel_path}"
+    target_server = (server or lock.get("server", "kr")).strip().lower()
+    full_rel = rel_path if rel_path.startswith(f"{target_server}/") else f"{target_server}/gamedata/{rel_path}"
     dest = data_dir / full_rel
     if dest.exists() and not force:
         return dest
@@ -2025,11 +2026,15 @@ class StageRepository:
         data_dir: Path = DATA_DIR,
         lock_file: Path = LOCK_FILE,
         map_cache_dir: Path = MAP_CACHE_DIR,
+        server: str | None = None,
     ):
         self.data_dir = data_dir
         self.lock_file = lock_file
         self.map_cache_dir = map_cache_dir
+        self.server = server.strip().lower() if server else None
         self._stage_table: dict[str, dict[str, Any]] | None = None
+        self._stage_code_index: dict[str, dict[str, Any]] | None = None
+        self._stage_name_index: dict[str, dict[str, Any]] | None = None
         self._roguelike_table: RoguelikeTable | None = None
         self._roguelike_checked: bool = False
         self._tile_info: dict[str, dict[str, Any]] | None = None
@@ -2050,6 +2055,7 @@ class StageRepository:
                     "excel/roguelike_topic_table.json",
                     data_dir=self.data_dir,
                     lock_file=self.lock_file,
+                    server=self.server,
                 )
                 self._roguelike_table = RoguelikeTable.from_file(rl_path)
             except Exception:
@@ -2083,7 +2089,10 @@ class StageRepository:
     def _ensure_stage_table(self) -> None:
         if self._stage_table is None:
             st_path = _fetch_and_cache_gamedata_file(
-                "excel/stage_table.json", data_dir=self.data_dir, lock_file=self.lock_file
+                "excel/stage_table.json",
+                data_dir=self.data_dir,
+                lock_file=self.lock_file,
+                server=self.server,
             )
             raw = json.loads(st_path.read_text(encoding="utf-8"))
             self._stage_table = dict(raw.get("stages") or {})
@@ -2134,7 +2143,10 @@ class StageRepository:
             out: dict[str, tuple[str, str]] = {}
             try:
                 ct_path = _fetch_and_cache_gamedata_file(
-                    "excel/character_table.json", data_dir=self.data_dir, lock_file=self.lock_file
+                    "excel/character_table.json",
+                    data_dir=self.data_dir,
+                    lock_file=self.lock_file,
+                    server=self.server,
                 )
                 raw = json.loads(ct_path.read_text(encoding="utf-8"))
                 for k, v in raw.items():
@@ -2156,7 +2168,10 @@ class StageRepository:
         if self._zone_names is None:
             try:
                 zt_path = _fetch_and_cache_gamedata_file(
-                    "excel/zone_table.json", data_dir=self.data_dir, lock_file=self.lock_file
+                    "excel/zone_table.json",
+                    data_dir=self.data_dir,
+                    lock_file=self.lock_file,
+                    server=self.server,
                 )
                 raw = json.loads(zt_path.read_text(encoding="utf-8"))
                 zones = raw.get("zones") or {}
@@ -2186,6 +2201,7 @@ class StageRepository:
                 "levels/enemydata/enemy_database.json",
                 data_dir=self.data_dir,
                 lock_file=self.lock_file,
+                server=self.server,
             )
             self._enemy_db = json.loads(edb_path.read_text(encoding="utf-8"))
         if self._enemy_handbook is None:
@@ -2194,6 +2210,7 @@ class StageRepository:
                     "excel/enemy_handbook_table.json",
                     data_dir=self.data_dir,
                     lock_file=self.lock_file,
+                    server=self.server,
                 )
                 self._enemy_handbook = json.loads(hb_path.read_text(encoding="utf-8"))
             except Exception:
@@ -2255,12 +2272,26 @@ class StageRepository:
             cands.append(f"levels/{norm.replace('/level_tough_', '/level_main_')}.json")
         return list(dict.fromkeys(cands))
 
+    def is_stage_cached(self, query: str) -> bool:
+        """Return True if the stage's level JSON already exists in the local gamedata cache."""
+        try:
+            meta = self.resolve_stage_meta(query)
+        except Exception:
+            return False
+        level_id = str(meta.get("levelId") or "")
+        if not level_id:
+            return False
+        lock = _load_lock_cached(self.lock_file)
+        target_server = (self.server or lock.get("server", "kr")).strip().lower()
+        base = self.data_dir / target_server / "gamedata"
+        return any((base / rel).exists() for rel in self._level_rel_candidates(level_id))
+
     def _load_level_json(self, level_id: str) -> dict[str, Any]:
         last_exc: Exception | None = None
         for rel in self._level_rel_candidates(level_id):
             try:
                 lvl_path = _fetch_and_cache_gamedata_file(
-                    rel, data_dir=self.data_dir, lock_file=self.lock_file
+                    rel, data_dir=self.data_dir, lock_file=self.lock_file, server=self.server
                 )
                 return json.loads(lvl_path.read_text(encoding="utf-8"))
             except Exception as exc:
@@ -2307,10 +2338,42 @@ class StageRepository:
         self._missing_map_keys.add(cache_key)
         return None, None
 
+    def _ensure_stage_lookup_indexes(self) -> None:
+        self._ensure_stage_table()
+        if self._stage_code_index is not None and self._stage_name_index is not None:
+            return
+        assert self._stage_table is not None
+        code_buckets: dict[str, list[dict[str, Any]]] = {}
+        name_index: dict[str, dict[str, Any]] = {}
+        for v in self._stage_table.values():
+            if not v.get("levelId"):
+                continue
+            sid = str(v.get("stageId") or "")
+            if not sid.endswith("#f#"):
+                code_low = str(v.get("code") or "").lower()
+                if code_low:
+                    code_buckets.setdefault(code_low, []).append(v)
+            name_low = str(v.get("name") or "").lower()
+            if name_low and name_low not in name_index:
+                name_index[name_low] = v
+        code_index: dict[str, dict[str, Any]] = {}
+        for code_low, bucket in code_buckets.items():
+            bucket.sort(
+                key=lambda v: (
+                    0 if str(v.get("stageId", "")).startswith(("main_", "hard_", "tr_")) else 1,
+                    str(v.get("stageId", "")),
+                )
+            )
+            code_index[code_low] = bucket[0]
+        self._stage_code_index = code_index
+        self._stage_name_index = name_index
+
     def resolve_stage_meta(self, query: str) -> dict[str, Any]:
         """Resolve a stage by code (`7-18`, `1-7`, `JT8-3`), stageId (`main_07-16`), or name."""
-        self._ensure_tables()
+        self._ensure_stage_lookup_indexes()
         assert self._stage_table is not None
+        assert self._stage_code_index is not None
+        assert self._stage_name_index is not None
         q = query.strip()
         if not q:
             raise LookupError("스테이지 코드 또는 ID를 입력하세요.")
@@ -2318,31 +2381,12 @@ class StageRepository:
             return self._stage_table[q]
 
         q_low = q.lower()
-        # Prefer standard playable stages (with valid levelId, non-challenge duplicate first)
-        exact_code = [
-            v
-            for v in self._stage_table.values()
-            if str(v.get("code") or "").lower() == q_low
-            and v.get("levelId")
-            and not str(v.get("stageId") or "").endswith("#f#")
-        ]
-        if exact_code:
-            # Prefer main/hard/training stages over SSS (lt_tr*) or temporary duplicates
-            exact_code.sort(
-                key=lambda v: (
-                    0 if str(v.get("stageId", "")).startswith(("main_", "hard_", "tr_")) else 1,
-                    str(v.get("stageId", "")),
-                )
-            )
-            return exact_code[0]
-
-        exact_name = [
-            v
-            for v in self._stage_table.values()
-            if str(v.get("name") or "").lower() == q_low and v.get("levelId")
-        ]
-        if exact_name:
-            return exact_name[0]
+        hit = self._stage_code_index.get(q_low)
+        if hit is not None:
+            return hit
+        hit = self._stage_name_index.get(q_low)
+        if hit is not None:
+            return hit
 
         raise LookupError(f"스테이지를 찾을 수 없습니다: '{query}'")
 
@@ -2369,6 +2413,7 @@ class StageRepository:
         runes and optional Ascension (`roguelike_grade=0..18`) cumulative enemy stat scaling.
         """
         meta = self.resolve_stage_meta(query)
+        self._ensure_tables()
         sid = str(meta["stageId"])
         is_rl = str(meta.get("stageType") or "") == "ROGUELIKE"
         eff_grade = max(0, int(roguelike_grade or 0)) if is_rl else 0

@@ -859,9 +859,11 @@ class SimplexModelManager:
         contributor_weights: dict[str, float] | None = None,
         epochs: int = 80,
         lr: float = 1.5e-2,
+        batch_size: int = 256,
     ) -> TrainingSummary:
         """Fine-tune the Monotonic Multi-Simplex Transformer on trusted clear & boundary-fail records."""
         from src.clear_records import sanitize_contributor_id
+        from src.roster import RosterEntry
 
         examples: list[tuple[StagePhysicsContext, np.ndarray, float, float, int]] = []
         clear_cnt = 0
@@ -869,6 +871,9 @@ class SimplexModelManager:
         cw_map = contributor_weights or {}
 
         ctx_cache: dict[str, StagePhysicsContext] = {}
+        spec_cache: dict[tuple[str, int, int], Any] = {}
+        cap_cache: dict[tuple[str, str, int, int], np.ndarray] = {}
+
         for rec in records:
             cid_norm = sanitize_contributor_id(rec.contributor_id, fallback="local")
             c_weight = float(cw_map.get(cid_norm, cw_map.get(rec.contributor_id, 1.0)))
@@ -887,16 +892,22 @@ class SimplexModelManager:
                 lo = loadout_by_id.get(m.loadout_id)
                 if lo is None:
                     continue
-                # Respect the exact (phase, level) recorded in this run
-                temp_roster = UserRoster()
-                op = lo.operator
-                from src.roster import RosterEntry
-
-                temp_roster.entries[op.char_id] = RosterEntry(
-                    char_id=op.char_id, owned=True, phase=m.phase, level=m.level
-                )
-                spec = resolve_operator_spec(op, temp_roster)
-                mem_caps.append(compute_loadout_stage_capabilities(lo, st, spec))
+                cap_key = (st.stage_id, m.loadout_id, m.phase, m.level)
+                cap_vec = cap_cache.get(cap_key)
+                if cap_vec is None:
+                    op = lo.operator
+                    spec_key = (op.char_id, m.phase, m.level)
+                    spec = spec_cache.get(spec_key)
+                    if spec is None:
+                        temp_roster = UserRoster()
+                        temp_roster.entries[op.char_id] = RosterEntry(
+                            char_id=op.char_id, owned=True, phase=m.phase, level=m.level
+                        )
+                        spec = resolve_operator_spec(op, temp_roster)
+                        spec_cache[spec_key] = spec
+                    cap_vec = compute_loadout_stage_capabilities(lo, st, spec)
+                    cap_cache[cap_key] = cap_vec
+                mem_caps.append(cap_vec)
 
             if not mem_caps:
                 continue
@@ -951,40 +962,76 @@ class SimplexModelManager:
         optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=1e-2)
         self.model.train()
 
-        final_loss = 0.0
-        for _ in range(max(10, epochs)):
-            optimizer.zero_grad()
-            out = self.model(st_toks, st_msks, g_dems, g_ws, g_taus, sq_caps, sq_msks)
-            bce = F.binary_cross_entropy_with_logits(out["logits"], labels, reduction="none")
-            loss_real = (bce * weights).sum() / weights.sum().clamp(min=1e-6)
+        eff_bs = max(1, int(batch_size)) if batch_size and batch_size > 0 else n_ex
+        use_minibatch = n_ex > eff_bs
+        n_epochs = max(1, epochs) if use_minibatch else max(10, epochs)
 
-            # Fail-reason gate supervision: if user tagged why a run failed, push that gate's margin < -0.05!
+        def _compute_batch_loss(idx_slice: torch.Tensor | slice) -> torch.Tensor:
+            b_st_toks = st_toks[idx_slice]
+            b_st_msks = st_msks[idx_slice]
+            b_g_dems = g_dems[idx_slice]
+            b_g_ws = g_ws[idx_slice]
+            b_g_taus = g_taus[idx_slice]
+            b_sq_caps = sq_caps[idx_slice]
+            b_sq_msks = sq_msks[idx_slice]
+            b_labels = labels[idx_slice]
+            b_weights = weights[idx_slice]
+            b_fail_gates = fail_gates[idx_slice]
+
+            out = self.model(b_st_toks, b_st_msks, b_g_dems, b_g_ws, b_g_taus, b_sq_caps, b_sq_msks)
+            bce = F.binary_cross_entropy_with_logits(out["logits"], b_labels, reduction="none")
+            loss_real = (bce * b_weights).sum() / b_weights.sum().clamp(min=1e-6)
+
             loss_gate = torch.tensor(0.0, device=self.device)
-            has_fg = fail_gates >= 0
+            has_fg = b_fail_gates >= 0
             if bool(has_fg.any()):
                 fg_idx = torch.where(has_fg)[0]
-                target_margins = out["margins"][fg_idx, fail_gates[fg_idx]]
+                target_margins = out["margins"][fg_idx, b_fail_gates[fg_idx]]
                 loss_gate = F.relu(target_margins + 0.08).mean()
 
-            # Soft physics anchor regularization (weak fails, strong clears)
-            out_weak = self.model(st_toks, st_msks, g_dems, g_ws, g_taus, sq_weak, sq_msks)
-            out_strong = self.model(st_toks, st_msks, g_dems, g_ws, g_taus, sq_strong, sq_msks)
+            out_weak = self.model(b_st_toks, b_st_msks, b_g_dems, b_g_ws, b_g_taus, b_sq_caps * 0.30, b_sq_msks)
+            out_strong = self.model(b_st_toks, b_st_msks, b_g_dems, b_g_ws, b_g_taus, b_sq_caps * 2.20, b_sq_msks)
             loss_anchor = 0.18 * (
-                F.binary_cross_entropy_with_logits(out_weak["logits"], torch.zeros_like(labels))
-                + F.binary_cross_entropy_with_logits(out_strong["logits"], torch.ones_like(labels))
+                F.binary_cross_entropy_with_logits(out_weak["logits"], torch.zeros_like(b_labels))
+                + F.binary_cross_entropy_with_logits(out_strong["logits"], torch.ones_like(b_labels))
             )
+            return loss_real + 0.45 * loss_gate + loss_anchor + 0.06 * out["reg_loss"]
 
-            loss = loss_real + 0.45 * loss_gate + loss_anchor + 0.06 * out["reg_loss"]
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), 2.0)
-            optimizer.step()
-            final_loss = float(loss.item())
+        final_loss = 0.0
+        for _ in range(n_epochs):
+            if not use_minibatch:
+                optimizer.zero_grad()
+                loss = _compute_batch_loss(slice(None))
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.model.parameters(), 2.0)
+                optimizer.step()
+                final_loss = float(loss.item())
+            else:
+                perm = torch.randperm(n_ex, device=self.device)
+                ep_loss = 0.0
+                n_batches = 0
+                for start in range(0, n_ex, eff_bs):
+                    batch_idx = perm[start : start + eff_bs]
+                    optimizer.zero_grad()
+                    loss = _compute_batch_loss(batch_idx)
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), 2.0)
+                    optimizer.step()
+                    ep_loss += float(loss.item())
+                    n_batches += 1
+                final_loss = ep_loss / max(1, n_batches)
 
         self.model.eval()
+        correct = 0
         with torch.no_grad():
-            eval_out = self.model(st_toks, st_msks, g_dems, g_ws, g_taus, sq_caps, sq_msks)
-            preds = (eval_out["probs"] >= 0.5).float()
-            acc = float((preds == labels).float().mean().item())
+            for start in range(0, n_ex, eff_bs):
+                sl = slice(start, min(n_ex, start + eff_bs))
+                eval_out = self.model(
+                    st_toks[sl], st_msks[sl], g_dems[sl], g_ws[sl], g_taus[sl], sq_caps[sl], sq_msks[sl]
+                )
+                preds = (eval_out["probs"] >= 0.5).float()
+                correct += int((preds == labels[sl]).sum().item())
+        acc = float(correct / max(1, n_ex))
 
         self.trained_record_count = n_ex
         self.last_loss = round(final_loss, 4)

@@ -6,7 +6,8 @@ Stonefish는 비디오게임 '명일방주'의 전술을 분석, 제안하는 �
 
 또한 이 엔진의 가동에 필요한 모든 게임 데이터는 미리 파싱되어 정리된 외부 레포지토리를 통해 다운로드 받습니다.
 해당 레포지토리를 운영중이며, 그 기반이 되는 데이터 파서의 개발에 참여해주신 모든 분들께 감사의 뜻을 전합니다.
-[`ArknightsAssets/ArknightsGamedata`](https://github.com/ArknightsAssets/ArknightsGamedata)
+- [`ArknightsAssets/ArknightsGamedata`](https://github.com/ArknightsAssets/ArknightsGamedata) (게임 데이터 테이블)
+- [`ZOOT-Plus/zoot-plus-store`](https://github.com/ZOOT-Plus/zoot-plus-store) / [`zoot.plus`](https://zoot.plus) 및 모든 MAA 作业(작전) 작성자 여러분 (클리어 기록 데이터 — [ZOOT-Plus/ZootPlusBackend#250](https://github.com/ZOOT-Plus/ZootPlusBackend/issues/250)의 허가 하에 로컬 캐시로만 활용하며 원본 파일은 재배포하지 않습니다)
 
 
 # (미구현)Stonefish_roguelike
@@ -55,8 +56,12 @@ Stonefish-main/
 # 1. 데이터 파이프라인 의존성 설치
 pip install -r requirements-data.txt
 
-# 2. 고정된 커밋 기준으로 한국 서버(kr) 게임 데이터 다운로드
+# 2. 고정된 커밋 기준으로 게임 데이터 다운로드 (다중 서버 병행 캐시 및 즉시 전환 지원)
 python -m src.main sync
+# 중국 서버(cn) 등 추가 서버 데이터를 함께 받아두고 필요할 때 전환:
+python -m src.main sync --add-server cn
+python -m src.main switch-server cn    # CN 서버로 전환 및 아티팩트 재빌드
+python -m src.main switch-server kr    # KR 서버로 복귀
 # (최신 업스트림 커밋으로 갱신하려면: python -m src.main sync --update-lock)
 
 # 3. 오퍼레이터 스탯 파싱 및 벡터 아티팩트 생성

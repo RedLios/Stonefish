@@ -130,13 +130,24 @@ class SimplexOutcomeModel:
 
     name = "simplex"
 
-    def __init__(self, loadout_engine=None, stage_repo=None, *, epochs: int = 80, seed: int = 0,
-                 contributor_weights: dict[str, float] | None = None) -> None:
+    def __init__(
+        self,
+        loadout_engine=None,
+        stage_repo=None,
+        *,
+        epochs: int = 80,
+        batch_size: int = 256,
+        cached_only: bool = False,
+        seed: int = 0,
+        contributor_weights: dict[str, float] | None = None,
+    ) -> None:
         self._seed = seed
         self._weights = contributor_weights
         self._engine = loadout_engine
         self._repo = stage_repo
         self._epochs = epochs
+        self._batch_size = batch_size
+        self._cached_only = cached_only
         self._ctrl = None
         self._lookup: dict = {}
         self._tmp: tempfile.TemporaryDirectory | None = None
@@ -171,16 +182,22 @@ class SimplexOutcomeModel:
         self._tmp = tempfile.TemporaryDirectory()
         manager = SimplexModelManager(model_path=Path(self._tmp.name) / "fold.pt")  # absent => physics prior
         self._ctrl = ActiveLearningController(self._engine, self._repo, manager)
-        self._lookup = build_stage_lookup(train, self._repo)
-        manager.train_from_records(list(train), self._lookup, self._ctrl.loadout_by_id,
-                                     contributor_weights=self._weights, epochs=self._epochs)
+        self._lookup = build_stage_lookup(train, self._repo, cached_only=self._cached_only)
+        manager.train_from_records(
+            list(train),
+            self._lookup,
+            self._ctrl.loadout_by_id,
+            contributor_weights=self._weights,
+            epochs=self._epochs,
+            batch_size=self._batch_size,
+        )
 
     def predict(self, record: ClearRecord) -> float:
         from src.active_learner import build_stage_lookup
 
         stage = self._lookup.get(record.stage_id) or self._lookup.get(record.stage_code.lower())
         if stage is None:
-            self._lookup.update(build_stage_lookup([record], self._repo))
+            self._lookup.update(build_stage_lookup([record], self._repo, cached_only=self._cached_only))
             stage = self._lookup.get(record.stage_id) or self._lookup.get(record.stage_code.lower())
         if stage is None:
             raise LookupError(f"스테이지를 불러올 수 없음: {record.stage_id}")
@@ -216,8 +233,7 @@ class StageRecommenderRanker:
             self._repo = StageRepository()
         self._tmp = tempfile.TemporaryDirectory()
         store = ClearRecordStore(Path(self._tmp.name) / "train.jsonl")
-        for r in train:
-            store.add(r)
+        store.save_all(train)
         self._rec = StageRecommender(self._engine, clear_store=store, stage_repo=self._repo)
 
     def rank(self, stage_id: str) -> list[str]:

@@ -307,10 +307,15 @@ def build_artifacts(
     data_dir: Path = DATA_DIR,
     lock_path: Path = LOCK_FILE,
     artifacts_dir: Path = ARTIFACTS_DIR,
+    server: str | None = None,
 ) -> tuple[VectorBundle, ArtifactMetadata]:
     """End-to-end build: parse local cache -> group-vectorize -> persist artifacts."""
-    lock_data = load_lock(lock_path)
-    operators = parse_operators_from_cache(data_dir=data_dir, lock_path=lock_path)
+    lock_data = dict(load_lock(lock_path))
+    if server:
+        lock_data["server"] = server.strip().lower()
+    operators = parse_operators_from_cache(
+        data_dir=data_dir, lock_path=lock_path, server=server
+    )
     bundle = vectorize_operators(operators)
     metadata = save_artifacts(bundle, lock_data=lock_data, artifacts_dir=artifacts_dir)
     return bundle, metadata

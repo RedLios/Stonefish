@@ -44,6 +44,11 @@
   "en": "Nearl the Radiant Knight",
   "cn": "耀骑士临光"
  },
+ "char_1015_aglna2": {
+  "kr": "",
+  "en": "Angelina the Mellow Wish",
+  "cn": "予愿安洁莉娜"
+ },
  "char_1016_agoat2": {
   "kr": "에이야퍄들라 더 크비트 아스카",
   "en": "Eyjafjalla the Hvít Aska",
@@ -1114,6 +1119,11 @@
   "en": "Rosmontis",
   "cn": "迷迭香"
  },
+ "char_393_toledo": {
+  "kr": "",
+  "en": "de Toledo",
+  "cn": "德·托莱多"
+ },
  "char_394_hadiya": {
   "kr": "하디야",
   "en": "Hadiya",
@@ -1639,10 +1649,20 @@
   "en": "Varkáris",
   "cn": "摆渡人"
  },
+ "char_4169_caledo": {
+  "kr": "",
+  "en": "Caleido",
+  "cn": "镜匠"
+ },
  "char_416_zumama": {
   "kr": "유넥티스",
   "en": "Eunectes",
   "cn": "森蚺"
+ },
+ "char_4170_hdbell": {
+  "kr": "",
+  "en": "Herdbells",
+  "cn": "行铃"
  },
  "char_4171_wulfen": {
   "kr": "울페나이트",
@@ -1799,10 +1819,30 @@
   "en": "Rhodes Island Recon",
   "cn": "罗德岛隐秘队"
  },
+ "char_4217_makoto": {
+  "kr": "",
+  "en": "Makoto Yuki",
+  "cn": "结城理"
+ },
+ "char_4218_aigis": {
+  "kr": "",
+  "en": "Aegis",
+  "cn": "埃癸斯"
+ },
+ "char_4219_yukari": {
+  "kr": "",
+  "en": "Yukari Takeba",
+  "cn": "岳羽由加莉"
+ },
  "char_421_crow": {
   "kr": "라 플루마",
   "en": "La Pluma",
   "cn": "羽毛笔"
+ },
+ "char_4220_kormr": {
+  "kr": "",
+  "en": "Koromaru",
+  "cn": "虎狼丸"
  },
  "char_4221_ju": {
   "kr": "쥐",
@@ -1844,15 +1884,75 @@
   "en": "Closure",
   "cn": "可露希尔"
  },
+ "char_4229_aphris": {
+  "kr": "",
+  "en": "Aphrissa",
+  "cn": "谬因"
+ },
  "char_422_aurora": {
   "kr": "오로라",
   "en": "Aurora",
   "cn": "极光"
  },
+ "char_4230_mcnist": {
+  "kr": "",
+  "en": "Mechanist",
+  "cn": "机械师"
+ },
+ "char_4231_clemnt": {
+  "kr": "",
+  "en": "Clementia",
+  "cn": "克莱门莎"
+ },
+ "char_4232_hbound": {
+  "kr": "",
+  "en": "Homebound",
+  "cn": "旅骨"
+ },
+ "char_4234_pedro": {
+  "kr": "",
+  "en": "Pedro",
+  "cn": "佩德洛"
+ },
+ "char_4235_thumpy": {
+  "kr": "",
+  "en": "Thumpy",
+  "cn": "珊比"
+ },
+ "char_4236_tmslot": {
+  "kr": "",
+  "en": "Timeslot",
+  "cn": "时隙"
+ },
+ "char_4237_jcinta": {
+  "kr": "",
+  "en": "Jacinta",
+  "cn": "嘉辛塔"
+ },
  "char_423_blemsh": {
   "kr": "블레미샤인",
   "en": "Blemishine",
   "cn": "瑕光"
+ },
+ "char_4244_tocka": {
+  "kr": "",
+  "en": "Тоска",
+  "cn": "冻河"
+ },
+ "char_4245_alga": {
+  "kr": "",
+  "en": "Ольга",
+  "cn": "奥尔佳"
+ },
+ "char_4246_dminon": {
+  "kr": "",
+  "en": "Территория",
+  "cn": "国度"
+ },
+ "char_4247_oxi": {
+  "kr": "",
+  "en": "Talulah",
+  "cn": "塔露拉"
  },
  "char_426_billro": {
   "kr": "카넬리안",

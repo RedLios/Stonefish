@@ -190,11 +190,31 @@ def _extract_module_summary(
     )
 
 
-_MULTI_HIT_RE = re.compile(r"(\d+)\s*(?:연\s*사격|연\s*공격|연타|회\s*연속\s*공격|연속\s*치료|연속\s*공격)")
-_EXTRA_DRONE_RE = re.compile(r"공중\s*유닛\s*\+(\d+)")
-_EP_DESC_RE = re.compile(r"공격력의\s*(\d+)%에\s*해당하는\s*(?:쇠약|소각|신경|침식|원소)\s*손상")
-_ZONE_DOT_DESC_RE = re.compile(r"초당\s*(?:[^%]{0,28})?공격력(?:의)?\s*(\d+)%")
-_AMMO_DESC_RE = re.compile(r"(?:발동\s*시\s*|장전[되는]*\s*)?(\d+)\s*발의\s*탄약|탄약\s*(\d+)\s*발(?:이\s*장전|을\s*장전)")
+_MULTI_HIT_RE = re.compile(
+    r"(\d+)\s*(?:연\s*사격|연\s*공격|연타|회\s*연속\s*공격|연속\s*치료|연속\s*공격"
+    r"|连射|连击|连发|次连续攻击|次攻击)"
+    r"|(\d+)\s*consecutive\s*(?:attacks?|hits?|heals?)",
+    re.IGNORECASE,
+)
+_EXTRA_DRONE_RE = re.compile(r"(?:공중\s*유닛|浮游单元|Drone)\s*\+(\d+)", re.IGNORECASE)
+_EP_DESC_RE = re.compile(
+    r"공격력의\s*(\d+)%에\s*해당하는\s*(?:쇠약|소각|신경|침식|원소)\s*손상"
+    r"|攻击力(\d+)%的(?:凋亡|灼燃|神经|侵蚀|元素)损伤"
+    r"|(\d+)%\s*of\s*ATK\s*as\s*(?:Necrosis|Burn|Nervous|Corrosion|Elemental)\s*Damage",
+    re.IGNORECASE,
+)
+_ZONE_DOT_DESC_RE = re.compile(
+    r"초당\s*(?:[^%]{0,28})?공격력(?:의)?\s*(\d+)%"
+    r"|每秒(?:[^%]{0,20})?攻击力(\d+)%"
+    r"|every\s*second[^%]{0,30}(\d+)%\s*of\s*ATK",
+    re.IGNORECASE,
+)
+_AMMO_DESC_RE = re.compile(
+    r"(?:발동\s*시\s*|장전[되는]*\s*)?(\d+)\s*발의\s*탄약|탄약\s*(\d+)\s*발(?:이\s*장전|을\s*장전)"
+    r"|(\d+)\s*发弹药|弹药\s*(\d+)\s*发"
+    r"|(\d+)\s*ammo\b",
+    re.IGNORECASE,
+)
 _ATK_SCALE_SUFFIX_RE = re.compile(
     r"^(?:attack@)?(?:s\d+[._])?(?:multi_|defensive_|base_)?atk_scale(?:_s?\d+)?$|^.*\[atk_scale\]\.atk_scale$"
 )
@@ -240,7 +260,14 @@ def _is_enemy_stat_context(raw_desc: str, key: str) -> bool:
     if not match:
         return False
     prefix = clean_rich_text(raw_desc[max(0, match.start() - 48) : match.start()])
-    return any(tok in prefix for tok in ("적의", "목표의", "목표는", "명중된", "피격된", "범위 내 적", "모든 적"))
+    prefix_low = prefix.lower()
+    return any(
+        tok in prefix
+        for tok in (
+            "적의", "목표의", "목표는", "명중된", "피격된", "범위 내 적", "모든 적",
+            "敌人的", "目标的", "命中的", "范围内敌人", "所有敌人", "使敌人", "使目标",
+        )
+    ) or any(tok in prefix_low for tok in ("enemy", "enemies", "target's", "targets'"))
 
 
 def parse_skill_modifiers(
@@ -280,21 +307,32 @@ def parse_skill_modifiers(
             val = eff_bb[scale_key]
             # Ignore small periodic aura DoT ticks (e.g. Ling S3 `atk_scale=0.2, interval=0.5`)
             # when the skill already has a direct ATK% buff.
-            if atk_pct > 0.0 and val < 0.5 and ("interval" in eff_bb or "초당" in clean_desc or "마다" in clean_desc):
+            if atk_pct > 0.0 and val < 0.5 and (
+                "interval" in eff_bb
+                or any(tok in clean_desc for tok in ("초당", "마다", "每秒", "每隔"))
+                or "every second" in clean_desc.lower()
+            ):
                 continue
             # Additive bonus hits ("추가로 공격력의 180%/290%"): total = 1.0 (base) + bonus
-            if scale_key in ("extra_atk_scale", "extra_damage_ratio") and "추가로" in clean_desc:
+            if scale_key in ("extra_atk_scale", "extra_damage_ratio") and (
+                "추가로" in clean_desc or "额外" in clean_desc or "additional" in clean_desc.lower()
+            ):
                 atk_scale = min(10.0, 1.0 + val)
             else:
                 atk_scale = min(10.0, val)
             break
-    if atk_scale == 1.0 and "attack@heal_scale" in eff_bb and ("치료" in clean_desc or "HP 회복" in clean_desc):
-        if 0.2 <= eff_bb["attack@heal_scale"] <= 5.0 and "초당" not in clean_desc:
+    if atk_scale == 1.0 and "attack@heal_scale" in eff_bb and (
+        any(tok in clean_desc for tok in ("치료", "HP 회복", "治疗", "恢复生命"))
+        or "heal" in clean_desc.lower()
+    ):
+        if 0.2 <= eff_bb["attack@heal_scale"] <= 5.0 and not any(tok in clean_desc for tok in ("초당", "每秒")):
             atk_scale = eff_bb["attack@heal_scale"]
     if atk_scale == 1.0:
         for k, v in eff_bb.items():
             if _ATK_SCALE_SUFFIX_RE.match(k) and 0.1 < v <= 10.0:
-                if atk_pct > 0.0 and v < 0.5 and ("interval" in eff_bb or "초당" in clean_desc):
+                if atk_pct > 0.0 and v < 0.5 and (
+                    "interval" in eff_bb or "초당" in clean_desc or "每秒" in clean_desc
+                ):
                     continue
                 atk_scale = max(atk_scale, v) if v > 1.0 else v
                 break
@@ -306,10 +344,15 @@ def parse_skill_modifiers(
     else:
         m_hit = _MULTI_HIT_RE.search(clean_desc)
         if m_hit:
-            parsed_hits = int(m_hit.group(1))
-            if 2 <= parsed_hits <= 15:
-                hit_count = parsed_hits
-        elif "추가로 공격력의" in clean_desc and "atk_scale" in eff_bb and eff_bb["atk_scale"] >= 1.5 and "공중 부양" in clean_desc:
+            hit_grp = next((g for g in m_hit.groups() if g), None)
+            if hit_grp:
+                parsed_hits = int(hit_grp)
+                if 2 <= parsed_hits <= 15:
+                    hit_count = parsed_hits
+        elif (
+            ("추가로 공격력의" in clean_desc and "공중 부양" in clean_desc)
+            or ("额外" in clean_desc and "浮空" in clean_desc)
+        ) and "atk_scale" in eff_bb and eff_bb["atk_scale"] >= 1.5:
             # e.g. Irene S1: 200% hit + levitate + additional 200% hit
             hit_count = 2
 
@@ -381,7 +424,12 @@ def parse_skill_modifiers(
         if val < 0:
             bat_delta = val
         elif val > 0:
-            if ("딜레이" in clean_desc or "간격" in clean_desc) and "감소" in clean_desc and val < 1.0:
+            desc_low = clean_desc.lower()
+            if (
+                (("딜레이" in clean_desc or "간격" in clean_desc) and "감소" in clean_desc)
+                or ("攻击间隔" in clean_desc and ("缩短" in clean_desc or "减小" in clean_desc))
+                or ("attack interval" in desc_low and "reduc" in desc_low)
+            ) and val < 1.0:
                 bat_multiplier = max(0.05, val)
             else:
                 bat_delta = val
@@ -413,28 +461,37 @@ def parse_skill_modifiers(
     m_drone = _EXTRA_DRONE_RE.search(clean_desc)
     if m_drone:
         extra_drones = max(0, min(10, int(m_drone.group(1))))
-    elif "공중 유닛" in clean_desc and "attack@cnt" in eff_bb and eff_bb["attack@cnt"] > 0:
+    elif ("공중 유닛" in clean_desc or "浮游单元" in clean_desc or "drone" in clean_desc.lower()) and "attack@cnt" in eff_bb and eff_bb["attack@cnt"] > 0:
         extra_drones = max(0, min(10, int(round(eff_bb["attack@cnt"]))))
 
-    stop_phrases = ("공격을 진행하지 않", "공격을 중지", "공격 중지")
-    has_stop = any(p in clean_desc for p in stop_phrases)
-    is_heal_switch = has_stop and ("HP 회복" in clean_desc or "치료" in clean_desc)
-    body_stops_drones_attack = has_stop and ("공중 유닛을 사용하여" in clean_desc)
+    desc_low = clean_desc.lower()
+    stop_phrases = ("공격을 진행하지 않", "공격을 중지", "공격 중지", "停止攻击", "不再攻击")
+    has_stop = any(p in clean_desc for p in stop_phrases) or "stops attacking" in desc_low
+    is_heal_switch = has_stop and (
+        any(p in clean_desc for p in ("HP 회복", "치료", "治疗", "恢复生命"))
+        or "heal" in desc_low
+    )
+    body_stops_drones_attack = has_stop and ("공중 유닛을 사용하여" in clean_desc or "浮游单元" in clean_desc)
 
     # Layer 1: Detect periodic zone DoT or end-of-skill detonation on "공격 중지" skills
     zone_dps_atk_ratio = 0.0
     end_burst_atk_scale = 0.0
     if has_stop and not is_heal_switch and not body_stops_drones_attack:
-        if "초당" in clean_desc and ("대미지" in clean_desc or "피해" in clean_desc):
+        if any(t in clean_desc for t in ("초당", "每秒")) and any(d in clean_desc for d in ("대미지", "피해", "伤害")):
             m_dot = _ZONE_DOT_DESC_RE.search(clean_desc)
             if m_dot:
-                zone_dps_atk_ratio = int(m_dot.group(1)) / 100.0
+                dot_grp = next((g for g in m_dot.groups() if g), None)
+                if dot_grp:
+                    zone_dps_atk_ratio = int(dot_grp) / 100.0
             elif atk_scale != 1.0:
                 zone_dps_atk_ratio = atk_scale
             # Lava Alter S2 puts a ring on both herself AND an ally (2 overlapping rings)
-            if "자신과 해당 아군에게" in clean_desc and zone_dps_atk_ratio > 0:
+            if ("자신과 해당 아군에게" in clean_desc or "自身与该友方" in clean_desc) and zone_dps_atk_ratio > 0:
                 zone_dps_atk_ratio *= 2.0
-        elif ("스킬 종료 시" in clean_desc or "던져 주변에" in clean_desc) and ("대미지" in clean_desc or "피해" in clean_desc):
+        elif (
+            any(e in clean_desc for e in ("스킬 종료 시", "던져 주변에", "技能结束时"))
+            and any(d in clean_desc for d in ("대미지", "피해", "伤害"))
+        ):
             if atk_scale > 1.0:
                 end_burst_atk_scale = atk_scale
 
@@ -452,6 +509,8 @@ def parse_skill_modifiers(
         ("공격력이 점진적으로 +" in clean_desc and "까지 증가" in clean_desc)
         or ("공격력과 방어력이 점진적으로 +" in clean_desc and "까지 증가" in clean_desc)
         or ("점차 +0%로 하락" in clean_desc)
+        or ("逐渐提升至" in clean_desc)
+        or ("逐渐衰减至" in clean_desc)
     ):
         ramp_avg_factor = 0.50
 
@@ -463,35 +522,50 @@ def parse_skill_modifiers(
     if ep_damage_ratio == 0.0:
         m_ep = _EP_DESC_RE.search(clean_desc)
         if m_ep:
-            ep_damage_ratio = int(m_ep.group(1)) / 100.0
+            ep_grp = next((g for g in m_ep.groups() if g), None)
+            if ep_grp:
+                ep_damage_ratio = int(ep_grp) / 100.0
 
-    aoe_all_blocked = "저지하고 있는 모든 적" in clean_desc
-    aoe_all_in_range = any(
-        p in clean_desc
-        for p in (
-            "범위 내 모든 적",
-            "범위 내의 모든 적",
-            "주변의 모든 적",
-            "주변의 모든 지상 적",
-            "주변 4칸의 모든 적",
-            "주위 모든 적",
-            "범위 내 모든 지상 적",
+    aoe_all_blocked = (
+        "저지하고 있는 모든 적" in clean_desc
+        or "阻挡的所有敌人" in clean_desc
+        or "all blocked enemies" in desc_low
+    )
+    aoe_all_in_range = (
+        any(
+            p in clean_desc
+            for p in (
+                "범위 내 모든 적",
+                "범위 내의 모든 적",
+                "주변의 모든 적",
+                "주변의 모든 지상 적",
+                "주변 4칸의 모든 적",
+                "주위 모든 적",
+                "범위 내 모든 지상 적",
+                "范围内所有敌人",
+                "范围内所有地面敌人",
+                "周围所有敌人",
+                "周围所有地面敌人",
+                "攻击范围内所有敌人",
+            )
         )
-    ) or (
-        any(p in clean_desc for p in ("범위 내 모든 아군", "주변의 모든 아군"))
-        and any(h in clean_desc for h in ("모두 치료", "HP를 회복", "HP 회복", "초당 공격력의"))
+        or "all enemies within" in desc_low
+        or (
+            any(p in clean_desc for p in ("범위 내 모든 아군", "주변의 모든 아군", "范围内所有友方", "周围所有友方"))
+            and any(h in clean_desc for h in ("모두 치료", "HP를 회복", "HP 회복", "초당 공격력의", "治疗", "恢复生命"))
+        )
     )
 
     dmg_override: DamageType | None = None
     if is_heal_switch:
         dmg_override = "HEAL"
-    elif "트루 대미지로 변경" in clean_desc or "트루 대미지로 전환" in clean_desc:
+    elif any(p in clean_desc for p in ("트루 대미지로 변경", "트루 대미지로 전환", "变为真实伤害", "改为真实伤害")):
         dmg_override = "TRUE"
-    elif "원소 대미지로 변경" in clean_desc or "원소 대미지로 전환" in clean_desc:
+    elif any(p in clean_desc for p in ("원소 대미지로 변경", "원소 대미지로 전환", "变为元素伤害", "改为元素伤害")):
         dmg_override = "ELEMENTAL"
-    elif "마법 대미지로 변경" in clean_desc or "마법 대미지로 전환" in clean_desc:
+    elif any(p in clean_desc for p in ("마법 대미지로 변경", "마법 대미지로 전환", "变为法术伤害", "改为法术伤害")):
         dmg_override = "ARTS"
-    elif "물리 대미지로 변경" in clean_desc or "물리 대미지로 전환" in clean_desc:
+    elif any(p in clean_desc for p in ("물리 대미지로 변경", "물리 대미지로 전환", "变为物理伤害", "改为物理伤害")):
         dmg_override = "PHYSICAL"
     else:
         # Pick the primary (earliest non-rider) damage type mentioned in the skill description.
@@ -502,12 +576,21 @@ def parse_skill_modifiers(
             ("원소 대미지", "ELEMENTAL"),
             ("마법 대미지", "ARTS"),
             ("물리 대미지", "PHYSICAL"),
+            ("真实伤害", "TRUE"),
+            ("元素伤害", "ELEMENTAL"),
+            ("法术伤害", "ARTS"),
+            ("物理伤害", "PHYSICAL"),
+            ("True damage", "TRUE"),
+            ("Elemental damage", "ELEMENTAL"),
+            ("Arts damage", "ARTS"),
+            ("Physical damage", "PHYSICAL"),
         ):
             pos = clean_desc.find(phrase)
             if pos >= 0:
                 prefix = clean_desc[max(0, pos - 28) : pos]
                 if dtype in ("TRUE", "ELEMENTAL") and any(
-                    r in prefix for r in ("추가로", "초당", "이동 거리에 비례", "이동한 거리에 비례")
+                    r in prefix
+                    for r in ("추가로", "초당", "이동 거리에 비례", "이동한 거리에 비례", "额外", "每秒", "additional")
                 ):
                     continue
                 candidates.append((pos, dtype))
@@ -549,7 +632,10 @@ def parse_skill_modifiers(
     )
 
 
-_TOKEN_BLOCK_RE = re.compile(r"적\s*(\d+)\s*명\s*저지\s*가능")
+_TOKEN_BLOCK_RE = re.compile(
+    r"적\s*(\d+)\s*명\s*저지\s*가능|阻挡\s*(\d+)\s*个敌人|block\s*(\d+)\s*enem",
+    re.IGNORECASE,
+)
 
 
 def _extract_tokens(
@@ -600,7 +686,9 @@ def _extract_tokens(
         if blk == 0:
             m_blk = _TOKEN_BLOCK_RE.search(desc)
             if m_blk:
-                blk = int(m_blk.group(1))
+                blk_grp = next((g for g in m_blk.groups() if g), None)
+                if blk_grp:
+                    blk = int(blk_grp)
 
         is_return_marker = "복귀" in desc or "배치 불가" in desc and "적이 있는" not in desc
         is_invuln = any(k in desc for k in ("공격을 받지 않", "공격받지 않", "피격되지 않"))
@@ -850,7 +938,7 @@ def _extract_kit_profile(
             if tgt_key in bb and bb[tgt_key] > 1.0:
                 max_targets = max(max_targets, min(bb[tgt_key], 10.0))
 
-    # Build combined Korean/keyword corpus across trait, skills, talents, tags
+    # Build combined multilingual (KR/CN/EN) keyword corpus across trait, skills, talents, tags
     tag_set = set(tags)
     corpus = " ".join(
         [
@@ -859,73 +947,120 @@ def _extract_kit_profile(
             *(t.description for t in talents),
         ]
     )
+    corpus_low = corpus.lower()
 
     def _has_any(*keywords: str) -> bool:
-        return any(kw in corpus for kw in keywords)
+        return any(kw in corpus or kw.lower() in corpus_low for kw in keywords)
 
-    cap_arts = 1.0 if _has_any("마법 대미지", "마법 피해", "마법 공격") else 0.0
-    cap_true = 1.0 if _has_any("트루 대미지") else 0.0
+    cap_arts = 1.0 if _has_any("마법 대미지", "마법 피해", "마법 공격", "法术伤害", "法术攻击", "Arts damage") else 0.0
+    cap_true = 1.0 if _has_any("트루 대미지", "真实伤害", "True damage") else 0.0
     cap_elem = (
         1.0
-        if ("원소" in tag_set or _has_any("원소 피해", "쇠약 피해", "신경 손상", "소각 피해", "침식 피해", "원소 폭발"))
+        if (
+            bool(tag_set & {"원소", "元素", "Elemental"})
+            or _has_any(
+                "원소 피해", "쇠약 피해", "신경 손상", "소각 피해", "침식 피해", "원소 폭발",
+                "元素伤害", "元素损伤", "凋亡损伤", "灼燃损伤", "神经损伤", "侵蚀损伤",
+                "Elemental damage", "Necrosis", "Burn Damage",
+            )
+        )
         else 0.0
     )
-    cap_heal = 1.0 if ("힐링" in tag_set or _has_any("아군을 치료", "아군의 HP를", "HP를 회복")) else 0.0
+    cap_heal = (
+        1.0
+        if (
+            bool(tag_set & {"힐링", "治疗", "Healing"})
+            or _has_any("아군을 치료", "아군의 HP를", "HP를 회복", "治疗友方", "恢复友方", "恢复生命", "heals", "restores HP")
+        )
+        else 0.0
+    )
     cap_aoe = (
         1.0
         if (
-            "범위공격" in tag_set
+            bool(tag_set & {"범위공격", "群攻", "AoE"})
             or max_targets >= 2.0
-            or _has_any("범위 내 모든 적", "주위 모든 적", "주변의 모든 적", "범위 마법", "범위 물리", "동시에 목표")
+            or _has_any(
+                "범위 내 모든 적", "주위 모든 적", "주변의 모든 적", "범위 마법", "범위 물리", "동시에 목표",
+                "范围内所有敌人", "周围所有敌人", "群体法术", "群体物理", "同时攻击",
+                "all enemies within", "AoE Arts", "AoE Physical",
+            )
         )
         else 0.0
     )
     cap_cc = (
         1.0
         if (
-            "제어형" in tag_set
+            bool(tag_set & {"제어형", "控场", "Crowd-Control"})
             or any("stun" in s.blackboard for s in skills)
-            or _has_any("기절", "속박", "빙결", "수면", "공중 부양", "공포")
+            or _has_any(
+                "기절", "속박", "빙결", "수면", "공중 부양", "공포",
+                "晕眩", "束缚", "冻结", "沉睡", "浮空", "战栗", "恐惧",
+                "Stun", "Bind", "Frozen", "Sleep", "Levitate", "Frighten",
+            )
         )
         else 0.0
     )
     cap_slow = (
         1.0
         if (
-            "감속" in tag_set
+            bool(tag_set & {"감속", "减速", "Slow"})
             or any("sluggish" in s.blackboard for s in skills)
-            or _has_any("정지", "이동 속도 -", "이동 속도가")
+            or _has_any("정지", "이동 속도 -", "이동 속도가", "停顿", "移动速度-", "移动速度降低", "Slow", "movement speed")
         )
         else 0.0
     )
     cap_debuff = (
         1.0
-        if ("디버프" in tag_set or _has_any("방어력 -", "마법 저항 -", "취약", "침묵", "공격력 -"))
+        if (
+            bool(tag_set & {"디버프", "削弱", "Debuff"})
+            or _has_any("방어력 -", "마법 저항 -", "취약", "침묵", "공격력 -", "防御力-", "法术抗性-", "脆弱", "沉默", "攻击力-", "Fragile", "Silence")
+        )
         else 0.0
     )
     cap_buff = (
         1.0
-        if ("지원" in tag_set or _has_any("아군의 공격력", "아군의 공격 속도", "아군의 SP", "고무"))
-        else 0.0
-    )
-    cap_dp = 1.0 if ("코스트+" in tag_set or _has_any("배치 코스트", "코스트를")) else 0.0
-    cap_frd = 1.0 if "쾌속부활" in tag_set else 0.0
-    cap_shift = (
-        1.0
         if (
-            "강제이동" in tag_set
-            or any("force" in s.blackboard for s in skills)
-            or _has_any("밀쳐", "끌어당")
+            bool(tag_set & {"지원", "支援", "Support"})
+            or _has_any("아군의 공격력", "아군의 공격 속도", "아군의 SP", "고무", "友方单位攻击力", "友方攻击速度", "技力回复", "鼓舞", "Inspire")
         )
         else 0.0
     )
-    cap_summon = 1.0 if ("소환" in tag_set or _has_any("소환물", "소환할 수")) else 0.0
-    cap_stealth = 1.0 if _has_any("은신", "위장") else 0.0
+    cap_dp = (
+        1.0
+        if (
+            bool(tag_set & {"코스트+", "费用回复", "DP-Recovery"})
+            or _has_any("배치 코스트", "코스트를", "部署费用", "回复费用", "DP")
+        )
+        else 0.0
+    )
+    cap_frd = 1.0 if bool(tag_set & {"쾌속부활", "快速复活", "Fast-Redeploy"}) else 0.0
+    cap_shift = (
+        1.0
+        if (
+            bool(tag_set & {"강제이동", "位移", "Shift"})
+            or any("force" in s.blackboard for s in skills)
+            or _has_any("밀쳐", "끌어당", "推开", "拉向", "中等力度", "较大力度", "pushed", "pulled")
+        )
+        else 0.0
+    )
+    cap_summon = (
+        1.0
+        if (
+            bool(tag_set & {"소환", "召唤", "Summon"})
+            or _has_any("소환물", "소환할 수", "召唤物", "可以召唤", "Summon")
+        )
+        else 0.0
+    )
+    cap_stealth = 1.0 if _has_any("은신", "위장", "隐匿", "迷彩", "Invisibility", "Camouflage") else 0.0
     cap_surv = (
         1.0
         if (
-            "생존형" in tag_set
-            or _has_any("보호막", "실드", "회피", "물리 회피", "마법 회피", "저항 효과", "HP가 1", "퇴각하지 않")
+            bool(tag_set & {"생존형", "生存", "Survival"})
+            or _has_any(
+                "보호막", "실드", "회피", "물리 회피", "마법 회피", "저항 효과", "HP가 1", "퇴각하지 않",
+                "护盾", "屏障", "闪避", "物理闪避", "法术闪避", "抵抗", "锁血", "不退场",
+                "Shield", "Barrier", "Dodge", "Resist",
+            )
         )
         else 0.0
     )

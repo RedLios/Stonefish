@@ -152,13 +152,18 @@ class TestSchemaAndParserUnit:
 
 class TestLockAndArtifactIntegrity:
     def test_lockfile_is_well_formed(self) -> None:
+        from src.sync import get_configured_servers
+
         lock = load_lock(LOCK_FILE)
         assert lock["repo"] == "ArknightsAssets/ArknightsGamedata"
         assert lock["server"] in ("kr", "cn", "en", "jp", "tw")
+        configured = get_configured_servers(lock)
+        assert lock["server"] in configured
         assert SHA_PATTERN.match(lock["commit_sha"]), "commit_sha must be a 40-char git SHA"
         assert len(lock["files"]) >= 8
+        valid_prefixes = tuple(f"{srv}/gamedata/" for srv in configured)
         for rel_path in lock["files"]:
-            assert rel_path.startswith(f"{lock['server']}/gamedata/")
+            assert rel_path.startswith(valid_prefixes)
             assert rel_path in lock["file_hashes"]
         joined = " ".join(lock["files"])
         assert "stage_table.json" in joined

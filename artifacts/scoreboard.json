@@ -1,0 +1,50 @@
+{
+  "n_records": 1497,
+  "n_stages": 40,
+  "n_folds": 5,
+  "k": 10,
+  "insufficient_data": false,
+  "reason": "",
+  "results": [
+    {
+      "name": "base_rate",
+      "task": "outcome",
+      "n": 1497,
+      "metrics": {
+        "brier": 0.0059883988673376945,
+        "log_loss": 0.03766999786447975,
+        "accuracy": 0.9939879759519038
+      },
+      "error": ""
+    },
+    {
+      "name": "simplex",
+      "task": "outcome",
+      "n": 1497,
+      "metrics": {
+        "brier": 0.17325205994655976,
+        "log_loss": 0.5007775873590807,
+        "accuracy": 0.7361389445557782
+      },
+      "error": ""
+    },
+    {
+      "name": "popularity",
+      "task": "ranking",
+      "n": 1488,
+      "metrics": {
+        "recall@10": 0.2857701084011568
+      },
+      "error": ""
+    },
+    {
+      "name": "stage_recommender",
+      "task": "ranking",
+      "n": 1488,
+      "metrics": {
+        "recall@10": 0.30334111266570946
+      },
+      "error": ""
+    }
+  ]
+}

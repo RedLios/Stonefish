@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -131,6 +132,116 @@ def rewrite_files_for_server(server: str) -> list[str]:
     return excel_files + extra_files
 
 
+def normalize_server_list(servers: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    for raw in servers:
+        srv = str(raw).strip().lower()
+        if not srv:
+            continue
+        if srv not in SUPPORTED_SERVERS:
+            raise ValueError(
+                f"Unsupported server '{srv}'. Choose from: {', '.join(SUPPORTED_SERVERS)}"
+            )
+        if srv not in out:
+            out.append(srv)
+    return out
+
+
+def get_configured_servers(lock_data: dict[str, Any]) -> list[str]:
+    active = str(lock_data.get("server") or "kr").strip().lower()
+    raw_servers = lock_data.get("servers")
+    if isinstance(raw_servers, list) and raw_servers:
+        servers = normalize_server_list(raw_servers)
+    else:
+        servers = [active] if active in SUPPORTED_SERVERS else ["kr"]
+    if active in SUPPORTED_SERVERS and active not in servers:
+        servers.insert(0, active)
+    return servers
+
+
+def rewrite_files_for_servers(servers: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for srv in normalize_server_list(servers):
+        for rel in rewrite_files_for_server(srv):
+            if rel not in seen:
+                seen.add(rel)
+                out.append(rel)
+    return out
+
+
+def list_cached_servers(data_dir: Path = DATA_DIR) -> list[str]:
+    """Return servers whose core character_table.json is already cached locally."""
+    return [
+        srv
+        for srv in SUPPORTED_SERVERS
+        if (data_dir / srv / "gamedata" / "excel" / "character_table.json").exists()
+    ]
+
+
+def is_server_cached(server: str, data_dir: Path = DATA_DIR) -> bool:
+    """Return True if all default gamedata tables for `server` exist in `data_dir`."""
+    return all(
+        local_path_for(rel, data_dir=data_dir).exists()
+        for rel in rewrite_files_for_server(server)
+    )
+
+
+def switch_server(
+    server: str,
+    *,
+    lock_path: Path = LOCK_FILE,
+    data_dir: Path = DATA_DIR,
+    sync_if_missing: bool = True,
+) -> SyncResult:
+    """Switch the active server in gamedata.lock.json without wiping other cached servers."""
+    target = str(server).strip().lower()
+    if target not in SUPPORTED_SERVERS:
+        raise ValueError(
+            f"Unsupported server '{server}'. Choose from: {', '.join(SUPPORTED_SERVERS)}"
+        )
+    lock_data = load_lock(lock_path)
+    sha = str(lock_data.get("commit_sha") or "")
+    configured = get_configured_servers(lock_data)
+    if target not in configured:
+        configured.append(target)
+
+    if is_server_cached(target, data_dir=data_dir):
+        lock_data["server"] = target
+        lock_data["servers"] = configured
+        existing_files = list(lock_data.get("files") or [])
+        for rel in rewrite_files_for_servers(configured):
+            if rel not in existing_files:
+                existing_files.append(rel)
+        lock_data["files"] = existing_files
+        file_hashes: dict[str, str] = dict(lock_data.get("file_hashes") or {})
+        for rel in rewrite_files_for_server(target):
+            dest = local_path_for(rel, data_dir=data_dir)
+            if rel not in file_hashes and dest.exists():
+                file_hashes[rel] = compute_sha256(dest)
+        lock_data["file_hashes"] = file_hashes
+        save_lock(lock_data, lock_path)
+        return SyncResult(
+            updated=False,
+            previous_sha=sha,
+            current_sha=sha,
+            downloaded_files=[],
+            skipped_files=[local_path_for(r, data_dir=data_dir) for r in rewrite_files_for_server(target)],
+        )
+
+    if not sync_if_missing:
+        raise FileNotFoundError(
+            f"서버 '{target}'의 로컬 캐시가 완전하지 않습니다. 먼저 `python -m src.main sync --add-server {target}`를 실행하세요."
+        )
+
+    return sync_gamedata(
+        lock_path=lock_path,
+        data_dir=data_dir,
+        server=target,
+        add_servers=[target],
+    )
+
+
 def sync_gamedata(
     *,
     lock_path: Path = LOCK_FILE,
@@ -138,6 +249,8 @@ def sync_gamedata(
     update_lock: bool = False,
     force: bool = False,
     server: str | None = None,
+    servers: Sequence[str] | None = None,
+    add_servers: Sequence[str] | None = None,
     check_only: bool = False,
 ) -> SyncResult:
     lock_data = load_lock(lock_path)
@@ -147,14 +260,51 @@ def sync_gamedata(
     current_sha = previous_sha
     lock_changed = False
 
-    if server and server != lock_data.get("server"):
-        lock_data["server"] = server
-        lock_data["files"] = rewrite_files_for_server(server)
-        lock_data["file_hashes"] = {}
+    active_server = str(lock_data.get("server") or "kr").strip().lower()
+    configured_servers = get_configured_servers(lock_data)
+
+    if server:
+        target = str(server).strip().lower()
+        if target not in SUPPORTED_SERVERS:
+            raise ValueError(
+                f"Unsupported server '{server}'. Choose from: {', '.join(SUPPORTED_SERVERS)}"
+            )
+        if target != active_server:
+            active_server = target
+            lock_data["server"] = active_server
+            lock_changed = True
+        if active_server not in configured_servers:
+            configured_servers.append(active_server)
+            lock_changed = True
+
+    if servers is not None:
+        new_servers = normalize_server_list(servers)
+        if not new_servers:
+            raise ValueError("servers list cannot be empty.")
+        if active_server not in new_servers:
+            active_server = new_servers[0]
+            lock_data["server"] = active_server
+        if new_servers != configured_servers:
+            configured_servers = new_servers
+            lock_changed = True
+
+    if add_servers:
+        for srv in normalize_server_list(add_servers):
+            if srv not in configured_servers:
+                configured_servers.append(srv)
+                lock_changed = True
+
+    if lock_data.get("servers") != configured_servers:
+        lock_data["servers"] = configured_servers
         lock_changed = True
+
+    required_files = rewrite_files_for_servers(configured_servers)
+    if servers is not None:
+        # When explicitly replacing the server list, prune files from removed servers.
+        if lock_data.get("files") != required_files:
+            lock_data["files"] = required_files
+            lock_changed = True
     else:
-        active_server = str(lock_data.get("server") or "kr")
-        required_files = rewrite_files_for_server(active_server)
         existing_files = list(lock_data.get("files") or [])
         for req in required_files:
             if req not in existing_files:
@@ -253,7 +403,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--server",
         choices=SUPPORTED_SERVERS,
         default=None,
-        help="Switch server folder (kr, cn, en, jp, tw) and update file list.",
+        help="Switch active server folder (kr, cn, en, jp, tw) while preserving other cached servers.",
+    )
+    parser.add_argument(
+        "--servers",
+        nargs="+",
+        choices=SUPPORTED_SERVERS,
+        default=None,
+        help="Sync an explicit list of servers (e.g. --servers kr cn).",
+    )
+    parser.add_argument(
+        "--add-server",
+        action="append",
+        choices=SUPPORTED_SERVERS,
+        default=None,
+        help="Add one or more servers to sync alongside the active server (repeatable).",
     )
     return parser
 
@@ -264,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:
         update_lock=args.update_lock,
         force=args.force,
         server=args.server,
+        servers=args.servers,
+        add_servers=args.add_server,
         check_only=args.check_only,
     )
 
