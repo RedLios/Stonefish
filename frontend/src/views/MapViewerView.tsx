@@ -94,6 +94,8 @@ export const MapViewerView: React.FC<Props> = ({
   const [query, setQuery] = useState("");
   const [stageType, setStageType] = useState("ALL");
   const [stages, setStages] = useState<StageListItem[]>([]);
+  const [stageTotal, setStageTotal] = useState(0);
+  const [loadingMoreStages, setLoadingMoreStages] = useState(false);
   const [galleryPage, setGalleryPage] = useState(1);
   const [galleryData, setGalleryData] = useState<StageGalleryResponse | null>(null);
 
@@ -214,15 +216,43 @@ export const MapViewerView: React.FC<Props> = ({
   useEffect(() => {
     let alive = true;
     api
-      .stages(query, stageType, 80)
+      .stages(query, stageType, 200, 0)
       .then((res) => {
-        if (alive) setStages(res.items);
+        if (alive) {
+          setStages(res.items);
+          setStageTotal(res.total);
+        }
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
   }, [query, stageType]);
+
+  const handleLoadMoreStages = async (loadAll = false) => {
+    if (loadingMoreStages || stages.length >= stageTotal) return;
+    setLoadingMoreStages(true);
+    try {
+      const nextLimit = loadAll ? Math.max(200, stageTotal - stages.length) : 200;
+      const res = await api.stages(query, stageType, nextLimit, stages.length);
+      setStages((prev) => {
+        const seen = new Set(prev.map((s) => s.stage_id));
+        const merged = [...prev];
+        for (const item of res.items) {
+          if (!seen.has(item.stage_id)) {
+            seen.add(item.stage_id);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+      setStageTotal(res.total);
+    } catch {
+      // ignore transient errors
+    } finally {
+      setLoadingMoreStages(false);
+    }
+  };
 
   useEffect(() => {
     if (viewMode !== "gallery") return;
@@ -911,20 +941,50 @@ export const MapViewerView: React.FC<Props> = ({
             </button>
           ))}
         </div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "#a8a29e", marginBottom: 6 }}>
+          <span>
+            표시 {stages.length.toLocaleString()} / 전체 {stageTotal.toLocaleString()}개
+          </span>
+          {stages.length < stageTotal && (
+            <button
+              className="crystal-btn sm"
+              disabled={loadingMoreStages}
+              onClick={() => handleLoadMoreStages(true)}
+            >
+              {loadingMoreStages ? "로딩 중..." : "전체 불러오기"}
+            </button>
+          )}
+        </div>
         <div className="scroll-list">
           {stages.map((s) => (
             <div
               key={s.stage_id}
               className={`list-card ${detail?.stage_id === s.stage_id ? "selected" : ""}`}
               onClick={() => setSelectedStageId(s.stage_id)}
+              title={s.zone_name ? `${s.zone_name} · ${s.stage_id}` : s.stage_id}
             >
               <div>
                 <div style={{ fontWeight: 800, color: "#fde047" }}>{s.code}</div>
                 <div style={{ fontSize: 11, color: "#a8a29e" }}>{s.name}</div>
+                {s.zone_name && (
+                  <div style={{ fontSize: 10, color: "#78716c" }}>{s.zone_name}</div>
+                )}
               </div>
               <span className="tag-chip">{s.stage_type || "STAGE"}</span>
             </div>
           ))}
+          {stages.length < stageTotal && (
+            <button
+              className="crystal-btn sm primary"
+              style={{ width: "100%", marginTop: 6 }}
+              disabled={loadingMoreStages}
+              onClick={() => handleLoadMoreStages(false)}
+            >
+              {loadingMoreStages
+                ? "불러오는 중..."
+                : `더 보기 (+${Math.min(200, stageTotal - stages.length)}개)`}
+            </button>
+          )}
         </div>
       </div>
 

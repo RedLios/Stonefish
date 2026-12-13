@@ -321,7 +321,7 @@ class BattleSimResult:
     stage_id: str
     stage_code: str
     cleared: bool
-    stars: int  # 3 = 0 leaks & 0 ally deaths, 2 = 0 leaks, 1 = cleared w/ leaks, 0 = failed
+    stars: int  # 3 = full LP (life_points == max_lp), 2 = cleared with LP loss (0 < LP < max_lp), 0 = failed
     life_points_left: int
     max_life_points: int
     enemies_killed: int
@@ -6743,44 +6743,63 @@ def simulate_stage_battle(
             _record_frame(t)
             next_snap_t += snapshot_interval
 
-        # Stop early once all scheduled enemies have spawned and all live enemies have been resolved
-        if next_spawn_idx >= scheduled_spawns_count and all(not e.alive for e in enemies):
+        # Stop immediately on mission failure (defense LP depleted)
+        if life_points <= 0:
+            break
+
+        # Stop early once all scheduled & branch enemies have spawned and all live enemies have been resolved
+        if (
+            next_spawn_idx >= scheduled_spawns_count
+            and not pending_branch_spawns
+            and all(not e.alive for e in enemies)
+        ):
             break
 
     _record_frame(t)
-    cleared = life_points > 0 and (killed + leaked >= total_enemies)
+    all_resolved = (
+        next_spawn_idx >= scheduled_spawns_count
+        and not pending_branch_spawns
+        and all(not e.alive for e in enemies)
+    )
+    cleared = life_points > 0 and all_resolved
     if not cleared:
         stars = 0
-    elif leaked == 0 and ally_deaths == 0:
+    elif life_points >= max_lp:
         stars = 3
-    elif leaked == 0:
-        stars = 2
     else:
-        stars = 1
+        stars = 2
 
     # Concise Korean diagnostic bottleneck summary
     first_leak = next((ev for ev in events if ev.kind == "LEAK"), None)
     first_down = next((ev for ev in events if ev.kind == "ALLY_DOWN"), None)
     ret_txt = f" · 전술퇴각 {retreats}회" if retreats > 0 else ""
+    down_note = f" · 전투불능 {ally_deaths}회" if ally_deaths > 0 else ""
     if cleared and stars == 3:
-        summary = f"3★ 클리어 추정 ({t:.0f}초 · 처치 {killed}/{total_enemies} · 누수 0{ret_txt})"
+        summary = f"3★ 클리어 추정 ({t:.0f}초 · 처치 {killed}/{total_enemies} · 누수 0{down_note}{ret_txt})"
     elif cleared:
         detail_bits = []
         if leaked > 0 and first_leak:
-            detail_bits.append(f"누수 {leaked}체 (최초 {first_leak.time_sec:.0f}초 {first_leak.actor})")
+            detail_bits.append(
+                f"LP {life_points}/{max_lp} · 누수 {leaked}체 (최초 {first_leak.time_sec:.0f}초 {first_leak.actor})"
+            )
+        else:
+            detail_bits.append(f"LP {life_points}/{max_lp}")
         if ally_deaths > 0 and first_down:
             detail_bits.append(f"전투불능 {ally_deaths}회 (최초 {first_down.time_sec:.0f}초 {first_down.actor})")
         if retreats > 0:
             detail_bits.append(f"전술퇴각 {retreats}회")
         summary = f"{stars}★ 클리어 추정 ({t:.0f}초 · {' / '.join(detail_bits)})"
     else:
-        cause = (
-            f"{first_leak.time_sec:.0f}초 [{first_leak.actor}] 누수"
-            if first_leak
-            else "방어선 붕괴"
-        )
+        if life_points <= 0:
+            cause = (
+                f"방어 목표 HP 0 도달 — {first_leak.time_sec:.0f}초 [{first_leak.actor}] 누수"
+                if first_leak
+                else "방어 목표 HP 0 도달"
+            )
+        else:
+            cause = "시간 초과 (잔여 적 미처치)"
         down_txt = f" · {first_down.time_sec:.0f}초 [{first_down.actor}] 전투불능" if first_down else ""
-        summary = f"실패 추정 — {cause}{down_txt} (처치 {killed}/{total_enemies}, 누수 {leaked}{ret_txt})"
+        summary = f"실패 추정 — {cause}{down_txt} (LP {life_points}/{max_lp}, 처치 {killed}/{total_enemies}, 누수 {leaked}{ret_txt})"
 
     return BattleSimResult(
         stage_id=stage.stage_id,

@@ -33,7 +33,13 @@ from src.active_learner import (
 from src.battle_sim import optimize_placements_with_simulator, simulate_stage_battle
 from src.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
 from src.combat import evaluate_loadout_cycle, evaluate_operator_with_skill
-from src.config import ARTIFACTS_DIR, AVATAR_CACHE_DIR, SCHEMA_VERSION
+from src.config import (
+    ARTIFACTS_DIR,
+    AVATAR_CACHE_DIR,
+    LOCK_FILE,
+    SCHEMA_VERSION,
+    SUPPORTED_SERVERS,
+)
 from src.copilot import export_copilot, parse_copilot
 from src.danger_zone import compute_stage_danger_map
 from src.live_monitor import (
@@ -44,7 +50,7 @@ from src.live_monitor import (
 )
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.map_patterns import MapPatternCodebook, get_or_build_pattern_codebook
-from src.operator_names import OperatorNameIndex
+from src.operator_names import NAMES_ARTIFACT, OperatorNameIndex, build_operator_names
 from src.roguelike import (
     aggregate_relic_buffs,
     apply_relic_debuffs_to_profile,
@@ -61,7 +67,13 @@ from src.roster_scanner import (
 from src.stage import StageProfile, StageRepository
 from src.surface import SurfaceEngine
 from src.synergy_transformer import SynergyModelManager
-from src.sync import sync_gamedata
+from src.sync import (
+    get_configured_servers,
+    list_cached_servers,
+    load_lock,
+    switch_server,
+    sync_gamedata,
+)
 from src.unit_icons import sync_unit_icons
 from src.vectorizer import build_artifacts
 
@@ -390,39 +402,87 @@ class StonefishApiService:
         cb = self.codebook
         recs = self._record_store.load_all()
         unique_ops = {lo.operator.char_id for lo in eng.bundle.loadouts}
+        try:
+            lock_data = load_lock(LOCK_FILE)
+        except Exception:
+            lock_data = {}
+        mm = self.advisor.model_manager
+        pm = self.advisor.placement_model_manager
         return {
             "ok": True,
             "mode": "safe_core",
             "schema_version": SCHEMA_VERSION,
+            "server": str(lock_data.get("server") or "kr"),
+            "configured_servers": get_configured_servers(lock_data) if lock_data else ["kr"],
+            "cached_servers": list_cached_servers(),
+            "supported_servers": list(SUPPORTED_SERVERS),
+            "commit_sha": str(lock_data.get("commit_sha") or "")[:12],
             "operator_count": len(unique_ops),
             "loadout_count": len(eng.bundle.loadouts),
             "codebook_stages": len(cb.corpus_stage_ids),
             "codebook_k_3x3": cb.k_3x3,
             "codebook_k_4x3": cb.k_4x3,
             "clear_record_count": len(recs),
-            "simplex_trained_samples": getattr(self.advisor.model_manager, "trained_samples", 0),
+            "simplex_trained_samples": int(getattr(mm, "trained_record_count", 0)),
+            "simplex_last_loss": round(float(getattr(mm, "last_loss", 0.0)), 4),
+            "simplex_last_accuracy": round(float(getattr(mm, "last_accuracy", 0.0)), 4),
             "synergy_trained_samples": self.synergy_mgr.trained_samples,
+            "placement_trained_samples": int(getattr(pm, "trained_examples", 0)) if pm is not None else 0,
         }
 
-    def run_system_build(self, payload: dict[str, Any]) -> dict[str, Any]:
-        do_sync = bool(payload.get("sync", False))
-        update_lock = bool(payload.get("update_lock", False))
-        sync_info = None
-        if do_sync:
-            res = sync_gamedata(update_lock=update_lock)
-            sync_info = {"updated": res.updated, "sha": res.current_sha[:12]}
-        _, meta = build_artifacts(artifacts_dir=self.artifacts_dir)
+    def _reset_data_caches(self) -> None:
         with self._lock:
             self._loadout_engine = None
             self._surface_engine = None
             self._advisor = None
             self._synergy_mgr = None
+            self._name_index = None
+            self._stage_list_cache = None
+            self._stage_repo = StageRepository()
+
+    def run_system_build(self, payload: dict[str, Any]) -> dict[str, Any]:
+        do_sync = bool(payload.get("sync", False))
+        update_lock = bool(payload.get("update_lock", False))
+        add_server = str(payload.get("add_server") or "").strip().lower() or None
+        sync_info = None
+        if do_sync or add_server:
+            res = sync_gamedata(
+                update_lock=update_lock,
+                add_servers=[add_server] if add_server else None,
+            )
+            sync_info = {"updated": res.updated, "sha": res.current_sha[:12]}
+        _, meta = build_artifacts(artifacts_dir=self.artifacts_dir)
+        self._reset_data_caches()
         return {
             "ok": True,
             "sync": sync_info,
+            "server": meta.server,
             "operator_count": meta.operator_count,
             "schema_version": meta.schema_version,
         }
+
+    def switch_server_api(self, payload: dict[str, Any]) -> dict[str, Any]:
+        target = str(payload.get("server") or "").strip().lower()
+        if target not in SUPPORTED_SERVERS:
+            raise ValueError(f"지원하지 않는 서버입니다: '{target}'")
+        sync_if_missing = bool(payload.get("sync_if_missing", True))
+        res = switch_server(target, sync_if_missing=sync_if_missing)
+        _, meta = build_artifacts(artifacts_dir=self.artifacts_dir, server=target)
+        self._reset_data_caches()
+        return {
+            "ok": True,
+            "server": meta.server,
+            "operator_count": meta.operator_count,
+            "loadout_count": meta.loadout_count,
+            "downloaded_files": len(res.downloaded_files),
+            "cached_servers": list_cached_servers(),
+        }
+
+    def rebuild_operator_names_api(self) -> dict[str, Any]:
+        count = build_operator_names(NAMES_ARTIFACT)
+        with self._lock:
+            self._name_index = None
+        return {"ok": True, "operator_name_count": count}
 
     def rebuild_pattern_codebook(self) -> dict[str, Any]:
         with self._lock:
@@ -683,11 +743,19 @@ class StonefishApiService:
         }
 
     # ------------------------------------------------------------------ 3. Stages, Danger Zone, Placements, BattleSim
-    def list_stages(self, *, q: str = "", stage_type: str = "ALL", limit: int = 80) -> dict[str, Any]:
+    def list_stages(
+        self,
+        *,
+        q: str = "",
+        stage_type: str = "ALL",
+        limit: int = 200,
+        offset: int = 0,
+    ) -> dict[str, Any]:
         with self._lock:
             if self._stage_list_cache is None:
                 self._stage_list_cache = self._stage_repo.list_playable_stages()
             all_stages = self._stage_list_cache
+        zone_names = self._stage_repo.get_zone_names()
 
         q_low = q.strip().lower()
         st_u = stage_type.strip().upper()
@@ -695,25 +763,29 @@ class StonefishApiService:
         for s in all_stages:
             if st_u and st_u != "ALL" and getattr(s, "stage_type", "").upper() != st_u:
                 continue
+            zname = zone_names.get(s.zone_id, "")
             if q_low:
-                hay = f"{s.code} {s.name} {s.stage_id} {s.zone_id}".lower()
+                hay = f"{s.code} {s.name} {s.stage_id} {s.zone_id} {zname}".lower()
                 if q_low not in hay:
                     continue
-            filtered.append(s)
+            filtered.append((s, zname))
 
         total = len(filtered)
+        eff_offset = max(0, int(offset))
+        eff_limit = max(1, min(int(limit), 5000))
         items = [
             {
                 "stage_id": s.stage_id,
                 "code": s.code,
                 "name": s.name,
                 "zone_id": s.zone_id,
+                "zone_name": zname,
                 "stage_type": getattr(s, "stage_type", ""),
                 "danger_level": getattr(s, "danger_level", ""),
             }
-            for s in filtered[: max(1, min(limit, 300))]
+            for s, zname in filtered[eff_offset : eff_offset + eff_limit]
         ]
-        return {"total": total, "items": items}
+        return {"total": total, "offset": eff_offset, "limit": eff_limit, "items": items}
 
     def _serialize_enemy_entry(self, e: Any) -> dict[str, Any]:
         immunities = [
@@ -1393,16 +1465,21 @@ class StonefishApiService:
         }
 
     def train_simplex_model(self, payload: dict[str, Any]) -> dict[str, Any]:
-        epochs = max(5, min(200, int(payload.get("epochs") or 60)))
+        epochs = max(5, min(200, int(payload.get("epochs") or 30)))
+        batch_size = max(16, min(1024, int(payload.get("batch_size") or 256)))
+        cached_only = bool(payload.get("cached_only", True))
         records, weights = self._record_store.load_for_training()
-        lookup = build_stage_lookup(records, self._stage_repo)
+        lookup = build_stage_lookup(records, self._stage_repo, cached_only=cached_only)
         summary = self.advisor.model_manager.train_from_records(
             records,
             lookup,
-            self.loadout_engine,
+            self.advisor.loadout_by_id,
             epochs=epochs,
+            batch_size=batch_size,
             contributor_weights=weights,
         )
+        if summary.real_record_count > 0:
+            self.advisor.model_manager.save()
         return {
             "ok": True,
             "epochs": summary.epochs,
@@ -1416,6 +1493,68 @@ class StonefishApiService:
     def reset_simplex_model(self) -> dict[str, Any]:
         self.advisor.model_manager.reset_to_physics_prior()
         return {"ok": True}
+
+    def get_scoreboard(self) -> dict[str, Any]:
+        sb_path = self.artifacts_dir / "scoreboard.json"
+        if not sb_path.exists():
+            return {"exists": False, "report": None}
+        return {"exists": True, "report": json.loads(sb_path.read_text(encoding="utf-8"))}
+
+    def run_scoreboard_eval(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from src.evaluation import (
+            BaseRateModel,
+            PopularityRanker,
+            SimplexOutcomeModel,
+            StageRecommenderRanker,
+            report_to_jsonable,
+            run_scoreboard,
+        )
+
+        k = max(1, min(30, int(payload.get("k") or 10)))
+        epochs = max(5, min(80, int(payload.get("epochs") or 10)))
+        max_stages = max(0, min(200, int(payload.get("max_stages") or 40)))
+        cached_only = bool(payload.get("cached_only", True))
+
+        records, weights = self._record_store.load_for_training()
+        if cached_only:
+            records = [
+                r
+                for r in records
+                if self._stage_repo.is_stage_cached(r.stage_id)
+                or self._stage_repo.is_stage_cached(r.stage_code)
+            ]
+        if max_stages > 0:
+            by_st: dict[str, list[ClearRecord]] = {}
+            for r in records:
+                by_st.setdefault(r.stage_id, []).append(r)
+            ranked = sorted(
+                by_st.keys(),
+                key=lambda sid: (0 if any(not r.cleared for r in by_st[sid]) else 1, -len(by_st[sid]), sid),
+            )
+            kept = set(ranked[:max_stages])
+            records = [r for r in records if r.stage_id in kept]
+
+        report = run_scoreboard(
+            records,
+            [
+                BaseRateModel(),
+                SimplexOutcomeModel(
+                    self.loadout_engine,
+                    self._stage_repo,
+                    epochs=epochs,
+                    batch_size=256,
+                    cached_only=cached_only,
+                    contributor_weights=weights,
+                ),
+            ],
+            [PopularityRanker(), StageRecommenderRanker(self.loadout_engine, self._stage_repo)],
+            k=k,
+        )
+        data = report_to_jsonable(report)
+        sb_path = self.artifacts_dir / "scoreboard.json"
+        sb_path.parent.mkdir(parents=True, exist_ok=True)
+        sb_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"ok": True, "exists": True, "report": data}
 
     def get_active_learning_queries(self, *, stage_id: str = "", top_k: int = 5) -> dict[str, Any]:
         records, _ = self._record_store.load_for_training()
@@ -1455,19 +1594,64 @@ class StonefishApiService:
             ]
         }
 
-    def list_records(self, *, limit: int = 60) -> dict[str, Any]:
+    def list_records(
+        self,
+        *,
+        limit: int = 60,
+        offset: int = 0,
+        stage: str = "",
+        contributor: str = "",
+    ) -> dict[str, Any]:
         recs = self._record_store.load_all()
         recs_sorted = sorted(recs, key=lambda r: r.created_at, reverse=True)
+        stage_q = stage.strip().lower()
+        contrib_q = contributor.strip().lower()
+        filtered = recs_sorted
+        if stage_q:
+            filtered = [
+                r
+                for r in filtered
+                if stage_q in r.stage_code.lower() or stage_q in r.stage_id.lower()
+            ]
+        if contrib_q:
+            filtered = [r for r in filtered if r.contributor_id.lower() == contrib_q]
+
+        eff_limit = max(1, min(limit, 200))
+        eff_offset = max(0, offset)
+        page_items = filtered[eff_offset : eff_offset + eff_limit]
+
         contributors = self._record_store.list_contributors()
         valid_ids = {lo.operator.char_id for lo in self.loadout_engine.bundle.loadouts}
-        audits = self._record_store.audit_records(valid_char_ids=valid_ids, include_excluded=True)
+        # Skip O(N^2) full-store audit when dataset is very large; audit full store for small datasets
+        audits = (
+            self._record_store.audit_records(valid_char_ids=valid_ids, include_excluded=True)
+            if len(recs) <= 1000
+            else {}
+        )
+        reg = self._record_store.load_trust_registry()
         return {
             "total": len(recs),
+            "filtered_total": len(filtered),
+            "offset": eff_offset,
+            "limit": eff_limit,
+            "import_batches": [
+                {
+                    "batch_id": b.batch_id,
+                    "contributor_ids": list(b.contributor_ids),
+                    "source_file": b.source_file,
+                    "imported_count": b.imported_count,
+                    "skipped_duplicates": b.skipped_duplicates,
+                    "imported_at": b.imported_at,
+                    "rolled_back": b.rolled_back,
+                }
+                for b in reversed(reg.import_batches[-20:])
+            ],
             "contributors": [
                 {
                     "contributor_id": c.contributor_id,
                     "display_name": c.display_name,
                     "status": c.status,
+                    "trust_weight": c.trust_weight,
                     "record_count": c.total_records,
                     "clear_count": c.clear_count,
                     "fail_count": c.fail_count,
@@ -1508,7 +1692,7 @@ class StonefishApiService:
                         else {"severity": "ok", "badge": "정상", "reasons": []}
                     ),
                 }
-                for r in recs_sorted[: max(1, min(limit, 200))]
+                for r in page_items
             ],
         }
 
@@ -1604,6 +1788,35 @@ class StonefishApiService:
         deleted = self._record_store.delete(record_id)
         return {"ok": deleted, "record_id": record_id}
 
+    def update_clear_record(self, payload: dict[str, Any]) -> dict[str, Any]:
+        record_id = str(payload.get("record_id") or "").strip()
+        if not record_id:
+            raise ValueError("record_id가 필요합니다.")
+        existing = self._record_store.get(record_id)
+        if existing is None:
+            raise LookupError(f"기록을 찾을 수 없습니다: {record_id}")
+        cleared = bool(payload.get("cleared", existing.cleared))
+        stars = int(payload.get("stars", existing.stars))
+        stars = max(0, min(3, stars)) if cleared else 0
+        updated = existing.model_copy(
+            update={
+                "cleared": cleared,
+                "stars": stars,
+                "challenge_mode": bool(payload.get("challenge_mode", existing.challenge_mode)),
+                "fail_reason": str(payload.get("fail_reason", existing.fail_reason) or "") if not cleared else "",
+                "notes": str(payload.get("notes", existing.notes) or ""),
+            }
+        )
+        saved = self._record_store.update(record_id, updated)
+        return {"ok": saved is not None, "record_id": record_id}
+
+    def rollback_import_batch_api(self, payload: dict[str, Any]) -> dict[str, Any]:
+        batch_id = str(payload.get("batch_id") or "").strip()
+        if not batch_id:
+            raise ValueError("batch_id가 필요합니다.")
+        removed = self._record_store.rollback_import_batch(batch_id)
+        return {"ok": True, "batch_id": batch_id, "removed_count": removed}
+
     def update_contributor_trust(self, payload: dict[str, Any]) -> dict[str, Any]:
         cid = str(payload.get("contributor_id") or "").strip()
         action = str(payload.get("action") or "").strip().lower()
@@ -1611,11 +1824,17 @@ class StonefishApiService:
             raise ValueError("contributor_id가 필요합니다.")
         if action == "quarantine":
             ent = self._record_store.quarantine_contributor(cid, str(payload.get("reason") or "웹 UI 격리"))
+            return {"ok": True, "contributor_id": ent.contributor_id, "status": ent.status}
         elif action == "restore":
             ent = self._record_store.restore_contributor(cid)
+            return {"ok": True, "contributor_id": ent.contributor_id, "status": ent.status}
+        elif action == "block":
+            removed = self._record_store.block_and_purge_contributor(
+                cid, purge_shard=True, reason=str(payload.get("reason") or "웹 UI 차단 및 삭제")
+            )
+            return {"ok": True, "contributor_id": cid, "status": "blocked", "removed_count": removed}
         else:
-            raise ValueError("action은 quarantine 또는 restore여야 합니다.")
-        return {"ok": True, "contributor_id": ent.contributor_id, "status": ent.status}
+            raise ValueError("action은 quarantine, restore, block 중 하나여야 합니다.")
 
     def export_copilot_json(self, payload: dict[str, Any]) -> dict[str, Any]:
         stage_q = str(payload.get("stage_id") or "").strip()
@@ -2211,7 +2430,8 @@ def create_api_server(
                         svc.list_stages(
                             q=_q("q"),
                             stage_type=_q("type", "ALL"),
-                            limit=int(_q("limit", "80") or "80"),
+                            limit=int(_q("limit", "200") or "200"),
+                            offset=int(_q("offset", "0") or "0"),
                         )
                     )
                 elif path == "/api/stages-gallery":
@@ -2238,7 +2458,16 @@ def create_api_server(
                         )
                     )
                 elif path == "/api/records":
-                    self._send_json(svc.list_records(limit=int(_q("limit", "60") or "60")))
+                    self._send_json(
+                        svc.list_records(
+                            limit=int(_q("limit", "60") or "60"),
+                            offset=int(_q("offset", "0") or "0"),
+                            stage=_q("stage"),
+                            contributor=_q("contributor"),
+                        )
+                    )
+                elif path == "/api/models/scoreboard":
+                    self._send_json(svc.get_scoreboard())
                 elif path == "/api/roster":
                     self._send_json(svc.get_roster())
                 elif path == "/api/active-learning/queries":
@@ -2294,6 +2523,10 @@ def create_api_server(
             try:
                 if path == "/api/system/build":
                     self._send_json(svc.run_system_build(payload))
+                elif path == "/api/system/switch-server":
+                    self._send_json(svc.switch_server_api(payload))
+                elif path == "/api/system/build-names":
+                    self._send_json(svc.rebuild_operator_names_api())
                 elif path == "/api/patterns/rebuild":
                     self._send_json(svc.rebuild_pattern_codebook())
                 elif path == "/api/loadout/similar":
@@ -2339,6 +2572,10 @@ def create_api_server(
                     self._send_json(svc.optimize_battle_placements(payload))
                 elif path == "/api/records/add":
                     self._send_json(svc.add_clear_record(payload))
+                elif path == "/api/records/update":
+                    self._send_json(svc.update_clear_record(payload))
+                elif path == "/api/records/rollback-batch":
+                    self._send_json(svc.rollback_import_batch_api(payload))
                 elif path == "/api/records/trust":
                     self._send_json(svc.update_contributor_trust(payload))
                 elif path == "/api/records/bundle/export":
@@ -2353,6 +2590,8 @@ def create_api_server(
                     self._send_json(svc.train_simplex_model(payload))
                 elif path == "/api/models/simplex/reset":
                     self._send_json(svc.reset_simplex_model())
+                elif path == "/api/models/scoreboard/run":
+                    self._send_json(svc.run_scoreboard_eval(payload))
                 elif path == "/api/roster":
                     self._send_json(svc.save_roster(payload))
                 elif path == "/api/roster/scan-images":

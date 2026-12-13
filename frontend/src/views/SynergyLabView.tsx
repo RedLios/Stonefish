@@ -21,7 +21,7 @@ export const SynergyLabView: React.FC<Props> = ({ onSendToMap }) => {
 
   useEffect(() => {
     api
-      .stages(stageQuery, "ALL", 25)
+      .stages(stageQuery, "ALL", 150)
       .then((res) => setStages(res.items))
       .catch(() => {});
   }, [stageQuery]);

@@ -17,9 +17,26 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { "Content-Type": "application/json" },
     ...init,
   });
-  const data = await res.json();
+  const text = await res.text();
+  let data: Record<string, unknown> | null = null;
+  if (text.trim()) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      data = null;
+    }
+  }
   if (!res.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+    if (data && typeof data.error === "string" && data.error) {
+      throw new Error(data.error);
+    }
+    if (res.status >= 500 && !text.trim()) {
+      throw new Error("백엔드 API 서버에 연결할 수 없습니다 (`python -m src.main api` 실행 필요).");
+    }
+    throw new Error(`HTTP ${res.status}`);
+  }
+  if (data === null) {
+    throw new Error("서버에서 빈 응답을 반환했습니다.");
   }
   return data as T;
 }
@@ -32,6 +49,11 @@ export interface HealthResponse {
   ok: boolean;
   mode: string;
   schema_version: string;
+  server?: string;
+  configured_servers?: string[];
+  cached_servers?: string[];
+  supported_servers?: string[];
+  commit_sha?: string;
   operator_count: number;
   loadout_count: number;
   codebook_stages: number;
@@ -39,7 +61,43 @@ export interface HealthResponse {
   codebook_k_4x3: number;
   clear_record_count: number;
   simplex_trained_samples: number;
+  simplex_last_loss?: number;
+  simplex_last_accuracy?: number;
   synergy_trained_samples: number;
+  placement_trained_samples?: number;
+}
+
+export interface SwitchServerResponse {
+  ok: boolean;
+  server: string;
+  operator_count: number;
+  loadout_count: number;
+  downloaded_files: number;
+  cached_servers: string[];
+}
+
+export interface ScoreboardEntry {
+  name: string;
+  task: "outcome" | "ranking";
+  n: number;
+  metrics: Record<string, number>;
+  error?: string;
+}
+
+export interface ScoreboardReport {
+  n_records: number;
+  n_stages: number;
+  n_folds: number;
+  k: number;
+  insufficient_data: boolean;
+  reason?: string;
+  results: ScoreboardEntry[];
+}
+
+export interface ScoreboardResponse {
+  ok?: boolean;
+  exists: boolean;
+  report: ScoreboardReport | null;
 }
 
 export interface SystemBuildResponse {
@@ -247,6 +305,7 @@ export interface StageListItem {
   code: string;
   name: string;
   zone_id: string;
+  zone_name?: string;
   stage_type: string;
   danger_level: string;
 }
@@ -598,10 +657,23 @@ export interface NextOpResponse {
 
 export interface RecordsResponse {
   total: number;
+  filtered_total?: number;
+  offset?: number;
+  limit?: number;
+  import_batches?: {
+    batch_id: string;
+    contributor_ids: string[];
+    source_file: string;
+    imported_count: number;
+    skipped_duplicates: number;
+    imported_at: string;
+    rolled_back: boolean;
+  }[];
   contributors: {
     contributor_id: string;
     display_name: string;
     status: string;
+    trust_weight?: number;
     record_count: number;
     clear_count: number;
     fail_count: number;
@@ -787,10 +859,20 @@ export interface MonitorCaptureResponse {
 export const api = {
   // System
   health: () => requestJson<HealthResponse>("/api/health"),
-  systemBuild: (sync = false, updateLock = false) =>
+  systemBuild: (sync = false, updateLock = false, addServer?: string) =>
     requestJson<SystemBuildResponse>("/api/system/build", {
       method: "POST",
-      body: JSON.stringify({ sync, update_lock: updateLock }),
+      body: JSON.stringify({ sync, update_lock: updateLock, add_server: addServer || "" }),
+    }),
+  switchServer: (server: string, syncIfMissing = true) =>
+    requestJson<SwitchServerResponse>("/api/system/switch-server", {
+      method: "POST",
+      body: JSON.stringify({ server, sync_if_missing: syncIfMissing }),
+    }),
+  buildOperatorNames: () =>
+    requestJson<{ ok: boolean; operator_name_count: number }>("/api/system/build-names", {
+      method: "POST",
+      body: JSON.stringify({}),
     }),
   rebuildCodebook: () =>
     requestJson<PatternRebuildResponse>("/api/patterns/rebuild", {
@@ -877,9 +959,9 @@ export const api = {
     }),
 
   // Stages, Recommend, Placements, Battle Sim, Active Learning
-  stages: (q = "", type = "ALL", limit = 80) =>
-    requestJson<{ total: number; items: StageListItem[] }>(
-      `/api/stages?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&limit=${limit}`
+  stages: (q = "", type = "ALL", limit = 200, offset = 0) =>
+    requestJson<{ total: number; offset?: number; limit?: number; items: StageListItem[] }>(
+      `/api/stages?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&limit=${limit}&offset=${offset}`
     ),
   stagesGallery: (q = "", type = "ALL", page = 1, pageSize = 18) =>
     requestJson<StageGalleryResponse>(
@@ -1013,7 +1095,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ epochs }),
     }),
-  trainSimplex: (epochs = 60) =>
+  trainSimplex: (epochs = 30, opts?: { batch_size?: number; cached_only?: boolean }) =>
     requestJson<{
       ok: boolean;
       epochs: number;
@@ -1024,16 +1106,40 @@ export const api = {
       real_accuracy: number;
     }>("/api/models/simplex/train", {
       method: "POST",
-      body: JSON.stringify({ epochs }),
+      body: JSON.stringify({
+        epochs,
+        batch_size: opts?.batch_size ?? 256,
+        cached_only: opts?.cached_only ?? true,
+      }),
     }),
   resetSimplex: () =>
     requestJson<{ ok: boolean }>("/api/models/simplex/reset", {
       method: "POST",
       body: JSON.stringify({}),
     }),
+  getScoreboard: () => requestJson<ScoreboardResponse>("/api/models/scoreboard"),
+  runScoreboard: (opts?: { k?: number; epochs?: number; max_stages?: number; cached_only?: boolean }) =>
+    requestJson<ScoreboardResponse>("/api/models/scoreboard/run", {
+      method: "POST",
+      body: JSON.stringify({
+        k: opts?.k ?? 10,
+        epochs: opts?.epochs ?? 10,
+        max_stages: opts?.max_stages ?? 40,
+        cached_only: opts?.cached_only ?? true,
+      }),
+    }),
 
   // Records & Copilot
-  records: (limit = 80) => requestJson<RecordsResponse>(`/api/records?limit=${limit}`),
+  records: (
+    limit = 80,
+    opts?: { offset?: number; stage?: string; contributor?: string }
+  ) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (opts?.offset) qs.set("offset", String(opts.offset));
+    if (opts?.stage) qs.set("stage", opts.stage);
+    if (opts?.contributor) qs.set("contributor", opts.contributor);
+    return requestJson<RecordsResponse>(`/api/records?${qs.toString()}`);
+  },
   addClearRecord: (payload: {
     stage_id: string;
     squad: (string | { char_id: string; skill_slot: number; phase: number; level: number })[];
@@ -1054,11 +1160,38 @@ export const api = {
       `/api/records/${encodeURIComponent(recordId)}`,
       { method: "DELETE" }
     ),
-  updateContributorTrust: (contributorId: string, action: "quarantine" | "restore", reason = "") =>
-    requestJson<{ ok: boolean; contributor_id: string; status: string }>("/api/records/trust", {
+  updateClearRecord: (payload: {
+    record_id: string;
+    cleared: boolean;
+    stars: number;
+    challenge_mode: boolean;
+    fail_reason: string;
+    notes: string;
+  }) =>
+    requestJson<{ ok: boolean; record_id: string }>("/api/records/update", {
       method: "POST",
-      body: JSON.stringify({ contributor_id: contributorId, action, reason }),
+      body: JSON.stringify(payload),
     }),
+  rollbackImportBatch: (batchId: string) =>
+    requestJson<{ ok: boolean; batch_id: string; removed_count: number }>(
+      "/api/records/rollback-batch",
+      {
+        method: "POST",
+        body: JSON.stringify({ batch_id: batchId }),
+      }
+    ),
+  updateContributorTrust: (
+    contributorId: string,
+    action: "quarantine" | "restore" | "block",
+    reason = ""
+  ) =>
+    requestJson<{ ok: boolean; contributor_id: string; status: string; removed_count?: number }>(
+      "/api/records/trust",
+      {
+        method: "POST",
+        body: JSON.stringify({ contributor_id: contributorId, action, reason }),
+      }
+    ),
   exportCopilot: (payload: {
     stage_id: string;
     squad: { char_id: string; skill_slot: number; phase: number; level: number }[];

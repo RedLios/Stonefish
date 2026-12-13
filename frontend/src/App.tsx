@@ -34,6 +34,9 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<TabId>("map");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [offline, setOffline] = useState(false);
+  const [switchingServer, setSwitchingServer] = useState(false);
+  const [serverMsg, setServerMsg] = useState<string | null>(null);
+  const [serverRev, setServerRev] = useState(0);
 
   // Cross-view handoff state
   const [jumpStageId, setJumpStageId] = useState<string | undefined>(undefined);
@@ -55,6 +58,25 @@ export const App: React.FC = () => {
   useEffect(() => {
     refreshHealth();
   }, [refreshHealth]);
+
+  const handleSwitchServer = async (nextServer: string) => {
+    if (!nextServer || nextServer === health?.server || switchingServer) return;
+    setSwitchingServer(true);
+    setServerMsg(`서버 전환 중 (${nextServer.toUpperCase()})...`);
+    try {
+      const res = await api.switchServer(nextServer, true);
+      setServerMsg(
+        `${res.server.toUpperCase()} 전환 완료 (${res.operator_count}명)`
+      );
+      setServerRev((r) => r + 1);
+      refreshHealth();
+      setTimeout(() => setServerMsg(null), 4000);
+    } catch (e) {
+      setServerMsg(`전환 실패: ${String(e)}`);
+    } finally {
+      setSwitchingServer(false);
+    }
+  };
 
   const handleOpenStageInMap = (stageId: string, isCtx?: IncomingIsContext) => {
     setJumpStageId(stageId);
@@ -87,6 +109,45 @@ export const App: React.FC = () => {
         </div>
         <div className="topbar-badges">
           <span className="crystal-pill safe">SAFE READ-ONLY</span>
+          {health && (
+            <label
+              className="crystal-pill"
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}
+              title="게임 데이터 서버/언어 전환 (미캐시 서버는 자동 동기화 후 아티팩트 재빌드)"
+            >
+              <span style={{ color: "#facc15", fontWeight: 700 }}>SRV</span>
+              <select
+                aria-label="게임 데이터 서버 선택"
+                disabled={switchingServer}
+                value={health.server || "kr"}
+                onChange={(e) => handleSwitchServer(e.target.value)}
+                style={{
+                  background: "rgba(15, 23, 42, 0.85)",
+                  color: "#f8fafc",
+                  border: "1px solid rgba(250, 204, 21, 0.35)",
+                  borderRadius: 4,
+                  padding: "1px 6px",
+                  fontSize: 11,
+                  fontFamily: "var(--font-mono)",
+                  cursor: "pointer",
+                }}
+              >
+                {(health.supported_servers || ["kr", "cn", "en", "jp", "tw"]).map((srv) => {
+                  const isCached = (health.cached_servers || []).includes(srv);
+                  return (
+                    <option key={srv} value={srv}>
+                      {srv.toUpperCase()} {isCached ? "●" : "↓"}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+          )}
+          {serverMsg && (
+            <span className="crystal-pill" style={{ color: "#fde047", borderColor: "rgba(250,204,21,0.5)" }}>
+              {serverMsg}
+            </span>
+          )}
           {health ? (
             <span className="crystal-pill">
               SYS.ONLINE · {health.operator_count} OPS · 3×3({health.codebook_k_3x3})+4×3({health.codebook_k_4x3}) · REC {health.clear_record_count}
@@ -129,7 +190,7 @@ export const App: React.FC = () => {
           </div>
         </aside>
 
-        <main className="crystal-main">
+        <main className="crystal-main" key={`srv-${serverRev}`}>
           {tab === "map" && (
             <MapViewerView
               initialStageId={jumpStageId}
