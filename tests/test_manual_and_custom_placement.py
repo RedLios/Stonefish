@@ -6,13 +6,13 @@ import os
 
 import pytest
 
-from src.active_learner import (
+from src.ml.active_learner import (
     ActiveLearningController,
     can_place_loadout_on_cell,
     create_manual_placement_hint,
 )
-from src.loadout import LoadoutSimilarityEngine
-from src.stage import StageRepository
+from src.operators.loadout import LoadoutSimilarityEngine
+from src.sim.stage import StageRepository
 
 
 def test_manual_placement_validation_and_exact_ranges() -> None:
@@ -77,7 +77,7 @@ def test_ai_panel_clean_entry_manual_place_and_custom_recommend() -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.map_viewer_ai_panel import MapAiCoachPanel
+    from src.legacy_qt.map_viewer_ai_panel import MapAiCoachPanel
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -151,8 +151,8 @@ def test_drag_and_drop_direction_aiming_and_squad_dock() -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.gui_map_renderer import InteractiveMapCanvas
-    from src.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
+    from src.legacy_qt.gui_map_renderer import InteractiveMapCanvas
+    from src.legacy_qt.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -243,8 +243,8 @@ def test_click_deployed_operator_shows_retreat_button_and_retreats() -> None:
     from PyQt5.QtGui import QKeyEvent, QMouseEvent
     from PyQt5.QtWidgets import QApplication
 
-    from src.gui_map_renderer import InteractiveMapCanvas
-    from src.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
+    from src.legacy_qt.gui_map_renderer import InteractiveMapCanvas
+    from src.legacy_qt.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -345,9 +345,9 @@ def test_squad_picker_dialog_search_limit_and_apply(tmp_path) -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.gui_squad_picker import SquadPickerDialog
-    from src.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
-    from src.unit_icons import UnitIconCache
+    from src.legacy_qt.gui_squad_picker import SquadPickerDialog
+    from src.legacy_qt.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
+    from src.core.unit_icons import UnitIconCache
 
     app = QApplication.instance() or QApplication([])
     assert app is not None

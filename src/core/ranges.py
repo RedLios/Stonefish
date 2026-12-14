@@ -18,9 +18,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from src.config import DATA_DIR, LOCK_FILE
-from src.loadout import OperatorLoadout
-from src.models import OperatorStats, TokenSummary
+from src.core.config import DATA_DIR, LOCK_FILE
+from src.operators.loadout import OperatorLoadout
+from src.core.models import OperatorStats, TokenSummary
 
 
 def _resolve_range_table_path(data_dir: Path = DATA_DIR, lock_file: Path = LOCK_FILE) -> Path:

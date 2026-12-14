@@ -13,9 +13,9 @@ cv2 = pytest.importorskip("cv2")
 pytest.importorskip("PIL")
 from PIL import Image, ImageDraw, ImageFont
 
-from src.models import OperatorStats
-from src.roster import RosterEntry, UserRoster
-from src.roster_scanner import (
+from src.core.models import OperatorStats
+from src.core.roster import RosterEntry, UserRoster
+from src.vision.roster_scanner import (
     OcrWord,
     OperatorNameMatcher,
     RosterScanResult,
@@ -315,8 +315,8 @@ def test_headless_qt_scan_review_and_record_roster_sync(all_operators: list[Oper
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.loadout import build_all_loadouts
-    from src.map_viewer_ai_panel import RecordLogDialog, RosterConfigDialog, RosterScanReviewDialog
+    from src.operators.loadout import build_all_loadouts
+    from src.legacy_qt.map_viewer_ai_panel import RecordLogDialog, RosterConfigDialog, RosterScanReviewDialog
 
     app = QApplication.instance() or QApplication([])
     by_name = {op.name: op for op in all_operators}
@@ -384,7 +384,7 @@ def test_headless_qt_scan_review_and_record_roster_sync(all_operators: list[Oper
 
 def test_lv90_vs_lv9_no_trailing_zero_drop(all_operators: list[OperatorStats], tmp_path: Path) -> None:
     """Verify Lv90/80/70/40 never drop trailing '0' (even under JPEG compression), while genuine Lv9 stays Lv9."""
-    from src.roster_scanner import _extract_card_level, _find_tesseract_cmd
+    from src.vision.roster_scanner import _extract_card_level, _find_tesseract_cmd
 
     tess = _find_tesseract_cmd()
 
@@ -414,7 +414,7 @@ def test_lv90_vs_lv9_no_trailing_zero_drop(all_operators: list[OperatorStats], t
 
 def test_e2_vs_e1_emblem_template_and_lv90_vs_lv70_hd(all_operators: list[OperatorStats]) -> None:
     """Verify 2D E2/E1 emblem templates, full-gold-ring detection, and HD 1080p Lv90 vs genuine Lv70."""
-    from src.roster_scanner import (
+    from src.vision.roster_scanner import (
         _estimate_card_phase,
         _extract_card_level,
         _find_tesseract_cmd,

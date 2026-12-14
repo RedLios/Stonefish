@@ -10,14 +10,14 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from src.models import OperatorStats
-from src.portrait_matcher import (
+from src.core.models import OperatorStats
+from src.vision.portrait_matcher import (
     PortraitMatcher,
     build_portrait_index_from_dir,
     extract_reference_portrait_descriptor,
     parse_portrait_filename,
 )
-from src.roster_scanner import scan_roster_image
+from src.vision.roster_scanner import scan_roster_image
 from tests.test_roster_scanner import _render_synthetic_roster_frame
 
 ARTIFACTS_OPS = Path(__file__).resolve().parents[1] / "artifacts" / "operators.json"

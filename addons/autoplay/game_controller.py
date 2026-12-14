@@ -21,7 +21,7 @@ from typing import Callable, Sequence
 import cv2
 import numpy as np
 
-from src.geometry import DIR_VECTORS
+from src.core.geometry import DIR_VECTORS
 
 CANONICAL_W = 1280
 CANONICAL_H = 720

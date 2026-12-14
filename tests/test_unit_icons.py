@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from src.active_learner import RecommendedSquadMember, recommend_tile_placements
-from src.battle_sim import simulate_stage_battle
-from src.config import ARTIFACTS_DIR
-from src.loadout import LoadoutSimilarityEngine
-from src.stage import StageRepository
-from src.unit_icons import (
+from src.ml.active_learner import RecommendedSquadMember, recommend_tile_placements
+from src.sim.battle_sim import simulate_stage_battle
+from src.core.config import ARTIFACTS_DIR
+from src.operators.loadout import LoadoutSimilarityEngine
+from src.sim.stage import StageRepository
+from src.core.unit_icons import (
     UnitIconCache,
     build_icon_candidate_urls,
     collect_known_unit_icon_ids,
@@ -104,8 +104,8 @@ def test_map_canvas_renders_unit_icons_and_falls_back_to_text(tmp_path: Path) ->
     from PyQt5.QtGui import QColor, QImage
     from PyQt5.QtWidgets import QApplication
 
-    from src.battle_sim import SimFrameAlly, SimFrameEnemy, SimFrameSnapshot
-    from src.gui_map_renderer import AiPlacementOverlay, InteractiveMapCanvas
+    from src.sim.battle_sim import SimFrameAlly, SimFrameEnemy, SimFrameSnapshot
+    from src.legacy_qt.gui_map_renderer import AiPlacementOverlay, InteractiveMapCanvas
 
     app = QApplication.instance() or QApplication([])
     assert app is not None

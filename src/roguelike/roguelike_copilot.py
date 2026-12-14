@@ -16,15 +16,15 @@ from typing import Sequence
 
 import numpy as np
 
-from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
-from src.models import OperatorStats
-from src.roguelike import (
+from src.operators.loadout import LoadoutSimilarityEngine, OperatorLoadout
+from src.core.models import OperatorStats
+from src.roguelike.roguelike import (
     RoguelikeRelicAggregate,
     aggregate_relic_buffs,
     apply_relic_debuffs_to_profile,
 )
-from src.roster import EffectiveOperatorSpec, UserRoster, resolve_operator_spec
-from src.squad_transformer import (
+from src.core.roster import EffectiveOperatorSpec, UserRoster, resolve_operator_spec
+from src.ml.squad_transformer import (
     CAP_DIM,
     GATE_NAMES,
     SimplexModelManager,
@@ -32,7 +32,7 @@ from src.squad_transformer import (
     build_stage_physics_context,
     compute_loadout_stage_capabilities,
 )
-from src.stage import StageProfile, StageRepository
+from src.sim.stage import StageProfile, StageRepository
 
 PROFESSION_KR_LABELS: dict[str, str] = {
     "ALL": "전체 직군",

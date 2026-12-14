@@ -8,16 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from src.clear_records import (
+from src.ml.clear_records import (
     ClearRecord,
     ClearRecordStore,
     ClearSquadMember,
     sanitize_contributor_id,
 )
-from src.config import ARTIFACTS_DIR
-from src.loadout import LoadoutSimilarityEngine
-from src.squad_transformer import SimplexModelManager, is_record_physics_outlier
-from src.stage import StageRepository
+from src.core.config import ARTIFACTS_DIR
+from src.operators.loadout import LoadoutSimilarityEngine
+from src.ml.squad_transformer import SimplexModelManager, is_record_physics_outlier
+from src.sim.stage import StageRepository
 
 
 def _make_record(
@@ -221,7 +221,7 @@ def test_ai_panel_contributor_trust_and_quarantine_ui(tmp_path: Path) -> None:
     pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
-    from src.map_viewer_ai_panel import MapAiCoachPanel
+    from src.legacy_qt.map_viewer_ai_panel import MapAiCoachPanel
 
     app = QApplication.instance() or QApplication([])
     repo = StageRepository()

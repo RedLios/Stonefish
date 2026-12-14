@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from src.map_patterns import (
+from src.sim.map_patterns import (
     NUM_CHANNELS,
     PATCH_4X3_DIM,
     PATCH_4X3_SHAPE,
@@ -19,7 +19,7 @@ from src.map_patterns import (
     extract_map_patches_4x3,
     get_or_build_pattern_codebook,
 )
-from src.stage import StageMapLayout, StageRepository, StageTileCell
+from src.sim.stage import StageMapLayout, StageRepository, StageTileCell
 
 
 def _make_straight_corridor_map() -> StageMapLayout:

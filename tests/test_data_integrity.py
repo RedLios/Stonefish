@@ -10,24 +10,24 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from src.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
-from src.combat import (
+from src.ml.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
+from src.operators.combat import (
     calculate_hit_damage,
     effective_attack_interval,
     evaluate_against_enemy,
     evaluate_loadout_cycle,
     evaluate_operator_with_skill,
 )
-from src.config import ARTIFACTS_DIR, LOADOUT_GROUPS, LOCK_FILE, STAT_GROUPS
-from src.loadout import LoadoutSimilarityEngine
-from src.models import OperatorStats
-from src.parser import is_playable_operator, parse_operators_from_tables, parse_rarity
-from src.recommender import StageRecommender
-from src.similarity import OperatorLookupError, SimilarityEngine
-from src.stage import StageProfile, StageRepository, map_image_candidates, parse_stage_from_level_json
-from src.surface import SurfaceEngine
-from src.sync import load_lock
-from src.vectorizer import load_artifacts, vectorize_operators
+from src.core.config import ARTIFACTS_DIR, LOADOUT_GROUPS, LOCK_FILE, STAT_GROUPS
+from src.operators.loadout import LoadoutSimilarityEngine
+from src.core.models import OperatorStats
+from src.core.parser import is_playable_operator, parse_operators_from_tables, parse_rarity
+from src.ml.recommender import StageRecommender
+from src.operators.similarity import OperatorLookupError, SimilarityEngine
+from src.sim.stage import StageProfile, StageRepository, map_image_candidates, parse_stage_from_level_json
+from src.operators.surface import SurfaceEngine
+from src.core.sync import load_lock
+from src.operators.vectorizer import load_artifacts, vectorize_operators
 
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 
@@ -152,7 +152,7 @@ class TestSchemaAndParserUnit:
 
 class TestLockAndArtifactIntegrity:
     def test_lockfile_is_well_formed(self) -> None:
-        from src.sync import get_configured_servers
+        from src.core.sync import get_configured_servers
 
         lock = load_lock(LOCK_FILE)
         assert lock["repo"] == "ArknightsAssets/ArknightsGamedata"
@@ -1302,7 +1302,7 @@ class TestStageRecommendationModel:
 
 class TestSimplexTransformerAndActiveLearning:
     def test_user_roster_defaults_max_level_and_custom_scaling(self, tmp_path: Path) -> None:
-        from src.roster import RosterEntry, UserRoster, UserRosterStore, resolve_operator_spec
+        from src.core.roster import RosterEntry, UserRoster, UserRosterStore, resolve_operator_spec
 
         engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
         _, sv = engine.resolve_loadout("실버애쉬", skill_slot=3)
@@ -1340,7 +1340,7 @@ class TestSimplexTransformerAndActiveLearning:
     def test_monotonic_multi_simplex_and_training_with_clear_and_fail_records(
         self, tmp_path: Path
     ) -> None:
-        from src.squad_transformer import (
+        from src.ml.squad_transformer import (
             SimplexModelManager,
             build_stage_physics_context,
             compute_loadout_stage_capabilities,
@@ -1439,9 +1439,9 @@ class TestSimplexTransformerAndActiveLearning:
         assert ev_re_ok.clear_prob > ev_re_fail.clear_prob + 0.5
 
     def test_min_spec_finder_tile_placements_and_active_queries(self, tmp_path: Path) -> None:
-        from src.active_learner import ActiveLearningController
-        from src.squad_transformer import SimplexModelManager
-        from src.stage import StageRepository
+        from src.ml.active_learner import ActiveLearningController
+        from src.ml.squad_transformer import SimplexModelManager
+        from src.sim.stage import StageRepository
 
         engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
         repo = StageRepository()
@@ -1464,13 +1464,13 @@ class TestSimplexTransformerAndActiveLearning:
         assert all(len(q.members) >= 1 for q in queries)
 
     def test_spatial_pattern_codebook_d4_invariance_and_unseen_map_inference(self) -> None:
-        from src.active_learner import infer_squad_from_patterns
-        from src.map_patterns import (
+        from src.ml.active_learner import infer_squad_from_patterns
+        from src.sim.map_patterns import (
             NUM_CHANNELS,
             canonicalize_patch_d4,
             get_or_build_pattern_codebook,
         )
-        from src.stage import StageMapLayout, StageRepository, StageTileCell
+        from src.sim.stage import StageMapLayout, StageRepository, StageTileCell
 
         # 1) D4 dihedral invariance: all 8 rotations & reflections collapse to identical vector
         rng = np.random.default_rng(123)
@@ -1531,7 +1531,7 @@ class TestSimplexTransformerAndActiveLearning:
         assert len(coords) == len(set(coords))
 
     def test_ground_pathfinding_avoids_highlands_holes_and_splits_teleports(self) -> None:
-        from src.stage import StageRepository, infer_ground_routes_from_grid
+        from src.sim.stage import StageRepository, infer_ground_routes_from_grid
 
         # 1) Direct start->end with NO intermediate checkpoints blocked by a highland wall + hole
         #    Map (5x7): start at (row=2,col=0) -> end at (row=2,col=6); wall at col=3 rows 1..3, hole at (0,3)
@@ -1597,9 +1597,9 @@ class TestSimplexTransformerAndActiveLearning:
                 assert cell.tile_key not in ("tile_wall", "tile_forbidden")
 
     def test_exact_attack_and_skill_range_projection_and_placement_alignment(self) -> None:
-        from src.active_learner import RecommendedSquadMember, recommend_tile_placements
-        from src.ranges import get_loadout_range_offsets, project_range_to_grid
-        from src.stage import StageRepository
+        from src.ml.active_learner import RecommendedSquadMember, recommend_tile_placements
+        from src.core.ranges import get_loadout_range_offsets, project_range_to_grid
+        from src.sim.stage import StageRepository
 
         engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
 
@@ -1653,8 +1653,8 @@ class TestSimplexTransformerAndActiveLearning:
                 assert len(h.skill_range_cells) > len(h.base_range_cells)
 
     def test_rarity_is_excluded_from_vectors_and_pure_spec_cost(self) -> None:
-        from src.config import LOADOUT_GROUPS, STAT_GROUPS, SURFACE_FEATURE_WEIGHTS
-        from src.roster import compute_operator_spec_cost
+        from src.core.config import LOADOUT_GROUPS, STAT_GROUPS, SURFACE_FEATURE_WEIGHTS
+        from src.core.roster import compute_operator_spec_cost
 
         for group_feats in STAT_GROUPS.values():
             assert "rarity" not in group_feats
@@ -1676,8 +1676,8 @@ class TestSimplexTransformerAndActiveLearning:
         )
 
     def test_summon_trap_and_tactician_token_placement_with_deploy_limit(self) -> None:
-        from src.active_learner import RecommendedSquadMember, recommend_tile_placements
-        from src.stage import StageRepository
+        from src.ml.active_learner import RecommendedSquadMember, recommend_tile_placements
+        from src.sim.stage import StageRepository
 
         engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
         repo = StageRepository()
@@ -1736,9 +1736,9 @@ class TestSimplexTransformerAndActiveLearning:
         assert all(t.uses_deploy_limit is False and t.role_tag == "함정" for t in traps)
 
     def test_battle_simulator_real_stage_clear_and_leak_detection(self) -> None:
-        from src.active_learner import RecommendedSquadMember, recommend_tile_placements
-        from src.battle_sim import extract_battle_schedule, simulate_stage_battle
-        from src.stage import StageRepository
+        from src.ml.active_learner import RecommendedSquadMember, recommend_tile_placements
+        from src.sim.battle_sim import extract_battle_schedule, simulate_stage_battle
+        from src.sim.stage import StageRepository
 
         engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
         repo = StageRepository()
@@ -1793,9 +1793,9 @@ class TestSimplexTransformerAndActiveLearning:
         assert any(len(f.enemies) > 0 and len(f.allies) > 0 for f in res.frames)
 
     def test_battle_simulator_summons_traps_and_boss_phase_revive(self) -> None:
-        from src.active_learner import RecommendedSquadMember, recommend_tile_placements
-        from src.battle_sim import simulate_stage_battle
-        from src.stage import StageRepository
+        from src.ml.active_learner import RecommendedSquadMember, recommend_tile_placements
+        from src.sim.battle_sim import simulate_stage_battle
+        from src.sim.stage import StageRepository
 
         engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
         repo = StageRepository()
@@ -1862,9 +1862,9 @@ class TestSimplexTransformerAndActiveLearning:
         assert res_718.cleared is True
 
     def test_battle_simulator_deploy_order_and_tactical_retreat_redeploy_cycle(self) -> None:
-        from src.active_learner import RecommendedSquadMember, recommend_tile_placements
-        from src.battle_sim import compute_default_deploy_order, simulate_stage_battle
-        from src.stage import StageRepository
+        from src.ml.active_learner import RecommendedSquadMember, recommend_tile_placements
+        from src.sim.battle_sim import compute_default_deploy_order, simulate_stage_battle
+        from src.sim.stage import StageRepository
 
         engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
         repo = StageRepository()
@@ -1931,9 +1931,9 @@ class TestSimplexTransformerAndActiveLearning:
         assert any(e.kind == "REDEPLOY" for e in res_ret.events)
 
     def test_enemy_level_delta_inheritance_and_ranged_splash_aoe(self) -> None:
-        from src.active_learner import RecommendedSquadMember, recommend_tile_placements
-        from src.battle_sim import compute_default_deploy_order, simulate_stage_battle
-        from src.stage import StageRepository
+        from src.ml.active_learner import RecommendedSquadMember, recommend_tile_placements
+        from src.sim.battle_sim import compute_default_deploy_order, simulate_stage_battle
+        from src.sim.stage import StageRepository
 
         engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
         repo = StageRepository()

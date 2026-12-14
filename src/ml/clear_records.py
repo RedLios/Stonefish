@@ -32,7 +32,7 @@ from typing import Callable, Iterable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.config import (
+from src.core.config import (
     CLEAR_RECORDS_DIR,
     CLEAR_RECORDS_FILE,
     CONTRIBUTOR_TRUST_FILE,

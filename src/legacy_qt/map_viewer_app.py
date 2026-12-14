@@ -1,5 +1,10 @@
 """Stonefish Stage Map Gallery & Interactive Tactical Viewer — standalone PyQt5 app.
 
+Note (Transitional / Planned Deprecation):
+    This PyQt5 app is retained until all features are fully migrated to the unified
+    Web / Electron GUI (`frontend/` + `src/api_server.py`), and is scheduled for
+    deprecation once migration finishes.
+
 Renders every playable Arknights stage procedurally from `level_*.json` tile & route
 geometry (no static raster PNG screenshots!) so every single tile is interactive:
   - Gallery Page: responsive paginated grid of 2.5D procedural graphic mini-maps
@@ -9,8 +14,8 @@ geometry (no static raster PNG screenshots!) so every single tile is interactive
 
 Usage:
     run_map_viewer.bat
-    python -m src.map_viewer_app
-    python -m src.map_viewer_app 7-18
+    python -m src.legacy_qt.map_viewer_app
+    python -m src.legacy_qt.map_viewer_app 7-18
 """
 
 from __future__ import annotations
@@ -51,21 +56,21 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.config import MAP_THUMB_CACHE_DIR
-from src.danger_zone import StageDangerMap, compute_stage_danger_map
-from src.gui_roguelike_copilot import RoguelikeDraftDialog
-from src.gui_roguelike_hub import (
+from src.core.config import MAP_THUMB_CACHE_DIR
+from src.sim.danger_zone import StageDangerMap, compute_stage_danger_map
+from src.legacy_qt.gui_roguelike_copilot import RoguelikeDraftDialog
+from src.legacy_qt.gui_roguelike_hub import (
     RoguelikeHubPage,
     RoguelikeRelicPickerDialog,
     RoguelikeThemeSessionState,
 )
-from src.roguelike import (
+from src.roguelike.roguelike import (
     RoguelikeRelicAggregate,
     aggregate_relic_buffs,
     apply_relic_debuffs_to_profile,
 )
-from src.roguelike_copilot import DraftSquadMember
-from src.gui_map_renderer import (
+from src.roguelike.roguelike_copilot import DraftSquadMember
+from src.legacy_qt.gui_map_renderer import (
     BUILDABLE_KR,
     DEFAULT_PITCH_DEG,
     DIR_LABELS,
@@ -77,9 +82,9 @@ from src.gui_map_renderer import (
     format_enemy_detail_html,
     render_stage_thumbnail_image,
 )
-from src.gui_theme import CRYSTAL_GALLERY_STYLESHEET
-from src.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
-from src.stage import StageListEntry, StageMapLayout, StageProfile, StageRepository, StageTileCell
+from src.legacy_qt.gui_theme import CRYSTAL_GALLERY_STYLESHEET
+from src.legacy_qt.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
+from src.sim.stage import StageListEntry, StageMapLayout, StageProfile, StageRepository, StageTileCell
 
 STAGE_TYPE_LABELS: dict[str, str] = {
     "ALL": "전체 스테이지",

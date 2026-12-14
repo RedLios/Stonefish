@@ -1,0 +1,102 @@
+"""Pure JSON-friendly serialization helpers for the Stonefish local REST API."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from src.ml.active_learner import TilePlacementHint
+
+
+def serialize_sim_result(res: Any, *, max_frames: int = 160) -> dict[str, Any]:
+    """Serialize a `BattleSimResult` into a compact JSON-ready dictionary."""
+    frames = list(res.frames or ())
+    stride = max(1, len(frames) // max(1, max_frames)) if len(frames) > max_frames else 1
+    sampled = frames[::stride]
+    if frames and sampled[-1] is not frames[-1]:
+        sampled.append(frames[-1])
+    return {
+        "stage_id": res.stage_id,
+        "stage_code": res.stage_code,
+        "cleared": bool(res.cleared),
+        "stars": int(res.stars),
+        "life_points_left": int(res.life_points_left),
+        "max_life_points": int(res.max_life_points),
+        "enemies_killed": int(res.enemies_killed),
+        "total_enemies": int(res.total_enemies),
+        "leaked_count": int(res.leaked_count),
+        "ally_deaths": int(res.ally_deaths),
+        "duration_sec": round(float(res.duration_sec), 2),
+        "retreats": int(res.retreats),
+        "bottleneck_summary_kr": str(res.bottleneck_summary_kr),
+        "events": [
+            {
+                "time_sec": round(float(ev.time_sec), 2),
+                "kind": ev.kind,
+                "actor": ev.actor,
+                "pos": [int(ev.pos[0]), int(ev.pos[1])],
+                "detail": ev.detail,
+            }
+            for ev in (res.events or ())[:120]
+        ],
+        "frames": [
+            {
+                "time_sec": round(float(fr.time_sec), 2),
+                "dp": round(float(fr.dp), 1),
+                "life_points": int(fr.life_points),
+                "killed": int(fr.killed),
+                "total_enemies": int(fr.total_enemies),
+                "deploy_used": int(fr.deploy_used),
+                "deploy_limit": int(fr.deploy_limit),
+                "enemies": [
+                    {
+                        "col": round(float(e.col), 2),
+                        "row": round(float(e.row), 2),
+                        "hp_ratio": round(float(e.hp_ratio), 3),
+                        "is_fly": bool(e.is_fly),
+                        "is_boss": bool(e.is_boss),
+                        "is_stealth": bool(e.is_stealth),
+                        "name": e.name,
+                    }
+                    for e in fr.enemies
+                ],
+                "allies": [
+                    {
+                        "col": int(a.col),
+                        "row": int(a.row),
+                        "hp_ratio": round(float(a.hp_ratio), 3),
+                        "skill_active": bool(a.skill_active),
+                        "sp_ratio": round(float(a.sp_ratio), 3),
+                        "sp_ready": bool(a.sp_ready),
+                        "is_token": bool(a.is_token),
+                        "label": a.label,
+                        "direction": int(a.direction),
+                    }
+                    for a in fr.allies
+                ],
+            }
+            for fr in sampled
+        ],
+    }
+
+
+def serialize_placement_hint(p: TilePlacementHint) -> dict[str, Any]:
+    """Serialize a `TilePlacementHint` into a JSON-ready dictionary."""
+    return {
+        "char_id": p.loadout.operator.char_id,
+        "name": p.loadout.operator.name,
+        "skill_slot": p.loadout.skill_slot,
+        "row": p.row,
+        "col": p.col,
+        "direction": p.direction,
+        "role_tag": p.role_tag,
+        "is_token": p.is_token,
+        "token_name": p.token_name,
+        "token_index": int(p.token_index),
+        "token_total": int(p.token_total),
+        "uses_deploy_limit": bool(p.uses_deploy_limit),
+        "owner_rc": [int(p.owner_rc[0]), int(p.owner_rc[1])] if p.owner_rc is not None else None,
+        "pre_deployed": p.pre_deployed,
+        "reason": p.reason,
+        "base_range_cells": [[int(r), int(c)] for r, c in p.base_range_cells],
+        "skill_range_cells": [[int(r), int(c)] for r, c in p.skill_range_cells],
+    }

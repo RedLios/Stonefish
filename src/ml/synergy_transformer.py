@@ -32,14 +32,26 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.clear_records import ClearPlacement, ClearRecord
-from src.config import SYNERGY_MODEL_FILE
-from src.geometry import DIR_VECTORS
-from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
-from src.map_patterns import MapPatternCodebook, MapPatternReconstruction
-from src.ranges import get_loadout_range_offsets, project_range_to_grid
-from src.roster import EffectiveOperatorSpec, UserRoster, resolve_operator_spec
-from src.squad_transformer import (
+from src.ml.clear_records import ClearPlacement, ClearRecord
+from src.core.config import SYNERGY_MODEL_FILE
+from src.core.geometry import DIR_VECTORS
+from src.ml.pattern_placement_prior import (
+    MOTIF_SLOT_FEAT_DIM,
+    PatternPlacementPriorTable,
+    get_default_pattern_placement_prior,
+    index_stage_motif_slots,
+    primary_motif_for_placement,
+)
+from src.operators.loadout import LoadoutSimilarityEngine, OperatorLoadout
+from src.sim.map_patterns import (
+    DEFAULT_CODEBOOK_K,
+    DEFAULT_CODEBOOK_K_4X3,
+    MapPatternCodebook,
+    MapPatternReconstruction,
+)
+from src.core.ranges import get_loadout_range_offsets, project_range_to_grid
+from src.core.roster import EffectiveOperatorSpec, UserRoster, resolve_operator_spec
+from src.ml.squad_transformer import (
     CAP_AXIS_KR,
     CAP_AXIS_NAMES,
     CAP_DIM,
@@ -47,12 +59,13 @@ from src.squad_transformer import (
     build_stage_physics_context,
     compute_loadout_stage_capabilities,
 )
-from src.stage import StageProfile
+from src.sim.stage import StageProfile
 
 PATTERN_TOKEN_DIM = 16  # [is_4x3, share, tfidf, idf_norm, 12-axis motif affinity]
 MAX_PATTERN_TOKENS = 8
 OP_TOKEN_DIM = 24  # [12-axis stage cap, 12-dim talent/trait synergy features]
 PAIR_REL_DIM = 16  # [4 capability dir/dist, 6 spatial dir/dist/overlap, 6 talent/trait match]
+AUX_NUM_MOTIFS = DEFAULT_CODEBOOK_K + DEFAULT_CODEBOOK_K_4X3  # 40 (24 3x3 + 16 4x3)
 
 # Korean / English faction tag patterns found in Arknights talent/skill descriptions
 _FACTION_TEXT_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -666,10 +679,19 @@ class DirectionalSynergyTransformer(nn.Module):
         self.ctx_proj = nn.Linear(d_model, d_model)
         self.cand_proj = nn.Linear(d_model, d_model)
         self.pair_res_head = nn.Linear(PAIR_REL_DIM, 1)
+        self.motif_slot_head = nn.Linear(MOTIF_SLOT_FEAT_DIM, 1)
+        # Auxiliary placement-motif prediction head: predicts which 3x3/4x3 motif the target op stands on
+        self.aux_motif_head = nn.Sequential(
+            nn.Linear(d_model * 2, d_model),
+            nn.GELU(),
+            nn.Linear(d_model, AUX_NUM_MOTIFS),
+        )
         nn.init.zeros_(self.ctx_proj.weight)
         nn.init.zeros_(self.ctx_proj.bias)
         nn.init.zeros_(self.pair_res_head.weight)
         nn.init.zeros_(self.pair_res_head.bias)
+        nn.init.zeros_(self.motif_slot_head.weight)
+        nn.init.zeros_(self.motif_slot_head.bias)
 
     def forward(
         self,
@@ -683,7 +705,10 @@ class DirectionalSynergyTransformer(nn.Module):
         cand_tokens: torch.Tensor,  # (B, C, OP_TOKEN_DIM)
         seed_to_cand_rel: torch.Tensor,  # (B, C, PAIR_REL_DIM) pooled mean rel from seed -> cand
         prior_scores: torch.Tensor,  # (B, C) physics + talent/trait prior
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        cand_motif_feats: torch.Tensor | None = None,  # (B, C, MOTIF_SLOT_FEAT_DIM)
+        *,
+        return_aux_motif: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         bsz = pattern_tokens.size(0)
         h_pat = self.pattern_in(pattern_tokens)
         h_en = self.enemy_in(enemy_tokens)
@@ -704,8 +729,17 @@ class DirectionalSynergyTransformer(nn.Module):
         h_cand = self.op_in(cand_tokens)  # (B, C, D)
         dot_res = torch.bmm(self.cand_proj(h_cand), self.ctx_proj(q_ctx).unsqueeze(-1)).squeeze(-1) / math.sqrt(self.d_model)
         pair_res = self.pair_res_head(seed_to_cand_rel).squeeze(-1)
-        residual = torch.tanh(dot_res + pair_res) * 3.0
-        return prior_scores + residual, attn_w
+        if cand_motif_feats is not None:
+            motif_res = self.motif_slot_head(cand_motif_feats).squeeze(-1)
+        else:
+            motif_res = 0.0
+        residual = torch.tanh(dot_res + pair_res + motif_res) * 3.0
+        out_logits = prior_scores + residual
+        if return_aux_motif:
+            aux_in = torch.cat([q_ctx, h_cand[:, 0, :]], dim=-1)  # (B, 2D) for positive candidate 0
+            aux_motif_logits = self.aux_motif_head(aux_in)  # (B, AUX_NUM_MOTIFS)
+            return out_logits, attn_w, aux_motif_logits
+        return out_logits, attn_w
 
 
 # ------------------------------------------------------------------ High-Level Predictor & Trainer
@@ -724,6 +758,8 @@ class NextOperatorSuggestion:
     neural_residual: float
     synergy_reasons: list[str]
     best_partner_name: str = ""
+    pattern_placement_score: float = 0.0
+    recommended_motif_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -814,11 +850,15 @@ class SynergyModelManager:
         loadout_engine: LoadoutSimilarityEngine,
         *,
         model_path: Path = SYNERGY_MODEL_FILE,
+        pattern_prior: PatternPlacementPriorTable | None = None,
+        use_pattern_prior: bool = True,
     ) -> None:
         self.loadout_engine = loadout_engine
         self.model_path = Path(model_path)
         self.model = DirectionalSynergyTransformer()
         self.trained_samples: int = 0
+        self._explicit_pattern_prior = pattern_prior
+        self._use_pattern_prior = bool(use_pattern_prior)
         self._profiles: dict[str, OperatorSynergyProfile] = {
             lo.loadout_id: extract_synergy_profile(lo) for lo in loadout_engine.bundle.loadouts
         }
@@ -826,6 +866,14 @@ class SynergyModelManager:
             lo.loadout_id: lo for lo in loadout_engine.bundle.loadouts
         }
         self.load_if_exists()
+
+    def _active_pattern_prior(self) -> PatternPlacementPriorTable | None:
+        if not self._use_pattern_prior:
+            return None
+        if self._explicit_pattern_prior is not None:
+            return self._explicit_pattern_prior if self._explicit_pattern_prior.is_populated else None
+        tbl = get_default_pattern_placement_prior()
+        return tbl if (tbl is not None and tbl.is_populated) else None
 
     def profile_for(self, loadout: OperatorLoadout) -> OperatorSynergyProfile:
         prof = self._profiles.get(loadout.loadout_id)
@@ -850,7 +898,7 @@ class SynergyModelManager:
             return False
         try:
             ckpt = torch.load(self.model_path, map_location="cpu", weights_only=True)
-            self.model.load_state_dict(ckpt["state_dict"])
+            self.model.load_state_dict(ckpt["state_dict"], strict=False)
             self.trained_samples = int(ckpt.get("trained_samples", 0))
             return True
         except Exception:
@@ -940,8 +988,17 @@ class SynergyModelManager:
         cand_specs: list[EffectiveOperatorSpec] = []
         cand_tok_list: list[np.ndarray] = []
         cand_rel_list: list[np.ndarray] = []
+        cand_motif_list: list[np.ndarray] = []
         prior_list: list[float] = []
-        decomp_list: list[tuple[float, float, float, list[str], str]] = []
+        decomp_list: list[tuple[float, float, float, float, str, list[str], str]] = []
+
+        pat_prior_tbl = self._active_pattern_prior()
+        stage_tile_idx = (
+            index_stage_motif_slots(codebook, stage)
+            if (codebook is not None and pat_prior_tbl is not None)
+            else None
+        )
+        occupied_tiles = {(int(r), int(c)) for (r, c, _d) in place_map.values()}
 
         spec_cache: dict[str, EffectiveOperatorSpec] = {}
         for lo in self.loadout_engine.bundle.loadouts:
@@ -978,7 +1035,20 @@ class SynergyModelManager:
             gap_sc, tal_sc, sp_sc, reasons, best_partner = _compute_physics_and_talent_prior(
                 gap_w, cap_c, sp, seed_caps, pair_rels, seed_names, pair_reasons
             )
-            prior_total = 1.60 * gap_sc + 1.00 * tal_sc + 0.65 * sp_sc
+            pat_pl_sc = 0.0
+            rec_motif_name = ""
+            motif_feat = np.zeros(MOTIF_SLOT_FEAT_DIM, dtype=np.float32)
+            if stage_tile_idx is not None and pat_prior_tbl is not None:
+                pat_aff = pat_prior_tbl.score_operator_for_stage(
+                    lo, stage, stage_tile_idx, occupied_tiles=occupied_tiles
+                )
+                pat_pl_sc = 0.45 * max(0.0, pat_aff.best_score) + 0.25 * max(0.0, pat_aff.top3_mean_score)
+                motif_feat = pat_aff.feature_vec
+                rec_motif_name = pat_aff.best_motif_name_kr
+                if pat_aff.reason_kr:
+                    reasons = ([pat_aff.reason_kr] + reasons)[:3]
+
+            prior_total = 1.60 * gap_sc + 1.00 * tal_sc + 0.65 * sp_sc + 0.70 * pat_pl_sc
 
             tok = np.concatenate([cap_c, prof_c.summary_vec]).astype(np.float32)
             mean_rel = (
@@ -991,8 +1061,9 @@ class SynergyModelManager:
             cand_specs.append(sp)
             cand_tok_list.append(tok)
             cand_rel_list.append(mean_rel)
+            cand_motif_list.append(motif_feat)
             prior_list.append(prior_total)
-            decomp_list.append((gap_sc, tal_sc, sp_sc, reasons, best_partner))
+            decomp_list.append((gap_sc, tal_sc, sp_sc, pat_pl_sc, rec_motif_name, reasons, best_partner))
 
         if not cands:
             return []
@@ -1010,6 +1081,7 @@ class SynergyModelManager:
                 torch.from_numpy(np.stack(cand_tok_list, axis=0)).unsqueeze(0),
                 torch.from_numpy(np.stack(cand_rel_list, axis=0)).unsqueeze(0),
                 torch.tensor(prior_list, dtype=torch.float32).unsqueeze(0),
+                torch.from_numpy(np.stack(cand_motif_list, axis=0)).unsqueeze(0),
             )
             scores_np = scores_t.squeeze(0).numpy()
             probs_np = torch.softmax(scores_t.squeeze(0), dim=-1).numpy()
@@ -1023,7 +1095,7 @@ class SynergyModelManager:
             if unique_operators and lo.operator.char_id in seen_ops:
                 continue
             seen_ops.add(lo.operator.char_id)
-            gap_sc, tal_sc, sp_sc, reasons, best_partner = decomp_list[idx]
+            gap_sc, tal_sc, sp_sc, pat_pl_sc, rec_motif_name, reasons, best_partner = decomp_list[idx]
             total_sc = float(scores_np[idx])
             neural_res = total_sc - float(prior_list[idx])
             out.append(
@@ -1039,6 +1111,8 @@ class SynergyModelManager:
                     neural_residual=round(neural_res, 4),
                     synergy_reasons=reasons,
                     best_partner_name=best_partner,
+                    pattern_placement_score=round(pat_pl_sc, 4),
+                    recommended_motif_name=rec_motif_name,
                 )
             )
             if len(out) >= top_k:
@@ -1067,6 +1141,8 @@ class SynergyModelManager:
         records_used = 0
         recon_cache: dict[str, MapPatternReconstruction | None] = {}
         ctx_cache: dict[str, object] = {}
+        tile_idx_cache: dict[str, dict] = {}
+        pat_prior_tbl = self._active_pattern_prior()
 
         for rec in records:
             if not rec.cleared or len(rec.squad) < 2:
@@ -1086,8 +1162,11 @@ class SynergyModelManager:
             if st.stage_id not in recon_cache:
                 recon_cache[st.stage_id] = codebook.reconstruct_map(st) if codebook is not None else None
                 ctx_cache[st.stage_id] = build_stage_physics_context(st)
+                if codebook is not None:
+                    tile_idx_cache[st.stage_id] = index_stage_motif_slots(codebook, st)
             recon = recon_cache[st.stage_id]
             ctx = ctx_cache[st.stage_id]
+            st_tile_idx = tile_idx_cache.get(st.stage_id)
             pat_tok, pat_mask = build_pattern_tokens(recon)
 
             place_map: dict[str, tuple[int, int, int]] = {
@@ -1110,6 +1189,18 @@ class SynergyModelManager:
                 seed_profs = [self.profile_for(lo) for lo in seed_los]
                 seed_names = [lo.operator.name for lo in seed_los]
                 gap_w = self._build_stage_gap_weights(st, seed_caps, recon)
+
+                seed_occ = {
+                    (place_map[lo.operator.char_id][0], place_map[lo.operator.char_id][1])
+                    for lo in seed_los
+                    if lo.operator.char_id in place_map
+                }
+
+                # Ground-truth canonical motif_id where `target_lo` was actually placed (for aux head)
+                target_motif_id = -1
+                if st_tile_idx is not None and target_lo.operator.char_id in place_map:
+                    tr, tc, _td = place_map[target_lo.operator.char_id]
+                    target_motif_id = primary_motif_for_placement(st_tile_idx, tr, tc, prefer_4x3=True)
 
                 s_len = len(seed_los)
                 s_tok = np.zeros((s_len, OP_TOKEN_DIM), dtype=np.float32)
@@ -1136,6 +1227,7 @@ class SynergyModelManager:
 
                 c_toks: list[np.ndarray] = []
                 c_rels: list[np.ndarray] = []
+                c_motifs: list[np.ndarray] = []
                 c_priors: list[float] = []
                 for c_lo in cand_los:
                     c_sp = resolve_operator_spec(c_lo.operator, roster)
@@ -1160,9 +1252,18 @@ class SynergyModelManager:
                     g_sc, t_sc, sp_sc, _, _ = _compute_physics_and_talent_prior(
                         gap_w, c_cap, c_sp, seed_caps, prels, seed_names, preas
                     )
+                    pat_pl_sc = 0.0
+                    m_feat = np.zeros(MOTIF_SLOT_FEAT_DIM, dtype=np.float32)
+                    if st_tile_idx is not None and pat_prior_tbl is not None:
+                        p_aff = pat_prior_tbl.score_operator_for_stage(
+                            c_lo, st, st_tile_idx, occupied_tiles=seed_occ
+                        )
+                        pat_pl_sc = 0.45 * max(0.0, p_aff.best_score) + 0.25 * max(0.0, p_aff.top3_mean_score)
+                        m_feat = p_aff.feature_vec
                     c_toks.append(np.concatenate([c_cap, c_prof.summary_vec]).astype(np.float32))
                     c_rels.append(np.mean(prels, axis=0).astype(np.float32))
-                    c_priors.append(1.60 * g_sc + 1.00 * t_sc + 0.65 * sp_sc)
+                    c_motifs.append(m_feat)
+                    c_priors.append(1.60 * g_sc + 1.00 * t_sc + 0.65 * sp_sc + 0.70 * pat_pl_sc)
 
                 samples.append(
                     {
@@ -1175,7 +1276,9 @@ class SynergyModelManager:
                         "s_mask": torch.from_numpy(s_mask).unsqueeze(0),
                         "c_tok": torch.from_numpy(np.stack(c_toks, axis=0)).unsqueeze(0),
                         "c_rel": torch.from_numpy(np.stack(c_rels, axis=0)).unsqueeze(0),
+                        "c_motif": torch.from_numpy(np.stack(c_motifs, axis=0)).unsqueeze(0),
                         "prior": torch.tensor(c_priors, dtype=torch.float32).unsqueeze(0),
+                        "target_motif_id": target_motif_id,
                         "weight": float(rec.quality_weight()),
                     }
                 )
@@ -1203,7 +1306,7 @@ class SynergyModelManager:
             for idx in perm:
                 smp = samples[int(idx)]
                 opt.zero_grad()
-                logits, _ = self.model(
+                logits, _, aux_motif_logits = self.model(
                     smp["pat_tok"],
                     smp["pat_mask"],
                     smp["en_tok"],
@@ -1214,8 +1317,14 @@ class SynergyModelManager:
                     smp["c_tok"],
                     smp["c_rel"],
                     smp["prior"],
+                    smp["c_motif"],
+                    return_aux_motif=True,
                 )
                 loss = F.cross_entropy(logits, target_zero) * smp["weight"]
+                t_mid = int(smp["target_motif_id"])
+                if 0 <= t_mid < AUX_NUM_MOTIFS:
+                    t_mid_t = torch.tensor([t_mid], dtype=torch.long)
+                    loss = loss + 0.25 * F.cross_entropy(aux_motif_logits, t_mid_t) * smp["weight"]
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.5)
                 opt.step()
@@ -1239,6 +1348,7 @@ class SynergyModelManager:
                     smp["c_tok"],
                     smp["c_rel"],
                     smp["prior"],
+                    smp["c_motif"],
                 )
                 ranked = torch.argsort(logits.squeeze(0), descending=True).tolist()
                 rank = ranked.index(0) + 1

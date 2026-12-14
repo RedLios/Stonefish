@@ -41,10 +41,10 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.gui_search import extract_chosung, is_chosung_query
-from src.gui_theme import CRYSTAL_DIALOG_STYLESHEET
-from src.loadout import OperatorLoadout
-from src.unit_icons import UnitIconCache, get_default_unit_icon_cache
+from src.legacy_qt.gui_search import extract_chosung, is_chosung_query
+from src.legacy_qt.gui_theme import CRYSTAL_DIALOG_STYLESHEET
+from src.operators.loadout import OperatorLoadout
+from src.core.unit_icons import UnitIconCache, get_default_unit_icon_cache
 
 PROF_FILTER_ITEMS: tuple[tuple[str, str], ...] = (
     ("ALL", "전체"),

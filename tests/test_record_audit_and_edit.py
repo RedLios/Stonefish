@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from src.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
+from src.ml.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
 
 
 def _mk_rec(
@@ -93,8 +93,8 @@ def test_ai_panel_record_filter_audit_flip_and_delete(tmp_path: Path) -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.map_viewer_ai_panel import MapAiCoachPanel
-    from src.stage import StageRepository
+    from src.legacy_qt.map_viewer_ai_panel import MapAiCoachPanel
+    from src.sim.stage import StageRepository
 
     app = QApplication.instance() or QApplication([])
     assert app is not None

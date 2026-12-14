@@ -21,13 +21,13 @@ from typing import Callable, Sequence
 import cv2
 import numpy as np
 
-from src.config import (
+from src.core.config import (
     PORTRAIT_CACHE_DIR,
     PORTRAIT_IMAGE_BASE_URL,
     PORTRAIT_INDEX_FILE,
     PORTRAIT_TREE_API_URL,
 )
-from src.models import OperatorStats
+from src.core.models import OperatorStats
 
 # Multi-cue descriptor weights (sum to 1.0 in L2 energy)
 _W_LAB = 0.56
@@ -224,10 +224,10 @@ class PortraitMatcher:
         np.savez_compressed(
             path,
             descriptors=self._mat.astype(np.float16),
-            char_ids=np.array(self.char_ids, dtype=object),
-            variants=np.array(self.variants, dtype=object),
+            char_ids=np.array(self.char_ids, dtype=str),
+            variants=np.array(self.variants, dtype=str),
             is_e2_flags=np.array(self.is_e2_flags, dtype=np.bool_),
-            filenames=np.array(self.filenames, dtype=object),
+            filenames=np.array(self.filenames, dtype=str),
         )
         return path
 
@@ -236,7 +236,7 @@ class PortraitMatcher:
         if not path.is_file():
             return None
         try:
-            with np.load(path, allow_pickle=True) as data:
+            with np.load(path, allow_pickle=False) as data:
                 mat = data["descriptors"].astype(np.float32)
                 char_ids = [str(x) for x in data["char_ids"].tolist()]
                 variants = [str(x) for x in data["variants"].tolist()]

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from src.combat import DamageType
+from src.operators.combat import DamageType
 
 
 @dataclass(frozen=True)

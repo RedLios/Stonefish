@@ -25,9 +25,9 @@ from typing import Sequence
 
 import numpy as np
 
-from src.clear_records import ClearRecord
-from src.config import PATTERN_CODEBOOK_JSON, PATTERN_CODEBOOK_NPZ
-from src.stage import (
+from src.ml.clear_records import ClearRecord
+from src.core.config import PATTERN_CODEBOOK_JSON, PATTERN_CODEBOOK_NPZ
+from src.sim.stage import (
     BUFF_TILE_KEYS,
     HAZARD_TILE_KEYS,
     StageMapLayout,
@@ -98,6 +98,146 @@ def _build_rect_d2_permutations(rows: int = PATCH_4X3_ROWS, cols: int = PATCH_4X
 
 _D4_PERMS: list[np.ndarray] = _build_d4_permutations()
 _RECT_4X3_D2_PERMS: list[np.ndarray] = _build_rect_d2_permutations()
+
+
+# Direction transform lookup tables matching `_D4_PERMS` (3x3) and `_RECT_4X3_D2_PERMS` (4x3).
+# Direction convention (Stonefish): 0=RIGHT (dr=0,dc=+1), 1=DOWN (dr=+1,dc=0), 2=LEFT (0,-1), 3=UP (-1,0).
+def _rot90_ccw_dir(d: int, k: int) -> int:
+    # Under np.rot90(M, 1) (90° CCW): (dr, dc) -> (-dc, dr), i.e. 0->3->2->1->0 => (d - k) % 4
+    return (d - k) % 4
+
+
+def _fliplr_dir(d: int) -> int:
+    return {0: 2, 2: 0, 1: 1, 3: 3}[d]
+
+
+def _flipud_dir(d: int) -> int:
+    return {0: 0, 2: 2, 1: 3, 3: 1}[d]
+
+
+def _build_3x3_d4_tables() -> tuple[list[list[int]], list[list[int]], list[list[int]], list[list[int]]]:
+    """Return `(raw_to_canon_cell, canon_to_raw_cell, raw_to_canon_dir, canon_to_raw_dir)` for 8 D4 ops."""
+    r2c_cell: list[list[int]] = []
+    c2r_cell: list[list[int]] = []
+    r2c_dir: list[list[int]] = []
+    c2r_dir: list[list[int]] = []
+    for sym_id, perm in enumerate(_D4_PERMS):
+        c2r = [int(x) for x in perm.tolist()]
+        r2c = [0] * 9
+        for ci, ri in enumerate(c2r):
+            r2c[ri] = ci
+        k = sym_id // 2
+        flipped = (sym_id % 2) == 1
+        d_fwd = []
+        for d in range(4):
+            nd = _rot90_ccw_dir(d, k)
+            if flipped:
+                nd = _fliplr_dir(nd)
+            d_fwd.append(nd)
+        d_inv = [0] * 4
+        for rd, cd in enumerate(d_fwd):
+            d_inv[cd] = rd
+        r2c_cell.append(r2c)
+        c2r_cell.append(c2r)
+        r2c_dir.append(d_fwd)
+        c2r_dir.append(d_inv)
+    return r2c_cell, c2r_cell, r2c_dir, c2r_dir
+
+
+def _build_4x3_d4_tables() -> tuple[list[list[int]], list[list[int]], list[list[int]], list[list[int]]]:
+    """Return `(raw_to_canon_cell, canon_to_raw_cell, raw_to_canon_dir, canon_to_raw_dir)` for 8 rect D4 ops.
+
+    sym_id 0..3: raw shape (3, 4) -> D2 perm (id, fliplr, flipud, rot180).
+    sym_id 4..7: raw shape (4, 3) -> rot90(1) to (3, 4) -> D2 perm.
+    """
+    r2c_cell: list[list[int]] = []
+    c2r_cell: list[list[int]] = []
+    r2c_dir: list[list[int]] = []
+    c2r_dir: list[list[int]] = []
+
+    base_3x4 = np.arange(12, dtype=np.int32).reshape(3, 4)
+    base_4x3_rot = np.rot90(np.arange(12, dtype=np.int32).reshape(4, 3), 1)
+
+    for is_portrait in (False, True):
+        src_grid = base_4x3_rot if is_portrait else base_3x4
+        src_flat = src_grid.reshape(-1)
+        for d2_idx, perm in enumerate(_RECT_4X3_D2_PERMS):
+            c2r = [int(src_flat[int(p)]) for p in perm.tolist()]
+            r2c = [0] * 12
+            for ci, ri in enumerate(c2r):
+                r2c[ri] = ci
+            d_fwd = []
+            for d in range(4):
+                nd = _rot90_ccw_dir(d, 1) if is_portrait else d
+                if d2_idx == 1:
+                    nd = _fliplr_dir(nd)
+                elif d2_idx == 2:
+                    nd = _flipud_dir(nd)
+                elif d2_idx == 3:
+                    nd = _rot90_ccw_dir(nd, 2)
+                d_fwd.append(nd)
+            d_inv = [0] * 4
+            for rd, cd in enumerate(d_fwd):
+                d_inv[cd] = rd
+            r2c_cell.append(r2c)
+            c2r_cell.append(c2r)
+            r2c_dir.append(d_fwd)
+            c2r_dir.append(d_inv)
+    return r2c_cell, c2r_cell, r2c_dir, c2r_dir
+
+
+_D4_3X3_R2C_CELL, _D4_3X3_C2R_CELL, _D4_3X3_R2C_DIR, _D4_3X3_C2R_DIR = _build_3x3_d4_tables()
+_D4_4X3_R2C_CELL, _D4_4X3_C2R_CELL, _D4_4X3_R2C_DIR, _D4_4X3_C2R_DIR = _build_4x3_d4_tables()
+
+
+@dataclass(frozen=True)
+class PatchMotifInstance:
+    """One quantized 3x3 or 4x3 motif occurrence on a map, preserving its exact D4 symmetry transform."""
+
+    r0: int
+    c0: int
+    height: int
+    width: int
+    motif_id: int
+    sym_id: int
+    is_4x3: bool
+
+    def contains(self, row: int, col: int) -> bool:
+        return self.r0 <= row < self.r0 + self.height and self.c0 <= col < self.c0 + self.width
+
+    def raw_to_canon(self, row: int, col: int, direction: int) -> tuple[int, int]:
+        """Map raw map `(row, col, direction)` inside this patch to `(canon_cell, canon_dir)`."""
+        dr = row - self.r0
+        dc = col - self.c0
+        raw_cell = dr * self.width + dc
+        d = int(direction) % 4
+        if self.is_4x3:
+            return _D4_4X3_R2C_CELL[self.sym_id][raw_cell], _D4_4X3_R2C_DIR[self.sym_id][d]
+        return _D4_3X3_R2C_CELL[self.sym_id][raw_cell], _D4_3X3_R2C_DIR[self.sym_id][d]
+
+    def canon_to_raw(self, canon_cell: int, canon_dir: int) -> tuple[int, int, int]:
+        """Inverse-map `(canon_cell, canon_dir)` back to raw map `(row, col, direction)`."""
+        cd = int(canon_dir) % 4
+        if self.is_4x3:
+            raw_cell = _D4_4X3_C2R_CELL[self.sym_id][canon_cell]
+            raw_dir = _D4_4X3_C2R_DIR[self.sym_id][cd]
+        else:
+            raw_cell = _D4_3X3_C2R_CELL[self.sym_id][canon_cell]
+            raw_dir = _D4_3X3_C2R_DIR[self.sym_id][cd]
+        dr, dc = divmod(raw_cell, self.width)
+        return self.r0 + dr, self.c0 + dc, raw_dir
+
+
+@dataclass(frozen=True)
+class MotifSlotHit:
+    """One canonical `(motif_id, canon_cell, canon_dir)` hit for an operator placement."""
+
+    motif_id: int
+    canon_cell: int
+    canon_dir: int
+    is_4x3: bool
+    is_center: bool
+    weight: float
 
 
 @dataclass(frozen=True)
@@ -222,24 +362,61 @@ def encode_tile_grid(grid: Sequence[Sequence[StageTileCell]]) -> np.ndarray:
     return tensor
 
 
-def canonicalize_patch_d4(patch_3x3xC: np.ndarray) -> np.ndarray:
-    """Return the D4-symmetry canonical flattened vector `(81,)` of a 3x3x9 patch.
-
-    All 8 rotations/reflections of the same local geometry collapse to the exact same
-    canonical orientation, giving rotation- and mirror-invariant tactical pattern discovery.
-    """
+def canonicalize_patch_d4_with_sym(patch_3x3xC: np.ndarray) -> tuple[np.ndarray, int]:
+    """Return `(canonical_vec_81, sym_id)` for a `(3, 3, 9)` patch under D4 symmetry."""
     flat_cells = patch_3x3xC.reshape(9, NUM_CHANNELS)
     best_vec: np.ndarray | None = None
     best_key: tuple[int, ...] | None = None
-    for perm in _D4_PERMS:
+    best_sym = 0
+    for sym_id, perm in enumerate(_D4_PERMS):
         cand = flat_cells[perm].reshape(-1)
         # Quantized integer key guarantees deterministic canonical tie-breaking
         key = tuple(int(round(float(x) * 20.0)) for x in cand)
         if best_key is None or key < best_key:
             best_key = key
             best_vec = cand
+            best_sym = sym_id
     assert best_vec is not None
-    return best_vec
+    return best_vec, best_sym
+
+
+def canonicalize_patch_d4(patch_3x3xC: np.ndarray) -> np.ndarray:
+    """Return the D4-symmetry canonical flattened vector `(81,)` of a 3x3x9 patch.
+
+    All 8 rotations/reflections of the same local geometry collapse to the exact same
+    canonical orientation, giving rotation- and mirror-invariant tactical pattern discovery.
+    """
+    vec, _ = canonicalize_patch_d4_with_sym(patch_3x3xC)
+    return vec
+
+
+def canonicalize_patch_4x3_d4_with_sym(patch_rect: np.ndarray) -> tuple[np.ndarray, int]:
+    """Return `(canonical_vec_108, sym_id)` for a `(3, 4, 9)` or `(4, 3, 9)` patch."""
+    if patch_rect.ndim != 3 or patch_rect.shape[2] != NUM_CHANNELS:
+        raise ValueError(f"Expected 3D patch with {NUM_CHANNELS} channels, got {patch_rect.shape}")
+    h, w, _ = patch_rect.shape
+    if (h, w) == (4, 3):
+        rect = np.rot90(patch_rect, 1, axes=(0, 1))
+        sym_offset = 4
+    elif (h, w) == (3, 4):
+        rect = patch_rect
+        sym_offset = 0
+    else:
+        raise ValueError(f"Expected (3, 4, C) or (4, 3, C) patch, got {patch_rect.shape}")
+
+    flat_cells = rect.reshape(12, NUM_CHANNELS)
+    best_vec: np.ndarray | None = None
+    best_key: tuple[int, ...] | None = None
+    best_d2 = 0
+    for d2_idx, perm in enumerate(_RECT_4X3_D2_PERMS):
+        cand = flat_cells[perm].reshape(-1)
+        key = tuple(int(round(float(x) * 20.0)) for x in cand)
+        if best_key is None or key < best_key:
+            best_key = key
+            best_vec = cand
+            best_d2 = d2_idx
+    assert best_vec is not None
+    return best_vec, sym_offset + best_d2
 
 
 def canonicalize_patch_4x3_d4(patch_rect: np.ndarray) -> np.ndarray:
@@ -249,27 +426,8 @@ def canonicalize_patch_4x3_d4(patch_rect: np.ndarray) -> np.ndarray:
     the 4 rectangular reflections/180° rotations, ensuring exact 8-element D4 invariance across
     both horizontal 3x4 and vertical 4x3 map geometries.
     """
-    if patch_rect.ndim != 3 or patch_rect.shape[2] != NUM_CHANNELS:
-        raise ValueError(f"Expected 3D patch with {NUM_CHANNELS} channels, got {patch_rect.shape}")
-    h, w, _ = patch_rect.shape
-    if (h, w) == (4, 3):
-        rect = np.rot90(patch_rect, 1, axes=(0, 1))
-    elif (h, w) == (3, 4):
-        rect = patch_rect
-    else:
-        raise ValueError(f"Expected (3, 4, C) or (4, 3, C) patch, got {patch_rect.shape}")
-
-    flat_cells = rect.reshape(12, NUM_CHANNELS)
-    best_vec: np.ndarray | None = None
-    best_key: tuple[int, ...] | None = None
-    for perm in _RECT_4X3_D2_PERMS:
-        cand = flat_cells[perm].reshape(-1)
-        key = tuple(int(round(float(x) * 20.0)) for x in cand)
-        if best_key is None or key < best_key:
-            best_key = key
-            best_vec = cand
-    assert best_vec is not None
-    return best_vec
+    vec, _ = canonicalize_patch_4x3_d4_with_sym(patch_rect)
+    return vec
 
 
 def _is_playable_subpatch(sub: np.ndarray, *, min_mass: float) -> bool:
@@ -785,6 +943,104 @@ class MapPatternCodebook:
         local_ids = np.argmin(dists, axis=1).astype(np.int32)
         errs = dists[np.arange(patches_4x3.shape[0]), local_ids].astype(np.float32)
         return (local_ids + self.k_3x3).astype(np.int32), errs
+
+    def extract_patch_motif_instances(
+        self,
+        stage_or_layout: StageProfile | StageMapLayout,
+    ) -> list[PatchMotifInstance]:
+        """Extract all 3x3 & 4x3 quantized motif instances with exact D4 symmetry transforms."""
+        grid = stage_or_layout.tile_grid
+        rows = len(grid)
+        cols = len(grid[0]) if rows else 0
+        if rows < 3 or cols < 3:
+            return []
+
+        tensor = encode_tile_grid(grid)
+        instances: list[PatchMotifInstance] = []
+
+        # 3x3 patches
+        if self.k_3x3 > 0:
+            coords_3: list[tuple[int, int, int]] = []
+            vecs_3: list[np.ndarray] = []
+            for r in range(1, rows - 1):
+                for c in range(1, cols - 1):
+                    sub = tensor[r - 1 : r + 2, c - 1 : c + 2, :]
+                    if not _is_playable_subpatch(sub, min_mass=1.5):
+                        continue
+                    v, sym_id = canonicalize_patch_d4_with_sym(sub)
+                    coords_3.append((r - 1, c - 1, sym_id))
+                    vecs_3.append(v)
+            if vecs_3:
+                ids_3, _ = self.quantize_patches(np.stack(vecs_3, axis=0))
+                for (r0, c0, sym_id), mid in zip(coords_3, ids_3.tolist()):
+                    instances.append(
+                        PatchMotifInstance(
+                            r0=r0, c0=c0, height=3, width=3,
+                            motif_id=int(mid), sym_id=sym_id, is_4x3=False,
+                        )
+                    )
+
+        # 4x3 (horizontal 3x4 & vertical 4x3) patches
+        if self.k_4x3 > 0 and (rows >= 4 or cols >= 4):
+            coords_4: list[tuple[int, int, int, int, int]] = []
+            vecs_4: list[np.ndarray] = []
+            if rows >= 3 and cols >= 4:
+                for r0 in range(0, rows - 2):
+                    for c0 in range(0, cols - 3):
+                        sub = tensor[r0 : r0 + 3, c0 : c0 + 4, :]
+                        if not _is_playable_subpatch(sub, min_mass=2.0):
+                            continue
+                        v, sym_id = canonicalize_patch_4x3_d4_with_sym(sub)
+                        coords_4.append((r0, c0, 3, 4, sym_id))
+                        vecs_4.append(v)
+            if rows >= 4 and cols >= 3:
+                for r0 in range(0, rows - 3):
+                    for c0 in range(0, cols - 2):
+                        sub = tensor[r0 : r0 + 4, c0 : c0 + 3, :]
+                        if not _is_playable_subpatch(sub, min_mass=2.0):
+                            continue
+                        v, sym_id = canonicalize_patch_4x3_d4_with_sym(sub)
+                        coords_4.append((r0, c0, 4, 3, sym_id))
+                        vecs_4.append(v)
+            if vecs_4:
+                ids_4, _ = self.quantize_patches_4x3(np.stack(vecs_4, axis=0))
+                for (r0, c0, h, w, sym_id), mid in zip(coords_4, ids_4.tolist()):
+                    instances.append(
+                        PatchMotifInstance(
+                            r0=r0, c0=c0, height=h, width=w,
+                            motif_id=int(mid), sym_id=sym_id, is_4x3=True,
+                        )
+                    )
+
+        return instances
+
+    @staticmethod
+    def map_placement_to_motif_slots(
+        instances: Sequence[PatchMotifInstance],
+        row: int,
+        col: int,
+        direction: int,
+    ) -> list[MotifSlotHit]:
+        """Map one `(row, col, direction)` placement to all canonical `(motif_id, cell, dir)` hits."""
+        hits: list[MotifSlotHit] = []
+        for inst in instances:
+            if not inst.contains(row, col):
+                continue
+            canon_cell, canon_dir = inst.raw_to_canon(row, col, direction)
+            is_center = (not inst.is_4x3) and (row == inst.r0 + 1 and col == inst.c0 + 1)
+            # Prioritize center-aligned 3x3 patches (strongest local context) & 4x3 corridor footprints
+            weight = 1.0 if is_center else (0.55 if inst.is_4x3 else 0.30)
+            hits.append(
+                MotifSlotHit(
+                    motif_id=inst.motif_id,
+                    canon_cell=canon_cell,
+                    canon_dir=canon_dir,
+                    is_4x3=inst.is_4x3,
+                    is_center=is_center,
+                    weight=weight,
+                )
+            )
+        return hits
 
     def reconstruct_map(
         self,

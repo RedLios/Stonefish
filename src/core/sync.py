@@ -1,10 +1,10 @@
 """Synchronize pinned ArknightsGamedata files from GitHub without cloning the full repo.
 
 Usage:
-    python -m src.sync                    # Download files pinned in gamedata.lock.json
-    python -m src.sync --update-lock      # Check upstream latest commit, update lock & download
-    python -m src.sync --check-only       # Only report whether upstream has a newer commit
-    python -m src.sync --server kr        # Switch target server (kr/cn/en/jp/tw)
+    python -m src.core.sync                    # Download files pinned in gamedata.lock.json
+    python -m src.core.sync --update-lock      # Check upstream latest commit, update lock & download
+    python -m src.core.sync --check-only       # Only report whether upstream has a newer commit
+    python -m src.core.sync --server kr        # Switch target server (kr/cn/en/jp/tw)
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Any
 
 import requests
 
-from src.config import (
+from src.core.config import (
     DATA_DIR,
     DEFAULT_EXCEL_TABLES,
     DEFAULT_EXTRA_GAMEDATA_FILES,

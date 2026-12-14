@@ -29,8 +29,8 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtWidgets import QWidget
 
-from src.geometry import DIR_VECTORS, route_passes_cell  # noqa: F401  (re-exported)
-from src.stage import (
+from src.core.geometry import DIR_VECTORS, route_passes_cell  # noqa: F401  (re-exported)
+from src.sim.stage import (
     BUFF_TILE_KEYS,
     HAZARD_TILE_KEYS,
     StageEnemyEntry,
@@ -40,7 +40,7 @@ from src.stage import (
     StageRoutePreview,
     StageTileCell,
 )
-from src.unit_icons import UnitIconCache, get_default_unit_icon_cache
+from src.core.unit_icons import UnitIconCache, get_default_unit_icon_cache
 
 # Fallback Korean tile metadata (overridden by official `stage_table.json["tileInfo"]`)
 TILE_CATALOG: dict[str, tuple[str, str]] = {

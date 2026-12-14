@@ -33,13 +33,13 @@ import cv2
 import numpy as np
 from PIL import ImageGrab
 
-from src.battle_tracker import BattlePlacementTracker
-from src.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
-from src.models import OperatorStats
-from src.portrait_matcher import PortraitMatch, PortraitMatcher, get_default_portrait_matcher
-from src.roster import UserRoster
-from src.skill_matcher import SkillIconMatcher, get_default_skill_icon_matcher
-from src.roster_scanner import (
+from src.vision.battle_tracker import BattlePlacementTracker
+from src.ml.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
+from src.core.models import OperatorStats
+from src.vision.portrait_matcher import PortraitMatch, PortraitMatcher, get_default_portrait_matcher
+from src.core.roster import UserRoster
+from src.vision.skill_matcher import SkillIconMatcher, get_default_skill_icon_matcher
+from src.vision.roster_scanner import (
     DetectedCard,
     OcrWord,
     OperatorNameMatcher,
@@ -1105,7 +1105,7 @@ def _match_stage_by_korean_title(
     """Fuzzy-match a Korean stage title (e.g. '눈, 해질녘에 떠진') against known stage names."""
     if not raw_title or not known_stage_names:
         return None
-    from src.roster_scanner import jamo_weighted_similarity
+    from src.vision.roster_scanner import jamo_weighted_similarity
 
     q = re.sub(r"[\s.,!?'\"()\[\]<>·•\-_]", "", raw_title)
     if len(q) < 2:

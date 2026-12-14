@@ -8,9 +8,9 @@ from typing import Literal
 
 import numpy as np
 
-from src.config import ARTIFACTS_DIR
-from src.models import OperatorLookupError, OperatorStats
-from src.vectorizer import VectorBundle, load_artifacts
+from src.core.config import ARTIFACTS_DIR
+from src.core.models import OperatorLookupError, OperatorStats
+from src.operators.vectorizer import VectorBundle, load_artifacts
 
 VectorMode = Literal["full", "stats", "offense", "survivability", "utility", "kit", "custom"]
 VALID_VECTOR_MODES: tuple[VectorMode, ...] = (

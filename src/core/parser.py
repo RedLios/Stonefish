@@ -7,13 +7,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from src.combat import (
+from src.operators.combat import (
     DamageType,
     classify_basic_damage_type,
     evaluate_operator_with_skill,
 )
-from src.config import DATA_DIR, LOCK_FILE
-from src.models import (
+from src.core.config import DATA_DIR, LOCK_FILE
+from src.core.models import (
     KitProfile,
     ModuleSummary,
     OperatorPhaseSpec,
@@ -25,7 +25,7 @@ from src.models import (
     TokenKind,
     TokenSummary,
 )
-from src.sync import load_lock
+from src.core.sync import load_lock
 
 _TIER_PATTERN = re.compile(r"^TIER_(\d+)$")
 _EXCLUDED_PROFESSIONS = frozenset({"TOKEN", "TRAP"})
@@ -1313,7 +1313,7 @@ def parse_operators_from_tables(
 def _load_json(path: Path) -> dict[str, Any]:
     if not path.exists():
         raise FileNotFoundError(
-            f"Required gamedata file not found: {path}. Run `python -m src.sync` first."
+            f"Required gamedata file not found: {path}. Run `python -m src.core.sync` first."
         )
     return json.loads(path.read_text(encoding="utf-8"))
 

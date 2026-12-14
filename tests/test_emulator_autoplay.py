@@ -24,32 +24,32 @@ from addons.autoplay.game_controller import (
     DryRunController,
     parse_adb_devices_output,
 )
-from src.action_plan import (
+from src.sim.action_plan import (
     ActionTrigger,
     BattleActionPlan,
     PlannedAction,
     SimExpectation,
     compile_battle_action_plan,
 )
-from src.battle_vision import (
+from src.vision.battle_vision import (
     BattleVision,
     parse_dp_text,
     parse_kills_text,
     parse_life_text,
 )
-from src.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
-from src.copilot import export_action_plan_to_copilot
-from src.experiment_mutator import (
+from src.ml.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
+from src.ml.copilot import export_action_plan_to_copilot
+from src.ml.experiment_mutator import (
     ExperimentMutator,
     MutationConfig,
     load_experiment_queue,
     save_experiment_queue,
 )
-from src.loadout import LoadoutSimilarityEngine
-from src.operator_names import OperatorNameIndex
-from src.placement_transformer import load_placement_examples
-from src.roster import UserRoster
-from src.stage import (
+from src.operators.loadout import LoadoutSimilarityEngine
+from src.core.operator_names import OperatorNameIndex
+from src.ml.placement_transformer import load_placement_examples
+from src.core.roster import UserRoster
+from src.sim.stage import (
     StageEnemySummary,
     StageProfile,
     StageRepository,
@@ -476,9 +476,20 @@ def test_auto_player_integrity_filter_and_circuit_breaker(tmp_path: Path):
 
 # ------------------------------------------------------------------ 5. ExperimentMutator Integration (Real Artifacts)
 def test_experiment_mutator_generates_diverse_deduped_queue(tmp_path: Path):
+    from src.ml.active_learner import ActiveLearningController
+    from src.ml.placement_transformer import PlacementModelManager
+    from src.ml.squad_transformer import SimplexModelManager
+
     engine = LoadoutSimilarityEngine.from_artifacts()
     repo = StageRepository()
-    mutator = ExperimentMutator(engine, repo)
+    # Isolate from live records/*.pt checkpoints so queue generation is reproducible
+    advisor = ActiveLearningController(
+        engine,
+        repo,
+        model_manager=SimplexModelManager(model_path=tmp_path / "simplex_prior.pt"),
+        placement_model_manager=PlacementModelManager(model_path=tmp_path / "placement_prior.pt"),
+    )
+    mutator = ExperimentMutator(engine, repo, advisor=advisor)
 
     cfg = MutationConfig(
         max_plans_per_stage=6,
@@ -574,7 +585,7 @@ def test_safe_mode_without_addons_excludes_autoplay_cli_and_works_cleanly():
         "sys.modules['addons'] = None\n"
         "sys.modules['addons.autoplay'] = None\n"
         "sys.modules['addons.autoplay.cli'] = None\n"
-        "import src.action_plan, src.experiment_mutator, src.battle_vision, src.main\n"
+        "import src.sim.action_plan, src.ml.experiment_mutator, src.vision.battle_vision, src.main\n"
         "parser = src.main.build_parser()\n"
         "sub_actions = [a for a in parser._actions if hasattr(a, 'choices') and isinstance(a.choices, dict)]\n"
         "cmds = set().union(*(a.choices.keys() for a in sub_actions))\n"

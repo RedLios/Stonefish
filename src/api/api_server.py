@@ -13,13 +13,27 @@ import json
 import tempfile
 import threading
 import time
-import urllib.parse
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from src.active_learner import (
+from src.api.api_http import (
+    MAX_POST_BODY_BYTES as _MAX_POST_BODY_BYTES,
+    create_api_server,
+    is_allowed_origin as _is_allowed_origin,
+    status_for_exception as _status_for_exception,
+)
+from src.api.api_serializers import (
+    serialize_placement_hint as _serialize_placement_hint,
+    serialize_sim_result as _serialize_sim_result,
+)
+from src.core.text_search import (
+    CHOSUNG_LIST as _CHOSUNG,
+    CHOSUNG_SET as _CHOSUNG_SET,
+    extract_chosung as _extract_chosung,
+    is_chosung_query as _is_chosung_query,
+)
+
+from src.ml.active_learner import (
     ActiveLearningController,
     RecommendedSquadMember,
     TilePlacementHint,
@@ -28,151 +42,41 @@ from src.active_learner import (
     infer_squad_from_patterns,
     recommend_tile_placements,
 )
-from src.battle_sim import optimize_placements_with_simulator, simulate_stage_battle
-from src.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
-from src.combat import evaluate_loadout_cycle, evaluate_operator_with_skill
-from src.config import (
+from src.sim.battle_sim import optimize_placements_with_simulator, simulate_stage_battle
+from src.sim.tactic_evolution import evolve_placements_with_simulator
+from src.ml.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
+from src.operators.combat import evaluate_loadout_cycle, evaluate_operator_with_skill
+from src.core.config import (
     ARTIFACTS_DIR,
     AVATAR_CACHE_DIR,
     LOCK_FILE,
     SCHEMA_VERSION,
     SUPPORTED_SERVERS,
 )
-from src.copilot import export_copilot, parse_copilot
-from src.danger_zone import compute_stage_danger_map
-from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
-from src.map_patterns import MapPatternCodebook, get_or_build_pattern_codebook
-from src.operator_names import NAMES_ARTIFACT, OperatorNameIndex, build_operator_names
-from src.roguelike import (
+from src.ml.copilot import export_copilot, parse_copilot
+from src.sim.danger_zone import compute_stage_danger_map
+from src.operators.loadout import LoadoutSimilarityEngine, OperatorLoadout
+from src.sim.map_patterns import MapPatternCodebook, get_or_build_pattern_codebook
+from src.core.operator_names import NAMES_ARTIFACT, OperatorNameIndex, build_operator_names
+from src.roguelike.roguelike import (
     aggregate_relic_buffs,
     apply_relic_debuffs_to_profile,
     apply_roguelike_scaling_to_profile,
 )
-from src.roguelike_copilot import DraftSquadMember, RoguelikeDraftCopilot
-from src.roster import RosterEntry, UserRoster, UserRosterStore, resolve_operator_spec
-from src.stage import StageProfile, StageRepository
-from src.surface import SurfaceEngine
-from src.synergy_transformer import SynergyModelManager
-from src.sync import (
+from src.roguelike.roguelike_copilot import DraftSquadMember, RoguelikeDraftCopilot
+from src.core.roster import RosterEntry, UserRoster, UserRosterStore, resolve_operator_spec
+from src.sim.stage import StageProfile, StageRepository
+from src.operators.surface import SurfaceEngine
+from src.ml.synergy_transformer import SynergyModelManager
+from src.core.sync import (
     get_configured_servers,
     list_cached_servers,
     load_lock,
     switch_server,
     sync_gamedata,
 )
-from src.unit_icons import sync_unit_icons
-from src.vectorizer import build_artifacts
-
-_CHOSUNG = (
-    "ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ", "ㅂ", "ㅃ", "ㅅ",
-    "ㅆ", "ㅇ", "ㅈ", "ㅉ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
-)
-_CHOSUNG_SET = frozenset(_CHOSUNG)
-
-
-def _extract_chosung(text: str) -> str:
-    out: list[str] = []
-    for ch in text:
-        code = ord(ch)
-        if 0xAC00 <= code <= 0xD7A3:
-            out.append(_CHOSUNG[(code - 0xAC00) // 588])
-        elif ch in _CHOSUNG_SET:
-            out.append(ch)
-    return "".join(out)
-
-
-def _is_chosung_query(q: str) -> bool:
-    stripped = q.replace(" ", "")
-    return bool(stripped) and all(ch in _CHOSUNG_SET for ch in stripped)
-
-
-def _serialize_sim_result(res: Any, *, max_frames: int = 160) -> dict[str, Any]:
-    frames = list(res.frames or ())
-    stride = max(1, len(frames) // max(1, max_frames)) if len(frames) > max_frames else 1
-    sampled = frames[::stride]
-    if frames and sampled[-1] is not frames[-1]:
-        sampled.append(frames[-1])
-    return {
-        "stage_id": res.stage_id,
-        "stage_code": res.stage_code,
-        "cleared": bool(res.cleared),
-        "stars": int(res.stars),
-        "life_points_left": int(res.life_points_left),
-        "max_life_points": int(res.max_life_points),
-        "enemies_killed": int(res.enemies_killed),
-        "total_enemies": int(res.total_enemies),
-        "leaked_count": int(res.leaked_count),
-        "ally_deaths": int(res.ally_deaths),
-        "duration_sec": round(float(res.duration_sec), 2),
-        "retreats": int(res.retreats),
-        "bottleneck_summary_kr": str(res.bottleneck_summary_kr),
-        "events": [
-            {
-                "time_sec": round(float(ev.time_sec), 2),
-                "kind": ev.kind,
-                "actor": ev.actor,
-                "pos": [int(ev.pos[0]), int(ev.pos[1])],
-                "detail": ev.detail,
-            }
-            for ev in (res.events or ())[:120]
-        ],
-        "frames": [
-            {
-                "time_sec": round(float(fr.time_sec), 2),
-                "dp": round(float(fr.dp), 1),
-                "life_points": int(fr.life_points),
-                "killed": int(fr.killed),
-                "total_enemies": int(fr.total_enemies),
-                "deploy_used": int(fr.deploy_used),
-                "deploy_limit": int(fr.deploy_limit),
-                "enemies": [
-                    {
-                        "col": round(float(e.col), 2),
-                        "row": round(float(e.row), 2),
-                        "hp_ratio": round(float(e.hp_ratio), 3),
-                        "is_fly": bool(e.is_fly),
-                        "is_boss": bool(e.is_boss),
-                        "is_stealth": bool(e.is_stealth),
-                        "name": e.name,
-                    }
-                    for e in fr.enemies
-                ],
-                "allies": [
-                    {
-                        "col": int(a.col),
-                        "row": int(a.row),
-                        "hp_ratio": round(float(a.hp_ratio), 3),
-                        "skill_active": bool(a.skill_active),
-                        "sp_ratio": round(float(a.sp_ratio), 3),
-                        "sp_ready": bool(a.sp_ready),
-                        "is_token": bool(a.is_token),
-                        "label": a.label,
-                        "direction": int(a.direction),
-                    }
-                    for a in fr.allies
-                ],
-            }
-            for fr in sampled
-        ],
-    }
-
-
-def _serialize_placement_hint(p: TilePlacementHint) -> dict[str, Any]:
-    return {
-        "char_id": p.loadout.operator.char_id,
-        "name": p.loadout.operator.name,
-        "skill_slot": p.loadout.skill_slot,
-        "row": p.row,
-        "col": p.col,
-        "direction": p.direction,
-        "role_tag": p.role_tag,
-        "is_token": p.is_token,
-        "token_name": p.token_name,
-        "pre_deployed": p.pre_deployed,
-        "reason": p.reason,
-        "base_range_cells": [[int(r), int(c)] for r, c in p.base_range_cells],
-        "skill_range_cells": [[int(r), int(c)] for r, c in p.skill_range_cells],
-    }
+from src.core.unit_icons import sync_unit_icons
+from src.operators.vectorizer import build_artifacts
 
 
 class StonefishApiService:
@@ -1115,6 +1019,26 @@ class StonefishApiService:
             for g in (ev.gates or ())
         ]
 
+    def _resolve_required_loadouts(self, raw_items: Any) -> list[OperatorLoadout]:
+        out: list[OperatorLoadout] = []
+        seen_cids: set[str] = set()
+        if not isinstance(raw_items, (list, tuple)):
+            return out
+        for item in raw_items:
+            lo: OperatorLoadout | None = None
+            if isinstance(item, str) and item.strip():
+                lo = self._resolve_loadout_spec(item.strip())
+            elif isinstance(item, dict):
+                cid = str(item.get("char_id") or item.get("query") or "").strip()
+                if cid:
+                    sk = item.get("skill_slot")
+                    spec = f"{cid}#S{int(sk)}" if sk is not None and str(sk) != "" else cid
+                    lo = self._resolve_loadout_spec(spec)
+            if lo is not None and lo.operator.char_id not in seen_cids:
+                seen_cids.add(lo.operator.char_id)
+                out.append(lo)
+        return out
+
     def recommend_min_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
         stage_query = str(payload.get("stage_id") or payload.get("stage") or "").strip()
         if not stage_query:
@@ -1127,14 +1051,25 @@ class StonefishApiService:
         )
         target_prob = float(payload.get("target_prob") or 0.65)
         verify_sim = bool(payload.get("verify_with_sim", False))
+        raw_max_sq = payload.get("max_squad_size")
+        max_squad_size = max(1, min(12, int(raw_max_sq))) if raw_max_sq is not None and str(raw_max_sq) != "" else None
+        fill_deploy_limit = bool(payload.get("fill_deploy_limit", True))
+        raw_req = payload.get("required_operators")
+        if raw_req is None:
+            raw_req = payload.get("include_operators")
+        req_loadouts = self._resolve_required_loadouts(raw_req)
+        req_cids = {lo.operator.char_id for lo in req_loadouts}
         roster = self._roster_store.load()
 
         rec = self.advisor.find_min_spec_squad(
             stage,
             roster=roster,
             target_prob=max(0.35, min(0.95, target_prob)),
+            max_squad_size=max_squad_size,
+            fill_deploy_limit=fill_deploy_limit,
             mc_samples=6,
             verify_with_sim=verify_sim,
+            required_loadouts=req_loadouts or None,
         )
         return {
             "stage_id": rec.stage_id,
@@ -1146,6 +1081,8 @@ class StonefishApiService:
             "gates": self._serialize_eval_gates(rec.evaluation),
             "total_spec_cost": round(float(rec.total_spec_cost), 2),
             "sim_verified_stars": rec.sim_verified_stars,
+            "max_squad_size": max_squad_size if max_squad_size is not None else 12,
+            "required_char_ids": sorted(req_cids),
             "members": [
                 {
                     "loadout_id": m.loadout.loadout_id,
@@ -1158,6 +1095,7 @@ class StonefishApiService:
                     "level": m.level,
                     "role_tag": m.role_tag,
                     "primary_gate_name": m.primary_gate_name,
+                    "is_required": m.loadout.operator.char_id in req_cids,
                 }
                 for m in rec.members
             ],
@@ -1230,7 +1168,13 @@ class StonefishApiService:
         if not stage_query:
             raise ValueError("stage_id가 필요합니다.")
         stage = self._stage_repo.load_stage(stage_query)
-        squad_size = max(1, min(12, int(payload.get("squad_size") or 5)))
+        raw_sz = payload.get("squad_size") if payload.get("squad_size") is not None else payload.get("max_squad_size")
+        squad_size = max(1, min(12, int(raw_sz or 5)))
+        raw_req = payload.get("required_operators")
+        if raw_req is None:
+            raw_req = payload.get("include_operators")
+        req_loadouts = self._resolve_required_loadouts(raw_req)
+        req_cids = {lo.operator.char_id for lo in req_loadouts}
         records, _ = self._record_store.load_for_training()
         roster = self._roster_store.load()
         res = infer_squad_from_patterns(
@@ -1240,6 +1184,7 @@ class StonefishApiService:
             records=records,
             roster=roster,
             squad_size=squad_size,
+            required_loadouts=req_loadouts or None,
         )
         return {
             "stage_id": stage.stage_id,
@@ -1248,6 +1193,8 @@ class StonefishApiService:
             "summary_kr": res.summary_kr,
             "transferred_count": res.transferred_count,
             "top_inferred_axes": [[ax, val] for ax, val in res.top_inferred_axes],
+            "max_squad_size": squad_size,
+            "required_char_ids": sorted(req_cids),
             "members": [
                 {
                     "loadout_id": m.loadout.loadout_id,
@@ -1260,6 +1207,7 @@ class StonefishApiService:
                     "level": m.level,
                     "role_tag": m.role_tag,
                     "primary_gate_name": m.primary_gate_name,
+                    "is_required": m.loadout.operator.char_id in req_cids,
                 }
                 for m in res.members
             ],
@@ -1310,7 +1258,38 @@ class StonefishApiService:
             r = int(item["row"])
             c = int(item["col"])
             d = int(item.get("direction", 0)) % 4
-            hints.append(create_manual_placement_hint(stage, lo, r, c, d))
+            if bool(item.get("is_token", False)):
+                raw_base = item.get("base_range_cells") or ()
+                raw_skill = item.get("skill_range_cells") or ()
+                base_cells = tuple((int(pt[0]), int(pt[1])) for pt in raw_base if len(pt) >= 2) or ((r, c),)
+                skill_cells = tuple((int(pt[0]), int(pt[1])) for pt in raw_skill if len(pt) >= 2) or base_cells
+                raw_orc = item.get("owner_rc")
+                owner_rc = (
+                    (int(raw_orc[0]), int(raw_orc[1]))
+                    if isinstance(raw_orc, (list, tuple)) and len(raw_orc) >= 2
+                    else None
+                )
+                hints.append(
+                    TilePlacementHint(
+                        row=r,
+                        col=c,
+                        direction=d,
+                        loadout=lo,
+                        role_tag=str(item.get("role_tag") or "소환수"),
+                        reason=str(item.get("reason") or "소환물/장치 배치"),
+                        base_range_cells=base_cells,
+                        skill_range_cells=skill_cells,
+                        is_token=True,
+                        token_name=str(item.get("token_name") or ""),
+                        token_index=int(item.get("token_index") or 1),
+                        token_total=int(item.get("token_total") or 1),
+                        uses_deploy_limit=bool(item.get("uses_deploy_limit", False)),
+                        owner_rc=owner_rc,
+                        pre_deployed=bool(item.get("pre_deployed", False)),
+                    )
+                )
+            else:
+                hints.append(create_manual_placement_hint(stage, lo, r, c, d))
         return hints
 
     def run_battle_simulation(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1327,12 +1306,14 @@ class StonefishApiService:
         hints = self._build_hints_from_payload(stage, raw_pl)
         roster = self._roster_store.load()
         challenge = bool(payload.get("challenge_mode", False))
+        respect_order = bool(payload.get("respect_input_order", False))
         res = simulate_stage_battle(
             stage,
             hints,
             stage_repo=self._stage_repo,
             roster=roster,
             challenge_mode=challenge,
+            respect_input_order=respect_order,
         )
         return _serialize_sim_result(res)
 
@@ -1366,6 +1347,140 @@ class StonefishApiService:
             "summary_kr": opt.summary_kr,
             "placements": [_serialize_placement_hint(p) for p in opt.placements],
             "sim": _serialize_sim_result(opt.sim_result),
+        }
+
+    def evolve_battle_placements(self, payload: dict[str, Any]) -> dict[str, Any]:
+        stage_query = str(payload.get("stage_id") or "").strip()
+        if not stage_query:
+            raise ValueError("stage_id가 필요합니다.")
+        raw_sq = payload.get("squad") or []
+        raw_pl = payload.get("placements") or []
+        if not raw_sq and not raw_pl:
+            raise ValueError("진화 탐색할 편성(squad) 또는 배치(placements)가 필요합니다.")
+
+        stage, _ = self._load_stage_with_is_context(
+            stage_query,
+            grade=int(payload.get("roguelike_grade") or 0),
+            relic_ids=payload.get("roguelike_relic_ids") or (),
+            ingots=int(payload.get("roguelike_ingots") or 0),
+        )
+        loadouts: list[OperatorLoadout] = []
+        seen_cids: set[str] = set()
+        for item in raw_sq:
+            if isinstance(item, str):
+                lo = self._resolve_loadout_spec(item)
+            else:
+                cid = str(item.get("char_id") or item.get("name") or "").strip()
+                if not cid:
+                    continue
+                sk = item.get("skill_slot")
+                lo = self._resolve_loadout_spec(f"{cid}#S{int(sk)}" if sk is not None else cid)
+            if lo.operator.char_id not in seen_cids:
+                seen_cids.add(lo.operator.char_id)
+                loadouts.append(lo)
+
+        seed_hints = self._build_hints_from_payload(stage, raw_pl) if raw_pl else None
+        if not loadouts and seed_hints:
+            for h in seed_hints:
+                if not h.is_token and h.loadout.operator.char_id not in seen_cids:
+                    seen_cids.add(h.loadout.operator.char_id)
+                    loadouts.append(h.loadout)
+        if not loadouts:
+            raise ValueError("유효한 오퍼레이터 편성이 없습니다.")
+
+        roster = self._roster_store.load()
+        pop_size = max(10, min(200, int(payload.get("population_size") or 100)))
+        elite_cnt = max(2, min(pop_size, int(payload.get("elite_count") or 10)))
+        offspring = max(1, min(20, int(payload.get("offspring_per_elite") or 9)))
+        max_gens = max(1, min(15, int(payload.get("max_generations") or 8)))
+        maximize_clears = bool(payload.get("maximize_clears", True))
+        target_clear_ratio = max(0.10, min(1.0, float(payload.get("target_clear_ratio") or 0.70)))
+        plateau_patience = max(1, min(5, int(payload.get("plateau_patience") or 2)))
+        polish_gens = max(0, min(3, int(payload.get("polish_generations_after_3star", 0))))
+        seed = int(payload.get("seed") or 42)
+        challenge = bool(payload.get("challenge_mode", False))
+
+        evo = evolve_placements_with_simulator(
+            stage,
+            loadouts,
+            stage_repo=self._stage_repo,
+            roster=roster,
+            population_size=pop_size,
+            elite_count=elite_cnt,
+            offspring_per_elite=offspring,
+            max_generations=max_gens,
+            maximize_clears=maximize_clears,
+            target_clear_ratio=target_clear_ratio,
+            plateau_patience=plateau_patience,
+            stop_on_clean_3star=(not maximize_clears),
+            polish_generations_after_3star=polish_gens,
+            seed=seed,
+            challenge_mode=challenge,
+            seed_placements=seed_hints,
+        )
+        diff = evo.difficulty
+        return {
+            "generations_run": evo.generations_run,
+            "total_evals": evo.total_evals,
+            "cache_hits": evo.cache_hits,
+            "elapsed_sec": evo.elapsed_sec,
+            "population_size": evo.population_size,
+            "elite_count": evo.elite_count,
+            "offspring_per_elite": evo.offspring_per_elite,
+            "stop_reason": evo.stop_reason,
+            "summary_kr": evo.summary_kr,
+            "difficulty": (
+                {
+                    "difficulty_score": diff.difficulty_score,
+                    "grade": diff.grade,
+                    "label_kr": diff.label_kr,
+                    "threshold_count": diff.threshold_count,
+                    "threshold_ratio": diff.threshold_ratio,
+                    "threshold_reached": diff.threshold_reached,
+                    "threshold_gen": diff.threshold_gen,
+                    "first_clear_gen": diff.first_clear_gen,
+                    "first_3star_gen": diff.first_3star_gen,
+                    "gen0_cleared_count": diff.gen0_cleared_count,
+                    "gen0_3star_count": diff.gen0_3star_count,
+                    "max_concurrent_cleared": diff.max_concurrent_cleared,
+                    "max_concurrent_3star": diff.max_concurrent_3star,
+                    "peak_unique_cleared": diff.peak_unique_cleared,
+                    "peak_unique_3star": diff.peak_unique_3star,
+                    "peak_3star_ratio": diff.peak_3star_ratio,
+                    "peak_cleared_ratio": diff.peak_cleared_ratio,
+                    "stop_reason": diff.stop_reason,
+                    "explanation_kr": diff.explanation_kr,
+                }
+                if diff is not None
+                else None
+            ),
+            "skill_timings": {f"{r},{c}": v for (r, c), v in evo.skill_timings.items()},
+            "retreat_policies": {f"{r},{c}": v for (r, c), v in evo.retreat_policies.items()},
+            "history": [
+                {
+                    "generation": g.generation,
+                    "population_size": g.population_size,
+                    "evals_run": g.evals_run,
+                    "cache_hits": g.cache_hits,
+                    "elapsed_sec": g.elapsed_sec,
+                    "best_cleared": g.best_cleared,
+                    "best_stars": g.best_stars,
+                    "best_kills": g.best_kills,
+                    "total_enemies": g.total_enemies,
+                    "best_leaks": g.best_leaks,
+                    "best_deaths": g.best_deaths,
+                    "best_duration_sec": g.best_duration_sec,
+                    "best_score": g.best_score,
+                    "top_elites_avg_kills": g.top_elites_avg_kills,
+                    "cleared_count": g.cleared_count,
+                    "three_star_count": g.three_star_count,
+                    "unique_cleared_count": g.unique_cleared_count,
+                    "unique_3star_count": g.unique_3star_count,
+                }
+                for g in evo.history
+            ],
+            "placements": [_serialize_placement_hint(p) for p in evo.placements],
+            "sim": _serialize_sim_result(evo.sim_result),
         }
 
     # ------------------------------------------------------------------ 4. Synergy, Active Learning, Records, Models, Copilot
@@ -1420,6 +1535,8 @@ class StonefishApiService:
                     "stage_gap_score": s.stage_gap_score,
                     "talent_synergy_score": s.talent_synergy_score,
                     "spatial_synergy_score": s.spatial_synergy_score,
+                    "pattern_placement_score": s.pattern_placement_score,
+                    "recommended_motif_name": s.recommended_motif_name,
                     "neural_residual": s.neural_residual,
                     "synergy_reasons": list(s.synergy_reasons),
                     "best_partner_name": s.best_partner_name,
@@ -1487,7 +1604,7 @@ class StonefishApiService:
         return {"exists": True, "report": json.loads(sb_path.read_text(encoding="utf-8"))}
 
     def run_scoreboard_eval(self, payload: dict[str, Any]) -> dict[str, Any]:
-        from src.evaluation import (
+        from src.ml.evaluation import (
             BaseRateModel,
             PopularityRanker,
             SimplexOutcomeModel,
@@ -1912,7 +2029,7 @@ class StonefishApiService:
                 paths.append(fp)
             if not paths:
                 raise ValueError("디코딩 가능한 이미지가 없습니다.")
-            from src.roster_scanner import scan_roster_images
+            from src.vision.roster_scanner import scan_roster_images
 
             res = scan_roster_images(paths, ops)
 
@@ -1946,7 +2063,7 @@ class StonefishApiService:
         }
 
     def apply_scanned_roster_items(self, payload: dict[str, Any]) -> dict[str, Any]:
-        from src.roster_scanner import ScannedRosterItem, apply_scanned_roster
+        from src.vision.roster_scanner import ScannedRosterItem, apply_scanned_roster
 
         raw_items = payload.get("items") or []
         replace_owned = bool(payload.get("replace_owned", False))
@@ -2146,7 +2263,7 @@ class StonefishApiService:
     def _ensure_monitor_session(self) -> Any:
         with self._lock:
             if self._monitor_session is None:
-                from src.live_monitor import LiveMonitorSession
+                from src.vision.live_monitor import LiveMonitorSession
 
                 ops = self._all_operators_list()
                 roster = self._roster_store.load()
@@ -2161,7 +2278,7 @@ class StonefishApiService:
 
     def list_monitor_windows(self) -> dict[str, Any]:
         try:
-            from src.live_monitor import list_visible_windows
+            from src.vision.live_monitor import list_visible_windows
         except ImportError as exc:
             return {
                 "windows": [],
@@ -2202,7 +2319,7 @@ class StonefishApiService:
 
     def capture_monitor_once(self, payload: dict[str, Any]) -> dict[str, Any]:
         import cv2
-        from src.live_monitor import SCREEN_KIND_KR, capture_process_window
+        from src.vision.live_monitor import SCREEN_KIND_KR, capture_process_window
 
         hwnd = int(payload.get("hwnd") or 0)
         if hwnd <= 0:
@@ -2331,7 +2448,7 @@ class StonefishApiService:
         ops = self._all_operators_list()
         roster = self._roster_store.load()
         try:
-            from src.roster_scanner import list_unscanned_operators
+            from src.vision.roster_scanner import list_unscanned_operators
 
             unscanned = list_unscanned_operators(
                 ops,
@@ -2356,349 +2473,12 @@ class StonefishApiService:
         }
 
 
-_MAX_POST_BODY_BYTES = 32 * 1024 * 1024  # 32 MiB cap for base64 roster scans
-
-
-def _is_allowed_origin(origin: str) -> bool:
-    """Allow only loopback web origins and Electron local file:// origins."""
-    val = origin.strip()
-    if not val:
-        return True
-    if val == "null" or val.startswith("file://"):
-        return True
-    try:
-        parsed = urllib.parse.urlparse(val)
-    except Exception:
-        return False
-    if parsed.scheme not in ("http", "https"):
-        return False
-    return (parsed.hostname or "").lower() in ("localhost", "127.0.0.1", "::1")
-
-
-def _status_for_exception(exc: Exception) -> HTTPStatus:
-    if isinstance(exc, FileNotFoundError):
-        return HTTPStatus.NOT_FOUND
-    if isinstance(exc, ImportError):
-        return HTTPStatus.NOT_IMPLEMENTED
-    if isinstance(exc, (ValueError, KeyError, LookupError, TypeError)):
-        return HTTPStatus.BAD_REQUEST
-    return HTTPStatus.INTERNAL_SERVER_ERROR
-
-
-def create_api_server(
-    host: str = "127.0.0.1",
-    port: int = 8765,
-    *,
-    service: StonefishApiService | None = None,
-) -> ThreadingHTTPServer:
-    """Create a configured `ThreadingHTTPServer` bound to `(host, port)`."""
-    svc = service or StonefishApiService()
-
-    class _Handler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            return
-
-        def _origin(self) -> str:
-            return str(self.headers.get("Origin") or "").strip()
-
-        def _reject_disallowed_origin(self) -> bool:
-            origin = self._origin()
-            if origin and not _is_allowed_origin(origin):
-                self._send_json(
-                    {"error": f"Disallowed Origin: {origin}"},
-                    HTTPStatus.FORBIDDEN,
-                )
-                return True
-            return False
-
-        def _send_cors(self) -> None:
-            origin = self._origin()
-            if origin and _is_allowed_origin(origin):
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
-
-        def _send_json(self, data: Any, status: int = HTTPStatus.OK) -> None:
-            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self._send_cors()
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_OPTIONS(self) -> None:  # noqa: N802
-            if self._reject_disallowed_origin():
-                return
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self._send_cors()
-            self.end_headers()
-
-        def do_DELETE(self) -> None:  # noqa: N802
-            if self._reject_disallowed_origin():
-                return
-            parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path.rstrip("/") or "/"
-            try:
-                if path.startswith("/api/records/"):
-                    rid = urllib.parse.unquote(path[len("/api/records/") :]).strip()
-                    self._send_json(svc.delete_clear_record(rid))
-                else:
-                    self._send_json({"error": f"Unknown DELETE endpoint: {path}"}, HTTPStatus.NOT_FOUND)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, _status_for_exception(exc))
-
-        def do_GET(self) -> None:  # noqa: N802
-            if self._reject_disallowed_origin():
-                return
-            parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path.rstrip("/") or "/"
-            qs = urllib.parse.parse_qs(parsed.query)
-
-            def _q(key: str, default: str = "") -> str:
-                vals = qs.get(key)
-                return vals[0] if vals else default
-
-            try:
-                if path == "/api/health":
-                    self._send_json(svc.get_health())
-                elif path == "/api/operators":
-                    rar_s = _q("rarity")
-                    rar = int(rar_s) if rar_s.isdigit() else None
-                    self._send_json(
-                        svc.list_operators(
-                            q=_q("q"),
-                            profession=_q("profession"),
-                            rarity=rar,
-                            limit=int(_q("limit", "80") or "80"),
-                        )
-                    )
-                elif path.startswith("/api/operators/"):
-                    op_q = urllib.parse.unquote(path[len("/api/operators/") :])
-                    self._send_json(svc.get_operator_detail(op_q))
-                elif path == "/api/loadout/similar":
-                    q_op = _q("query")
-                    if not q_op:
-                        self._send_json({"error": "query 파라미터가 필요합니다."}, HTTPStatus.BAD_REQUEST)
-                        return
-                    sk_s = _q("skill")
-                    sk = int(sk_s) if sk_s.isdigit() else None
-                    self._send_json(
-                        svc.find_similar_loadouts(
-                            query=q_op,
-                            skill_slot=sk,
-                            top_k=int(_q("top_k", "12") or "12"),
-                            mode=_q("mode", "full") or "full",
-                            profession=_q("profession") or None,
-                        )
-                    )
-                elif path == "/api/stages":
-                    self._send_json(
-                        svc.list_stages(
-                            q=_q("q"),
-                            stage_type=_q("type", "ALL"),
-                            limit=int(_q("limit", "200") or "200"),
-                            offset=int(_q("offset", "0") or "0"),
-                        )
-                    )
-                elif path == "/api/stages-gallery":
-                    self._send_json(
-                        svc.list_stages_gallery(
-                            q=_q("q"),
-                            stage_type=_q("type", "ALL"),
-                            page=int(_q("page", "1") or "1"),
-                            page_size=int(_q("page_size", "18") or "18"),
-                        )
-                    )
-                elif path.startswith("/api/stages/"):
-                    stage_q = urllib.parse.unquote(path[len("/api/stages/") :])
-                    gr_s = _q("grade", "0")
-                    ing_s = _q("ingots", "0")
-                    rel_raw = _q("relics", "")
-                    rel_list = [x.strip() for x in rel_raw.split(",") if x.strip()]
-                    self._send_json(
-                        svc.get_stage_detail(
-                            stage_q,
-                            grade=int(gr_s) if gr_s.isdigit() else 0,
-                            relic_ids=rel_list,
-                            ingots=int(ing_s) if ing_s.isdigit() else 0,
-                        )
-                    )
-                elif path == "/api/records":
-                    self._send_json(
-                        svc.list_records(
-                            limit=int(_q("limit", "60") or "60"),
-                            offset=int(_q("offset", "0") or "0"),
-                            stage=_q("stage"),
-                            contributor=_q("contributor"),
-                        )
-                    )
-                elif path == "/api/models/scoreboard":
-                    self._send_json(svc.get_scoreboard())
-                elif path == "/api/roster":
-                    self._send_json(svc.get_roster())
-                elif path == "/api/active-learning/queries":
-                    self._send_json(
-                        svc.get_active_learning_queries(
-                            stage_id=_q("stage_id"),
-                            top_k=int(_q("top_k", "5") or "5"),
-                        )
-                    )
-                elif path == "/api/roguelike/topics":
-                    self._send_json(svc.list_roguelike_topics())
-                elif path.startswith("/api/roguelike/topic/"):
-                    tid = urllib.parse.unquote(path[len("/api/roguelike/topic/") :])
-                    self._send_json(svc.get_roguelike_topic_detail(tid))
-                elif path == "/api/monitor/windows":
-                    self._send_json(svc.list_monitor_windows())
-                elif path == "/api/monitor/unscanned":
-                    excl = _q("exclude_owned", "1") not in ("0", "false", "False")
-                    self._send_json(svc.list_monitor_unscanned(exclude_owned=excl))
-                elif path.startswith("/api/avatar/"):
-                    cid = urllib.parse.unquote(path[len("/api/avatar/") :]).strip()
-                    if "/" in cid or "\\" in cid or ".." in cid:
-                        self._send_json({"error": "invalid char_id"}, HTTPStatus.BAD_REQUEST)
-                        return
-                    fp = svc.avatar_dir / f"{cid}.png"
-                    if not fp.is_file():
-                        self._send_json({"error": "avatar not cached"}, HTTPStatus.NOT_FOUND)
-                        return
-                    raw = fp.read_bytes()
-                    self.send_response(HTTPStatus.OK)
-                    self._send_cors()
-                    self.send_header("Content-Type", "image/png")
-                    self.send_header("Cache-Control", "public, max-age=86400")
-                    self.send_header("Content-Length", str(len(raw)))
-                    self.end_headers()
-                    self.wfile.write(raw)
-                else:
-                    self._send_json({"error": f"Unknown endpoint: {path}"}, HTTPStatus.NOT_FOUND)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, _status_for_exception(exc))
-
-        def do_POST(self) -> None:  # noqa: N802
-            if self._reject_disallowed_origin():
-                return
-            parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path.rstrip("/") or "/"
-            raw_len = self.headers.get("Content-Length", "0") or "0"
-            try:
-                length = int(raw_len)
-            except ValueError:
-                self._send_json({"error": "Invalid Content-Length header"}, HTTPStatus.BAD_REQUEST)
-                return
-            if length < 0:
-                self._send_json({"error": "Negative Content-Length header"}, HTTPStatus.BAD_REQUEST)
-                return
-            if length > _MAX_POST_BODY_BYTES:
-                self._send_json(
-                    {"error": f"Request body exceeds {_MAX_POST_BODY_BYTES} bytes limit"},
-                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                )
-                return
-            raw_body = self.rfile.read(length) if length > 0 else b"{}"
-            try:
-                payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-            except Exception:
-                self._send_json({"error": "Invalid JSON body"}, HTTPStatus.BAD_REQUEST)
-                return
-
-            try:
-                if path == "/api/system/build":
-                    self._send_json(svc.run_system_build(payload))
-                elif path == "/api/system/switch-server":
-                    self._send_json(svc.switch_server_api(payload))
-                elif path == "/api/system/build-names":
-                    self._send_json(svc.rebuild_operator_names_api())
-                elif path == "/api/patterns/rebuild":
-                    self._send_json(svc.rebuild_pattern_codebook())
-                elif path == "/api/loadout/similar":
-                    cw = payload.get("custom_weights")
-                    rar = payload.get("rarity")
-                    self._send_json(
-                        svc.find_similar_loadouts(
-                            query=str(payload.get("query") or ""),
-                            skill_slot=int(payload["skill_slot"]) if payload.get("skill_slot") is not None else None,
-                            top_k=int(payload.get("top_k") or 12),
-                            mode=str(payload.get("mode") or "full"),
-                            custom_weights={k: float(v) for k, v in cw.items()} if isinstance(cw, dict) else None,
-                            profession=payload.get("profession"),
-                            rarity=int(rar) if rar is not None and str(rar) != "" else None,
-                            exclude_same_operator=bool(payload.get("exclude_same_operator", True)),
-                        )
-                    )
-                elif path == "/api/loadout/compare":
-                    self._send_json(svc.compare_loadouts_pair(payload))
-                elif path == "/api/combat/compare":
-                    self._send_json(svc.compare_combat_dps(payload))
-                elif path == "/api/surface/compare":
-                    self._send_json(svc.compare_surfaces(payload))
-                elif path == "/api/surface/match":
-                    self._send_json(svc.match_surface_point(payload))
-                elif path == "/api/synergy/next-op":
-                    self._send_json(svc.suggest_next_operators(payload))
-                elif path == "/api/synergy/train":
-                    self._send_json(svc.train_synergy_model(payload))
-                elif path == "/api/recommend/min-spec":
-                    self._send_json(svc.recommend_min_spec(payload))
-                elif path == "/api/recommend/evaluate":
-                    self._send_json(svc.evaluate_custom_squad_api(payload))
-                elif path == "/api/recommend/pattern-only":
-                    self._send_json(svc.recommend_pattern_only(payload))
-                elif path == "/api/placements/recommend":
-                    self._send_json(svc.recommend_custom_placements(payload))
-                elif path == "/api/placements/manual-range":
-                    self._send_json(svc.manual_placement_range(payload))
-                elif path == "/api/sim/run":
-                    self._send_json(svc.run_battle_simulation(payload))
-                elif path == "/api/sim/optimize":
-                    self._send_json(svc.optimize_battle_placements(payload))
-                elif path == "/api/records/add":
-                    self._send_json(svc.add_clear_record(payload))
-                elif path == "/api/records/update":
-                    self._send_json(svc.update_clear_record(payload))
-                elif path == "/api/records/rollback-batch":
-                    self._send_json(svc.rollback_import_batch_api(payload))
-                elif path == "/api/records/trust":
-                    self._send_json(svc.update_contributor_trust(payload))
-                elif path == "/api/records/bundle/export":
-                    self._send_json(svc.export_records_bundle(payload))
-                elif path == "/api/records/bundle/import":
-                    self._send_json(svc.import_records_bundle(payload))
-                elif path == "/api/copilot/export":
-                    self._send_json(svc.export_copilot_json(payload))
-                elif path == "/api/copilot/import":
-                    self._send_json(svc.import_copilot_json(payload))
-                elif path == "/api/models/simplex/train":
-                    self._send_json(svc.train_simplex_model(payload))
-                elif path == "/api/models/simplex/reset":
-                    self._send_json(svc.reset_simplex_model())
-                elif path == "/api/models/scoreboard/run":
-                    self._send_json(svc.run_scoreboard_eval(payload))
-                elif path == "/api/roster":
-                    self._send_json(svc.save_roster(payload))
-                elif path == "/api/roster/scan-images":
-                    self._send_json(svc.scan_roster_base64_images(payload))
-                elif path == "/api/roster/apply-scan":
-                    self._send_json(svc.apply_scanned_roster_items(payload))
-                elif path == "/api/avatars/sync":
-                    self._send_json(svc.sync_operator_avatars())
-                elif path == "/api/roguelike/relics/aggregate":
-                    self._send_json(svc.aggregate_roguelike_relics(payload))
-                elif path == "/api/roguelike/draft":
-                    self._send_json(svc.recommend_roguelike_draft(payload))
-                elif path == "/api/monitor/capture":
-                    self._send_json(svc.capture_monitor_once(payload))
-                elif path == "/api/monitor/undo-roster":
-                    self._send_json(svc.undo_monitor_roster())
-                elif path == "/api/monitor/save-draft":
-                    self._send_json(svc.save_monitor_draft(payload))
-                elif path == "/api/monitor/discard-draft":
-                    self._send_json(svc.discard_monitor_draft(payload))
-                else:
-                    self._send_json({"error": f"Unknown endpoint: {path}"}, HTTPStatus.NOT_FOUND)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, _status_for_exception(exc))
-
-    return ThreadingHTTPServer((host, int(port)), _Handler)
+__all__ = [
+    "StonefishApiService",
+    "create_api_server",
+    "_is_allowed_origin",
+    "_status_for_exception",
+    "_serialize_sim_result",
+    "_serialize_placement_hint",
+    "_MAX_POST_BODY_BYTES",
+]

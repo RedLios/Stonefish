@@ -31,7 +31,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.gui_map_renderer import (
+from src.legacy_qt.gui_map_renderer import (
     BUILDABLE_KR,
     DEFAULT_PITCH_DEG,
     DIR_LABELS,
@@ -42,7 +42,7 @@ from src.gui_map_renderer import (
     describe_tile,
     format_enemy_detail_html,
 )
-from src.stage import StageListEntry, StageProfile, StageRepository, StageTileCell
+from src.sim.stage import StageListEntry, StageProfile, StageRepository, StageTileCell
 
 STAGE_TYPE_LABELS: dict[str, str] = {
     "ALL": "전체 스테이지",

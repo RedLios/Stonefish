@@ -10,23 +10,23 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from src.battle_tracker import (
+from src.vision.battle_tracker import (
     BattleDeckTracker,
     BattleMapHomography,
     BattlePlacementTracker,
 )
-from src.clear_records import ClearSquadMember
-from src.live_monitor import (
+from src.ml.clear_records import ClearSquadMember
+from src.vision.live_monitor import (
     LiveMonitorSession,
     ScreenKind,
     compute_adaptive_poll_interval,
 )
-from src.models import OperatorStats
-from src.ranges import get_range_offsets_by_id, project_range_to_grid
-from src.roster import UserRoster
-from src.roster_scanner import OcrWord
-from src.skill_matcher import SkillIconMatcher
-from src.stage import StageProfile, StageRepository
+from src.core.models import OperatorStats
+from src.core.ranges import get_range_offsets_by_id, project_range_to_grid
+from src.core.roster import UserRoster
+from src.vision.roster_scanner import OcrWord
+from src.vision.skill_matcher import SkillIconMatcher
+from src.sim.stage import StageProfile, StageRepository
 
 ARTIFACTS_OPS = Path(__file__).resolve().parents[1] / "artifacts" / "operators.json"
 

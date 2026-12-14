@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from src.active_learner import create_manual_placement_hint
-from src.battle_sim import _build_ally_unit, simulate_stage_battle
-from src.config import ARTIFACTS_DIR
-from src.loadout import LoadoutSimilarityEngine
-from src.stage import StageRepository
+from src.ml.active_learner import create_manual_placement_hint
+from src.sim.battle_sim import _build_ally_unit, simulate_stage_battle
+from src.core.config import ARTIFACTS_DIR
+from src.operators.loadout import LoadoutSimilarityEngine
+from src.sim.stage import StageRepository
 
 
 def test_talent_trait_skill_extraction_across_archetypes() -> None:
@@ -98,7 +98,7 @@ def test_mudrock_and_penance_live_simulation_shields_and_barriers() -> None:
     lvl = repo.load_level_json_for_stage("1-7")
 
     # Find a melee choke tile near the goal on 1-7
-    from src.active_learner import ActiveLearningController
+    from src.ml.active_learner import ActiveLearningController
 
     ctrl = ActiveLearningController(engine, repo)
 
@@ -124,7 +124,7 @@ def test_mudrock_and_penance_live_simulation_shields_and_barriers() -> None:
 
 
 def test_wisadel_s3_six_ammo_and_skill_gauge_telemetry() -> None:
-    from src.active_learner import ActiveLearningController
+    from src.ml.active_learner import ActiveLearningController
 
     repo = StageRepository()
     engine = LoadoutSimilarityEngine.from_artifacts()
@@ -197,7 +197,7 @@ def test_extended_enemy_traits_parsing_and_crownslayer_blink() -> None:
 
     # 3) On 4-4, place Saria directly on Crownslayer's route (with high LP so early lanes don't end sim before 75s) -> BLINK!
     lvl44 = repo.load_level_json_for_stage("4-4")
-    from src.battle_sim import extract_battle_schedule
+    from src.sim.battle_sim import extract_battle_schedule
 
     st44_high_lp = st44.model_copy(update={"max_life_point": 99})
     sched = extract_battle_schedule(st44_high_lp, lvl44)
@@ -216,7 +216,7 @@ def test_extended_enemy_traits_parsing_and_crownslayer_blink() -> None:
 
 def test_boss_stances_cold_elemental_runes_and_dynamic_waves() -> None:
     """Verify newly parsed enemy_database mechanics, stage runes, elemental/cold combat, and wave gating."""
-    from src.battle_sim import (
+    from src.sim.battle_sim import (
         SimRoute,
         SimRouteStep,
         SimSpawnEvent,
@@ -225,7 +225,7 @@ def test_boss_stances_cold_elemental_runes_and_dynamic_waves() -> None:
         _compute_route_cum_dist,
         extract_battle_schedule,
     )
-    from src.stage import StageEnemyEntry
+    from src.sim.stage import StageEnemyEntry
 
     repo = StageRepository()
     engine = LoadoutSimilarityEngine.from_artifacts()
@@ -444,7 +444,7 @@ def test_all_ally_subprofession_extraction_and_418_op_sweep() -> None:
 
 def test_ally_cc_auras_dollkeeper_glass_shield_and_necrosis_combat() -> None:
     """Verify live combat effects of Dollkeeper Substitute, Lin Glass Shield, Nightingale RES Aura, Virtuosa Necrosis & Suzuran Fragile."""
-    from src.battle_sim import (
+    from src.sim.battle_sim import (
         SimRoute,
         SimRouteStep,
         SimSpawnEvent,
@@ -452,7 +452,7 @@ def test_ally_cc_auras_dollkeeper_glass_shield_and_necrosis_combat() -> None:
         StageBattleSchedule,
         _compute_route_cum_dist,
     )
-    from src.stage import StageEnemyEntry
+    from src.sim.stage import StageEnemyEntry
 
     repo = StageRepository()
     engine = LoadoutSimilarityEngine.from_artifacts()
@@ -617,7 +617,7 @@ def test_ally_cc_auras_dollkeeper_glass_shield_and_necrosis_combat() -> None:
 
 def test_global_buffs_and_extended_runes_mechanics() -> None:
     """Verify globalBuffs (`periodic_damage`, `kill_to_add_cost`) & extended runes."""
-    from src.battle_sim import (
+    from src.sim.battle_sim import (
         SimRoute,
         SimRouteStep,
         SimSpawnEvent,
@@ -626,7 +626,7 @@ def test_global_buffs_and_extended_runes_mechanics() -> None:
         _parse_stage_runes,
         simulate_stage_battle,
     )
-    from src.stage import StageEnemyEntry
+    from src.sim.stage import StageEnemyEntry
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -760,7 +760,7 @@ def test_global_buffs_and_extended_runes_mechanics() -> None:
 
 def test_multi_charge_and_auto_vs_manual_skill_types() -> None:
     """Verify multi-charge SP accumulation (`maxChargeTime > 1`) & `AUTO` vs `MANUAL` activation."""
-    from src.battle_sim import (
+    from src.sim.battle_sim import (
         SimRoute,
         SimRouteStep,
         SimSpawnEvent,
@@ -769,7 +769,7 @@ def test_multi_charge_and_auto_vs_manual_skill_types() -> None:
         _build_ally_unit,
         simulate_stage_battle,
     )
-    from src.stage import StageEnemyEntry
+    from src.sim.stage import StageEnemyEntry
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -831,8 +831,8 @@ def test_multi_charge_and_auto_vs_manual_skill_types() -> None:
 
 def test_passive_stat_talents_and_module_part_overrides() -> None:
     """Verify unconditional passive stat talents on exact-spec units & module `parts` overrides."""
-    from src.battle_sim import _build_ally_unit
-    from src.roster import RosterEntry, UserRoster
+    from src.sim.battle_sim import _build_ally_unit
+    from src.core.roster import RosterEntry, UserRoster
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -882,7 +882,7 @@ def test_passive_stat_talents_and_module_part_overrides() -> None:
 
 def test_tile_blackboards_ice_volcano_and_pit_instant_kill() -> None:
     """Verify exact tile blackboard (`tile_healing`, `tile_volcano`, `tile_icestr`) & `tile_hole` pit kill."""
-    from src.battle_sim import (
+    from src.sim.battle_sim import (
         SimRoute,
         SimRouteStep,
         SimSpawnEvent,
@@ -890,7 +890,7 @@ def test_tile_blackboards_ice_volcano_and_pit_instant_kill() -> None:
         StageBattleSchedule,
         simulate_stage_battle,
     )
-    from src.stage import StageEnemyEntry, StageTileCell
+    from src.sim.stage import StageEnemyEntry, StageTileCell
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -988,7 +988,7 @@ def test_tile_blackboards_ice_volcano_and_pit_instant_kill() -> None:
 
 def test_remaining_subprofessions_and_enemy_ep_res_sleep_fear() -> None:
     """Verify newly added sub-professions (`duelist`, `hunter`, `incantationmedic`, `blessing`, `loopshooter`) & `ep_resistance`/Sleep."""
-    from src.battle_sim import (
+    from src.sim.battle_sim import (
         SimRoute,
         SimRouteStep,
         SimSpawnEvent,
@@ -997,7 +997,7 @@ def test_remaining_subprofessions_and_enemy_ep_res_sleep_fear() -> None:
         _build_ally_unit,
         simulate_stage_battle,
     )
-    from src.stage import StageEnemyEntry
+    from src.sim.stage import StageEnemyEntry
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -1070,7 +1070,7 @@ def test_remaining_subprofessions_and_enemy_ep_res_sleep_fear() -> None:
 
 def test_devices_wait_wave_branches_and_story_16_18_elite_ops() -> None:
     """Verify Ballista/Mine/Gramophone devices, WAIT_CURRENT_WAVE_TIME, boss `branches`, & 16-18 story Elite Ops."""
-    from src.battle_sim import (
+    from src.sim.battle_sim import (
         SimRoute,
         SimRouteStep,
         SimSpawnEvent,
@@ -1079,8 +1079,8 @@ def test_devices_wait_wave_branches_and_story_16_18_elite_ops() -> None:
         build_predefined_roster,
         simulate_stage_battle,
     )
-    from src.loadout import resolve_story_operator_loadout
-    from src.stage import StageEnemyEntry, StagePredefinedDevice
+    from src.operators.loadout import resolve_story_operator_loadout
+    from src.sim.stage import StageEnemyEntry, StagePredefinedDevice
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -1210,7 +1210,7 @@ def test_devices_wait_wave_branches_and_story_16_18_elite_ops() -> None:
 
 def test_authentic_shift_push_pull_physics_weight_walls_holes_and_weedy_s3() -> None:
     """Verify exact Arknights Shift physics: Force-Weight, directional Push, Pull across pit, Weightless/bigforce, Walls, Weedy S3 True DMG, & FLY immunity."""
-    from src.battle_sim import (
+    from src.sim.battle_sim import (
         SimRoute,
         SimRouteStep,
         SimSpawnEvent,
@@ -1219,8 +1219,8 @@ def test_authentic_shift_push_pull_physics_weight_walls_holes_and_weedy_s3() -> 
         _build_ally_unit,
         simulate_stage_battle,
     )
-    from src.roster import RosterEntry, UserRoster
-    from src.stage import StageEnemyEntry
+    from src.core.roster import RosterEntry, UserRoster
+    from src.sim.stage import StageEnemyEntry
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()

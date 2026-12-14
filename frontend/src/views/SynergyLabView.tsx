@@ -8,7 +8,7 @@ interface Props {
 export const SynergyLabView: React.FC<Props> = ({ onSendToMap }) => {
   const [stageQuery, setStageQuery] = useState("7-18");
   const [stages, setStages] = useState<StageListItem[]>([]);
-  const [stageId, setStageId] = useState("main_07-18");
+  const [stageId, setStageId] = useState("main_07-16");
 
   const [opQuery, setOpQuery] = useState("");
   const [opList, setOpList] = useState<OperatorItem[]>([]);

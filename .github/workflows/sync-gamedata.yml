@@ -45,14 +45,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -n "${{ inputs.server }}" ]; then
-            python -m src.sync --update-lock --server "${{ inputs.server }}"
+            python -m src.core.sync --update-lock --server "${{ inputs.server }}"
           else
-            python -m src.sync --update-lock
+            python -m src.core.sync --update-lock
           fi
 
       - name: Rebuild operator vectors & run integrity tests
         run: |
-          python -m src.vectorizer
+          python -m src.operators.vectorizer
           python -m src.main build-names
           pytest tests/test_data_integrity.py -v
 

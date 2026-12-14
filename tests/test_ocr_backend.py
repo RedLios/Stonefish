@@ -10,13 +10,13 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 pytest.importorskip("PIL")
 
-from src.ocr_backend import (
+from src.vision.ocr_backend import (
     _WINRT_WORKER,
     LvDigitRecognizer,
     is_winrt_ocr_supported,
     run_winrt_ocr_images,
 )
-from src.roster_scanner import _extract_card_level, detect_arknights_card_grid
+from src.vision.roster_scanner import _extract_card_level, detect_arknights_card_grid
 from tests.test_roster_scanner import _render_synthetic_roster_frame
 
 

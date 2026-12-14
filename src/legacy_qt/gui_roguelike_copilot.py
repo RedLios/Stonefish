@@ -34,24 +34,24 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.gui_theme import CRYSTAL_DIALOG_STYLESHEET
-from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
-from src.roguelike import (
+from src.legacy_qt.gui_theme import CRYSTAL_DIALOG_STYLESHEET
+from src.operators.loadout import LoadoutSimilarityEngine, OperatorLoadout
+from src.roguelike.roguelike import (
     RoguelikeRelicInfo,
     RoguelikeStageInfo,
     RoguelikeTable,
     aggregate_relic_buffs,
 )
-from src.roguelike_copilot import (
+from src.roguelike.roguelike_copilot import (
     PROFESSION_KR_LABELS,
     DraftPickCandidate,
     DraftRecommendationResult,
     DraftSquadMember,
     RoguelikeDraftCopilot,
 )
-from src.roster import UserRoster
-from src.squad_transformer import SimplexModelManager
-from src.stage import StageRepository
+from src.core.roster import UserRoster
+from src.ml.squad_transformer import SimplexModelManager
+from src.sim.stage import StageRepository
 
 _TICKET_CHOICES: tuple[tuple[str, str], ...] = (
     ("ALL", "전체 직군 (전술/자유 모집)"),

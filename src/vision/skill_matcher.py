@@ -17,9 +17,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from src.config import DATA_DIR, SKILL_ICON_CACHE_DIR
-from src.models import OperatorStats
-from src.unit_icons import load_skill_icon_id_map, sanitize_icon_id
+from src.core.config import DATA_DIR, SKILL_ICON_CACHE_DIR
+from src.core.models import OperatorStats
+from src.core.unit_icons import load_skill_icon_id_map, sanitize_icon_id
 
 _W_LAB = 0.54
 _W_GRAD = 0.30

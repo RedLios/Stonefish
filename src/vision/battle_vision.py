@@ -16,7 +16,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from src.ocr_backend import is_winrt_ocr_supported, run_winrt_ocr_images
+from src.vision.ocr_backend import is_winrt_ocr_supported, run_winrt_ocr_images
 
 _INT_RE = re.compile(r"\d+")
 _FRAC_RE = re.compile(r"(\d+)\s*/\s*(\d+)")

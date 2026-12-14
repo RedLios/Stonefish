@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
-from src.danger_zone import compute_stage_danger_map
-from src.stage import StageRepository
+from src.sim.danger_zone import compute_stage_danger_map
+from src.sim.stage import StageRepository
 
 
 def test_roguelike_topics_and_playable_stages_indexed() -> None:
@@ -71,7 +72,7 @@ def test_map_viewer_roguelike_filter_and_grade_selector() -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.map_viewer_app import STAGE_TYPE_LABELS, MapDetailPage
+    from src.legacy_qt.map_viewer_app import STAGE_TYPE_LABELS, MapDetailPage
 
     assert "ROGUELIKE" in STAGE_TYPE_LABELS
 
@@ -98,7 +99,7 @@ def test_map_viewer_integrated_strategies_mode_and_legacy_gallery_preserved() ->
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.map_viewer_app import MapGalleryWindow
+    from src.legacy_qt.map_viewer_app import MapGalleryWindow
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -189,7 +190,7 @@ def test_roguelike_hub_thumbnail_task_renders_valid_preview(tmp_path) -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.gui_roguelike_hub import _HubLayoutSignals, _HubLayoutTask
+    from src.legacy_qt.gui_roguelike_hub import _HubLayoutSignals, _HubLayoutTask
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -220,7 +221,7 @@ def test_roguelike_hub_thumbnail_task_renders_valid_preview(tmp_path) -> None:
 
 
 def test_roguelike_relic_aggregation_squad_bands_ingots_and_ascension_hope() -> None:
-    from src.roguelike import aggregate_relic_buffs, apply_relic_debuffs_to_profile
+    from src.roguelike.roguelike import aggregate_relic_buffs, apply_relic_debuffs_to_profile
 
     repo = StageRepository()
     rl = repo.get_roguelike_table()
@@ -260,13 +261,19 @@ def test_roguelike_relic_aggregation_squad_bands_ingots_and_ascension_hope() -> 
     assert debuffed_st.danger_level == base_st.danger_level
 
 
-def test_roguelike_draft_copilot_recruit_promote_and_relic_impact() -> None:
-    from src.loadout import LoadoutSimilarityEngine
-    from src.roguelike_copilot import DraftSquadMember, RoguelikeDraftCopilot
+def test_roguelike_draft_copilot_recruit_promote_and_relic_impact(tmp_path: Path) -> None:
+    from src.operators.loadout import LoadoutSimilarityEngine
+    from src.roguelike.roguelike_copilot import DraftSquadMember, RoguelikeDraftCopilot
+    from src.ml.squad_transformer import SimplexModelManager
 
     repo = StageRepository()
     engine = LoadoutSimilarityEngine.from_artifacts()
-    copilot = RoguelikeDraftCopilot(engine, repo)
+    # Isolate from committed records/simplex_transformer.pt so test is deterministic across retrains
+    copilot = RoguelikeDraftCopilot(
+        engine,
+        repo,
+        model_manager=SimplexModelManager(model_path=tmp_path / "simplex_prior.pt"),
+    )
 
     # Pick well-known operators by name (사리아 = TANK 6★, 머틀 = PIONEER 4★, 실버애쉬 = WARRIOR 6★)
     by_name = {op.name: cid for cid, op in copilot._op_by_char.items()}
@@ -331,8 +338,8 @@ def test_gui_roguelike_draft_dialog_headless_smoke() -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.gui_roguelike_copilot import RoguelikeDraftDialog
-    from src.loadout import LoadoutSimilarityEngine
+    from src.legacy_qt.gui_roguelike_copilot import RoguelikeDraftDialog
+    from src.operators.loadout import LoadoutSimilarityEngine
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -369,7 +376,7 @@ def test_tile_like_gimmick_devices_parsed_and_rendered_graphically() -> None:
     from PyQt5.QtCore import QPointF
     from PyQt5.QtWidgets import QApplication
 
-    from src.gui_map_renderer import (
+    from src.legacy_qt.gui_map_renderer import (
         DEFAULT_PITCH_DEG,
         _build_static_map_cache,
         classify_tile_gimmick_device,

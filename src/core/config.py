@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 LOCK_FILE = PROJECT_ROOT / "gamedata.lock.json"
 DATA_DIR = PROJECT_ROOT / "data"
@@ -41,6 +41,7 @@ LOADOUTS_ARTIFACT = ARTIFACTS_DIR / "loadouts.npz"
 METADATA_ARTIFACT = ARTIFACTS_DIR / "metadata.json"
 PATTERN_CODEBOOK_NPZ = ARTIFACTS_DIR / "map_pattern_codebook.npz"
 PATTERN_CODEBOOK_JSON = ARTIFACTS_DIR / "map_pattern_codebook.json"
+PATTERN_PLACEMENT_PRIOR_NPZ = ARTIFACTS_DIR / "pattern_placement_priors.npz"
 
 SUPPORTED_SERVERS = ("kr", "cn", "en", "jp", "tw")
 

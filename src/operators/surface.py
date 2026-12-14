@@ -25,10 +25,10 @@ from pathlib import Path
 
 import numpy as np
 
-from src.config import ARTIFACTS_DIR, SURFACE_FEATURE_WEIGHTS
-from src.models import OperatorStats
-from src.similarity import OperatorLookupError
-from src.vectorizer import load_artifacts
+from src.core.config import ARTIFACTS_DIR, SURFACE_FEATURE_WEIGHTS
+from src.core.models import OperatorStats
+from src.operators.similarity import OperatorLookupError
+from src.operators.vectorizer import load_artifacts
 
 
 @dataclass(frozen=True)

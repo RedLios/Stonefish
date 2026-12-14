@@ -30,11 +30,11 @@ from typing import Mapping, Sequence
 import cv2
 import numpy as np
 
-from src.clear_records import ClearPlacement, ClearSquadMember
-from src.config import AVATAR_CACHE_DIR
-from src.models import OperatorStats
-from src.ranges import get_range_offsets_by_id, project_range_to_grid
-from src.stage import StageProfile, infer_ground_routes_from_grid
+from src.ml.clear_records import ClearPlacement, ClearSquadMember
+from src.core.config import AVATAR_CACHE_DIR
+from src.core.models import OperatorStats
+from src.core.ranges import get_range_offsets_by_id, project_range_to_grid
+from src.sim.stage import StageProfile, infer_ground_routes_from_grid
 
 # ------------------------------------------------------------------ Data Models
 @dataclass(frozen=True)
@@ -886,7 +886,7 @@ class BattlePlacementTracker:
         source: str = "live_battle_tracker",
     ):
         """Export tracked deployments directly as a `PlacementExample` for `PlacementPolicyValueTransformer`."""
-        from src.placement_transformer import PlacementExample, PlacementSampleUnit
+        from src.ml.placement_transformer import PlacementExample, PlacementSampleUnit
 
         if not self.placements:
             return None

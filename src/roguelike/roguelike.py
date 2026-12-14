@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from src.parser import clean_rich_text
+from src.core.parser import clean_rich_text
 
 _TOPIC_SHORT_MAP: dict[str, str] = {
     "rogue_1": "IS2",

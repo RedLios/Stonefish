@@ -23,7 +23,7 @@ from typing import Callable, Iterable
 
 import requests
 
-from src.config import (
+from src.core.config import (
     AVATAR_CACHE_DIR,
     AVATAR_IMAGE_BASE_URL,
     DATA_DIR,

@@ -1,7 +1,12 @@
 """PyQt5 desktop GUI for testing Stonefish operator vectorization and similarity search.
 
+Note (Transitional / Planned Deprecation):
+    This PyQt5 desktop GUI is retained while full feature migration to the unified
+    Web / Electron GUI (`frontend/` + `src/api_server.py`) is completed, and is
+    scheduled for deprecation once migration finishes.
+
 Usage:
-    python -m src.gui
+    python -m src.legacy_qt.gui
     python -m src.main gui
 """
 
@@ -42,23 +47,23 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.combat import evaluate_loadout_cycle
-from src.config import ARTIFACTS_DIR, LOADOUT_GROUP_WEIGHTS, LOCK_FILE
-from src.gui_search import OperatorSearchWidget
-from src.gui_stage_map_tab import StageMapViewerTab
-from src.gui_surface_tabs import PointSurfaceMatchTab, SurfaceCompareTab
-from src.gui_theme import CRYSTAL_MAIN_STYLESHEET
-from src.loadout import (
+from src.operators.combat import evaluate_loadout_cycle
+from src.core.config import ARTIFACTS_DIR, LOADOUT_GROUP_WEIGHTS, LOCK_FILE
+from src.legacy_qt.gui_search import OperatorSearchWidget
+from src.legacy_qt.gui_stage_map_tab import StageMapViewerTab
+from src.legacy_qt.gui_surface_tabs import PointSurfaceMatchTab, SurfaceCompareTab
+from src.legacy_qt.gui_theme import CRYSTAL_MAIN_STYLESHEET
+from src.operators.loadout import (
     LoadoutSimilarityEngine,
     LoadoutVectorMode,
     OperatorLoadout,
     load_loadout_bundle,
 )
-from src.models import ArtifactMetadata, OperatorStats
-from src.similarity import OperatorLookupError, SimilarityEngine
-from src.surface import SurfaceEngine
-from src.sync import load_lock, sync_gamedata
-from src.vectorizer import build_artifacts, load_artifacts
+from src.core.models import ArtifactMetadata, OperatorStats
+from src.operators.similarity import OperatorLookupError, SimilarityEngine
+from src.operators.surface import SurfaceEngine
+from src.core.sync import load_lock, sync_gamedata
+from src.operators.vectorizer import build_artifacts, load_artifacts
 
 PROFESSION_KR: dict[str, str] = {
     "PIONEER": "뱅가드",

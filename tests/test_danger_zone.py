@@ -5,14 +5,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from src.active_learner import RecommendedSquadMember, recommend_tile_placements
-from src.danger_zone import (
+from src.ml.active_learner import RecommendedSquadMember, recommend_tile_placements
+from src.sim.danger_zone import (
     StageDangerMap,
     compute_stage_danger_map,
     score_enemy_threat_weight,
 )
-from src.loadout import LoadoutSimilarityEngine
-from src.stage import StageRepository
+from src.operators.loadout import LoadoutSimilarityEngine
+from src.sim.stage import StageRepository
 
 
 def test_danger_map_computation_and_hotspots() -> None:
@@ -87,7 +87,7 @@ def test_fragile_operators_avoid_extreme_exposure_danger_zone() -> None:
 
 
 def _ca5_danger_setup():
-    from src.battle_sim import simulate_stage_battle
+    from src.sim.battle_sim import simulate_stage_battle
 
     repo = StageRepository()
     engine = LoadoutSimilarityEngine.from_artifacts()
@@ -138,8 +138,8 @@ def test_ca5_danger_zone_headless_qt_render_smoke() -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.gui_map_renderer import InteractiveMapCanvas
-    from src.map_viewer_ai_panel import placements_to_canvas_tuples
+    from src.legacy_qt.gui_map_renderer import InteractiveMapCanvas
+    from src.legacy_qt.map_viewer_ai_panel import placements_to_canvas_tuples
 
     app = QApplication.instance() or QApplication([])
     assert app is not None

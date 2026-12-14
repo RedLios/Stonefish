@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from src.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
-from src.copilot import export_copilot, grid_to_maa, maa_to_grid, parse_copilot
-from src.models import OperatorLookupError
-from src.operator_names import OperatorNameIndex
-from src.stage import StageRepository
+from src.ml.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
+from src.ml.copilot import export_copilot, grid_to_maa, maa_to_grid, parse_copilot
+from src.core.models import OperatorLookupError
+from src.core.operator_names import OperatorNameIndex
+from src.sim.stage import StageRepository
 
 FIXTURE = Path(__file__).parent / "fixtures" / "copilot_sample.json"
 
@@ -126,7 +126,7 @@ def _records(tmp_path):
 
 
 def test_copilot_import_twice_skips_duplicate_and_stamps_batch(tmp_path, capsys):
-    from src.clear_records import ClearRecordStore
+    from src.ml.clear_records import ClearRecordStore
     from src.main import main
 
     rec_dir = _records(tmp_path)
@@ -144,7 +144,7 @@ def test_copilot_import_twice_skips_duplicate_and_stamps_batch(tmp_path, capsys)
 
 
 def test_copilot_import_same_squad_different_placements_is_not_duplicate(tmp_path):
-    from src.clear_records import ClearRecordStore
+    from src.ml.clear_records import ClearRecordStore
     from src.main import main
 
     other = _load()
@@ -157,7 +157,7 @@ def test_copilot_import_same_squad_different_placements_is_not_duplicate(tmp_pat
 
 
 def test_copilot_import_skips_bad_file_and_continues(tmp_path, capsys):
-    from src.clear_records import ClearRecordStore
+    from src.ml.clear_records import ClearRecordStore
     from src.main import main
 
     bad = tmp_path / "bad.json"

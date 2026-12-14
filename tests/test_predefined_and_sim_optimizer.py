@@ -6,11 +6,11 @@ import os
 
 import pytest
 
-from src.active_learner import ActiveLearningController
-from src.battle_sim import build_predefined_roster, simulate_stage_battle
-from src.config import ARTIFACTS_DIR
-from src.loadout import LoadoutSimilarityEngine
-from src.stage import StageRepository
+from src.ml.active_learner import ActiveLearningController
+from src.sim.battle_sim import build_predefined_roster, simulate_stage_battle
+from src.core.config import ARTIFACTS_DIR
+from src.operators.loadout import LoadoutSimilarityEngine
+from src.sim.stage import StageRepository
 
 
 def test_predefined_stage_parsing_main_01_02_and_pre_deployed_insts() -> None:
@@ -88,7 +88,7 @@ def test_predefined_stage_ui_autoloads_fixed_squad_and_opt_button() -> None:
     pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
-    from src.map_viewer_ai_panel import MapAiCoachPanel
+    from src.legacy_qt.map_viewer_ai_panel import MapAiCoachPanel
 
     app = QApplication.instance() or QApplication([])
     repo = StageRepository()
@@ -106,8 +106,8 @@ def test_predefined_stage_ui_autoloads_fixed_squad_and_opt_button() -> None:
 
 
 def test_post_clear_alternative_search_and_clear_speed_bonus() -> None:
-    from src.active_learner import RecommendedSquadMember, recommend_tile_placements
-    from src.battle_sim import (
+    from src.ml.active_learner import RecommendedSquadMember, recommend_tile_placements
+    from src.sim.battle_sim import (
         compute_clear_speed_bonus,
         compute_default_deploy_order,
         compute_sim_total_score,
@@ -159,8 +159,8 @@ def test_post_clear_alternative_search_and_clear_speed_bonus() -> None:
 
 
 def test_summon_never_deploys_before_or_without_owner() -> None:
-    from src.active_learner import RecommendedSquadMember, TilePlacementHint, recommend_tile_placements
-    from src.battle_sim import compute_default_deploy_order, optimize_placements_with_simulator
+    from src.ml.active_learner import RecommendedSquadMember, TilePlacementHint, recommend_tile_placements
+    from src.sim.battle_sim import compute_default_deploy_order, optimize_placements_with_simulator
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -269,9 +269,9 @@ def test_tr15_tactical_retreat_and_skill_timing_achieves_3_star_clear() -> None:
 
 def test_phase2_redeploy_relocation_and_charger_dp_authenticity() -> None:
     """Fast-redeploy/retreated unit with a redeploy_target relocates across lanes; Charger S1 has authentic DP rules."""
-    from src.active_learner import create_manual_placement_hint
-    from src.battle_sim import _build_ally_unit
-    from src.roster import UserRoster
+    from src.ml.active_learner import create_manual_placement_hint
+    from src.sim.battle_sim import _build_ally_unit
+    from src.core.roster import UserRoster
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -322,9 +322,9 @@ def test_phase2_redeploy_relocation_and_charger_dp_authenticity() -> None:
 
 def test_blocking_hitbox_offset_prevents_out_of_range_allies_from_hitting() -> None:
     """Blocked enemies stop at the blocker's hitbox edge (not tile center), excluding allies that only cover blocker's tile."""
-    from src.active_learner import create_manual_placement_hint
-    from src.battle_sim import BLOCK_STOP_OFFSET, _segment_circle_entry
-    from src.roster import UserRoster
+    from src.ml.active_learner import create_manual_placement_hint
+    from src.sim.battle_sim import BLOCK_STOP_OFFSET, _segment_circle_entry
+    from src.core.roster import UserRoster
 
     # 1) Unit geometry verification: approach stops at -0.55; drop-in past center offsets to +0.55
     hit_in = _segment_circle_entry(4.0, 2.0, 5.0, 2.0, 5.0, 2.0)
@@ -405,8 +405,8 @@ def test_blocking_hitbox_offset_prevents_out_of_range_allies_from_hitting() -> N
 
 def test_predefined_exact_e0_level_trust_zero_and_skill_level_1_specs() -> None:
     """Predefined tutorial/story units must use exact phase/level/trust-0/skill-level-1 stats (not max trust or SL7)."""
-    from src.active_learner import create_manual_placement_hint
-    from src.battle_sim import _build_ally_unit
+    from src.ml.active_learner import create_manual_placement_hint
+    from src.sim.battle_sim import _build_ally_unit
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -446,9 +446,9 @@ def test_predefined_exact_e0_level_trust_zero_and_skill_level_1_specs() -> None:
 
 def test_per_operator_redeploy_cooldowns_talents_and_hud_countdown() -> None:
     """Verify exact per-operator respawn cooldowns, talent/squad-aura modifiers, strict wait gating & HUD telemetry."""
-    from src.active_learner import create_manual_placement_hint
-    from src.battle_sim import _build_ally_unit
-    from src.roster import UserRoster
+    from src.ml.active_learner import create_manual_placement_hint
+    from src.sim.battle_sim import _build_ally_unit
+    from src.core.roster import UserRoster
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -522,9 +522,9 @@ def test_per_operator_redeploy_cooldowns_talents_and_hud_countdown() -> None:
 
 def test_predefined_stage_exact_specs_and_tr15_plume_benchmark() -> None:
     """Verify fixed-squad exact specs (E0/E1/Lv/skillLv/no-skill/trust/pot/module/talents) & TR-15 Plume benchmark."""
-    from src.active_learner import create_manual_placement_hint
-    from src.battle_sim import _build_ally_unit, apply_predefined_roster_overlay, build_predefined_roster
-    from src.roster import RosterEntry, UserRoster
+    from src.ml.active_learner import create_manual_placement_hint
+    from src.sim.battle_sim import _build_ally_unit, apply_predefined_roster_overlay, build_predefined_roster
+    from src.core.roster import RosterEntry, UserRoster
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
@@ -688,7 +688,7 @@ def test_full_deploy_ai_panel_default_preset_ui() -> None:
     pytest.importorskip("PyQt5")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
-    from src.map_viewer_ai_panel import MapAiCoachPanel
+    from src.legacy_qt.map_viewer_ai_panel import MapAiCoachPanel
 
     repo = StageRepository()
     app = QApplication.instance() or QApplication([])
@@ -701,9 +701,9 @@ def test_full_deploy_ai_panel_default_preset_ui() -> None:
 
 def test_dynamic_multi_tile_redeploy_and_least_needed_deploy_cap_retreat() -> None:
     """Verify (1) dynamic multi-tile redeployment onto a new lane & (2) retreating least-needed unit when deploy cap is full."""
-    from src.active_learner import create_manual_placement_hint
-    from src.battle_sim import SimRoute, SimRouteStep, SimSpawnEvent, SimWaveSpec, StageBattleSchedule
-    from src.stage import StageEnemyEntry
+    from src.ml.active_learner import create_manual_placement_hint
+    from src.sim.battle_sim import SimRoute, SimRouteStep, SimSpawnEvent, SimWaveSpec, StageBattleSchedule
+    from src.sim.stage import StageEnemyEntry
 
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()

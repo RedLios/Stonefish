@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
-from src.combat import DamageType
+from src.operators.combat import DamageType
 
 ProfessionType = Literal[
     "PIONEER",

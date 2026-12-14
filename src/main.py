@@ -17,28 +17,28 @@ import sys
 
 from pathlib import Path
 
-from src.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
-from src.combat import evaluate_loadout_cycle
-from src.config import (
+from src.ml.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
+from src.operators.combat import evaluate_loadout_cycle
+from src.core.config import (
     ARTIFACTS_DIR,
     CLEAR_RECORDS_FILE,
     EXPERIMENT_QUEUE_FILE,
     LOCK_FILE,
     SUPPORTED_SERVERS,
 )
-from src.loadout import LoadoutSimilarityEngine, VALID_LOADOUT_MODES
-from src.recommender import StageRecommender
-from src.similarity import OperatorLookupError, SimilarityEngine, VALID_VECTOR_MODES
-from src.stage import StageRepository
-from src.surface import SurfaceEngine
-from src.sync import (
+from src.operators.loadout import LoadoutSimilarityEngine, VALID_LOADOUT_MODES
+from src.ml.recommender import StageRecommender
+from src.operators.similarity import OperatorLookupError, SimilarityEngine, VALID_VECTOR_MODES
+from src.sim.stage import StageRepository
+from src.operators.surface import SurfaceEngine
+from src.core.sync import (
     get_configured_servers,
     list_cached_servers,
     load_lock,
     switch_server,
     sync_gamedata,
 )
-from src.vectorizer import build_artifacts, load_artifacts
+from src.operators.vectorizer import build_artifacts, load_artifacts
 
 PROFESSION_LABELS: dict[str, str] = {
     "PIONEER": "뱅가드",
@@ -314,8 +314,8 @@ def _cmd_detail(args: argparse.Namespace) -> int:
 
 
 def _model_manager(args: argparse.Namespace):
-    from src.config import SIMPLEX_MODEL_FILE
-    from src.squad_transformer import SimplexModelManager
+    from src.core.config import SIMPLEX_MODEL_FILE
+    from src.ml.squad_transformer import SimplexModelManager
 
     return SimplexModelManager(Path(args.model_file) if args.model_file else SIMPLEX_MODEL_FILE)
 
@@ -339,7 +339,7 @@ def _cmd_model_train(args: argparse.Namespace) -> int:
     if not records:
         print("오류: 학습할 클리어 기록이 없습니다. 체크포인트는 변경되지 않았습니다.", file=sys.stderr)
         return 1
-    from src.active_learner import ActiveLearningController, build_stage_lookup
+    from src.ml.active_learner import ActiveLearningController, build_stage_lookup
 
     loadout_engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     stage_repo = StageRepository()
@@ -378,7 +378,7 @@ def _parse_squad_arg(text: str, *, names_loader) -> list[ClearSquadMember]:
 
     `names_loader` is called lazily (only when a non-`char_` name needs resolving).
     """
-    from src.copilot import DEFAULT_LEVEL, DEFAULT_PHASE
+    from src.ml.copilot import DEFAULT_LEVEL, DEFAULT_PHASE
 
     names = None
     squad: list[ClearSquadMember] = []
@@ -404,7 +404,7 @@ def _parse_squad_arg(text: str, *, names_loader) -> list[ClearSquadMember]:
 
 
 def _load_operator_names():
-    from src.operator_names import OperatorNameIndex
+    from src.core.operator_names import OperatorNameIndex
 
     return OperatorNameIndex.load()
 
@@ -425,7 +425,7 @@ def _squad_loadout_problems(squad: list[ClearSquadMember], loadout_by_id: dict) 
 
 
 def _cmd_model_eval(args: argparse.Namespace) -> int:
-    from src.active_learner import ActiveLearningController
+    from src.ml.active_learner import ActiveLearningController
 
     try:
         squad = _parse_squad_arg(args.squad, names_loader=_load_operator_names)
@@ -994,8 +994,8 @@ def _cmd_copilot_import(args: argparse.Namespace) -> int:
     import json
     import uuid
 
-    from src.copilot import parse_copilot
-    from src.operator_names import OperatorNameIndex
+    from src.ml.copilot import parse_copilot
+    from src.core.operator_names import OperatorNameIndex
 
     names = OperatorNameIndex.load()
     repo = StageRepository()
@@ -1044,8 +1044,8 @@ def _parse_place_arg(token: str, order: int) -> ClearPlacement:
 def _cmd_copilot_export(args: argparse.Namespace) -> int:
     import json
 
-    from src.copilot import export_copilot
-    from src.operator_names import OperatorNameIndex
+    from src.ml.copilot import export_copilot
+    from src.core.operator_names import OperatorNameIndex
 
     try:
         names = OperatorNameIndex.load()
@@ -1073,7 +1073,7 @@ def _cmd_copilot_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_build_names(args: argparse.Namespace) -> int:
-    from src.operator_names import NAMES_ARTIFACT, build_operator_names
+    from src.core.operator_names import NAMES_ARTIFACT, build_operator_names
 
     out = Path(args.output) if args.output else NAMES_ARTIFACT
     count = build_operator_names(out)
@@ -1130,7 +1130,7 @@ def _cmd_clear_rollback_batch(args: argparse.Namespace) -> int:
 
 def _cmd_eval(args: argparse.Namespace) -> int:
     import json
-    from src.evaluation import (
+    from src.ml.evaluation import (
         BaseRateModel,
         PopularityRanker,
         SimplexOutcomeModel,
@@ -1204,7 +1204,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
 
 def _cmd_gui(_args: argparse.Namespace) -> int:
     try:
-        from src.gui import launch_gui
+        from src.legacy_qt.gui import launch_gui
     except ImportError as exc:
         print(
             f"오류: PyQt5 GUI를 불러올 수 없습니다 ({exc}). `pip install PyQt5`로 설치하세요.",
@@ -1216,7 +1216,7 @@ def _cmd_gui(_args: argparse.Namespace) -> int:
 
 def _cmd_map(args: argparse.Namespace) -> int:
     try:
-        from src.map_viewer_app import launch_map_viewer
+        from src.legacy_qt.map_viewer_app import launch_map_viewer
     except ImportError as exc:
         print(
             f"오류: PyQt5 맵 뷰어를 불러올 수 없습니다 ({exc}). `pip install PyQt5`로 설치하세요.",
@@ -1228,7 +1228,7 @@ def _cmd_map(args: argparse.Namespace) -> int:
 
 def _cmd_monitor(args: argparse.Namespace) -> int:
     try:
-        from src.live_monitor_app import launch_live_monitor_app
+        from src.legacy_qt.live_monitor_app import launch_live_monitor_app
     except ImportError as exc:
         print(
             f"오류: 실시간 모니터 GUI를 불러올 수 없습니다 ({exc}). `pip install PyQt5`로 설치하세요.",
@@ -1239,7 +1239,7 @@ def _cmd_monitor(args: argparse.Namespace) -> int:
 
 
 def _cmd_sync_portraits(args: argparse.Namespace) -> int:
-    from src.portrait_matcher import sync_portrait_index
+    from src.vision.portrait_matcher import sync_portrait_index
 
     bundle, _ = load_artifacts(ARTIFACTS_DIR)
     ops = list(bundle.operators)
@@ -1262,7 +1262,7 @@ def _cmd_sync_portraits(args: argparse.Namespace) -> int:
 
 
 def _cmd_sync_icons(args: argparse.Namespace) -> int:
-    from src.unit_icons import sync_unit_icons
+    from src.core.unit_icons import sync_unit_icons
 
     only_flags = [bool(args.allies_only), bool(args.enemies_only), bool(args.skills_only)]
     if any(only_flags):
@@ -1296,9 +1296,9 @@ def _cmd_sync_icons(args: argparse.Namespace) -> int:
 
 
 def _cmd_train_placement(args: argparse.Namespace) -> int:
-    from src.active_learner import CURATED_BENCHMARK_CODES
-    from src.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
-    from src.placement_transformer import (
+    from src.ml.active_learner import CURATED_BENCHMARK_CODES
+    from src.core.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
+    from src.ml.placement_transformer import (
         PlacementModelManager,
         distill_placement_examples_from_simulator,
         load_placement_examples,
@@ -1311,6 +1311,10 @@ def _cmd_train_placement(args: argparse.Namespace) -> int:
     model_path = Path(args.model) if args.model else PLACEMENT_MODEL_FILE
 
     examples = [] if args.rebuild_dataset else load_placement_examples(dataset_path)
+    if not args.dataset and not args.rebuild_dataset:
+        zoot_ds = PLACEMENT_DATASET_FILE.parent / "placement_dataset_zoot.jsonl"
+        if zoot_ds.is_file():
+            examples.extend(load_placement_examples(zoot_ds))
     if args.distill or not examples:
         stages = list(args.stages) if args.stages else list(CURATED_BENCHMARK_CODES)
         print(f"[DISTILL] 시뮬레이터 기반 배치 데이터 생성 시작 ({len(stages)}개 스테이지, max_evals={args.max_evals})...")
@@ -1351,6 +1355,7 @@ def _cmd_train_placement(args: argparse.Namespace) -> int:
         loadout_by_id,
         epochs=int(args.epochs),
         lr=float(args.lr),
+        batch_size=int(getattr(args, "batch_size", 32) or 32),
     )
     print(
         f"[PLACEMENT TRANSFORMER TRAINED] epochs={summary.epochs} "
@@ -1363,8 +1368,8 @@ def _cmd_train_placement(args: argparse.Namespace) -> int:
 
 
 def _cmd_selfplay_tutorials(args: argparse.Namespace) -> int:
-    from src.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
-    from src.placement_transformer import (
+    from src.core.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
+    from src.ml.placement_transformer import (
         CLEAN_PREDEFINED_TUTORIAL_STAGE_IDS,
         PlacementModelManager,
         collect_predefined_selfplay_examples,
@@ -1490,7 +1495,7 @@ def _cmd_selfplay_tutorials(args: argparse.Namespace) -> int:
 
 
 def _cmd_is_draft(args: argparse.Namespace) -> int:
-    from src.roguelike_copilot import (
+    from src.roguelike.roguelike_copilot import (
         PROFESSION_KR_LABELS,
         DraftSquadMember,
         RoguelikeDraftCopilot,
@@ -1615,9 +1620,9 @@ def _cmd_is_draft(args: argparse.Namespace) -> int:
 
 
 def _cmd_auto_plan(args: argparse.Namespace) -> int:
-    from src.active_learner import ActiveLearningController
-    from src.experiment_mutator import ExperimentMutator, MutationConfig, save_experiment_queue
-    from src.roster import UserRosterStore
+    from src.ml.active_learner import ActiveLearningController
+    from src.ml.experiment_mutator import ExperimentMutator, MutationConfig, save_experiment_queue
+    from src.core.roster import UserRosterStore
 
     loadout_engine = LoadoutSimilarityEngine.from_artifacts()
     stage_repo = StageRepository()
@@ -1687,9 +1692,9 @@ def _parse_seed_loadout_spec(raw: str, engine: LoadoutSimilarityEngine):
 
 
 def _cmd_next_op(args: argparse.Namespace) -> int:
-    from src.map_patterns import get_or_build_pattern_codebook
-    from src.roster import UserRosterStore
-    from src.synergy_transformer import SynergyModelManager
+    from src.sim.map_patterns import get_or_build_pattern_codebook
+    from src.core.roster import UserRosterStore
+    from src.ml.synergy_transformer import SynergyModelManager
 
     engine = LoadoutSimilarityEngine.from_artifacts()
     stage_repo = StageRepository()
@@ -1739,9 +1744,9 @@ def _cmd_next_op(args: argparse.Namespace) -> int:
 
 
 def _cmd_synergy_train(args: argparse.Namespace) -> int:
-    from src.active_learner import build_stage_lookup
-    from src.map_patterns import get_or_build_pattern_codebook
-    from src.synergy_transformer import SynergyModelManager
+    from src.ml.active_learner import build_stage_lookup
+    from src.sim.map_patterns import get_or_build_pattern_codebook
+    from src.ml.synergy_transformer import SynergyModelManager
 
     engine = LoadoutSimilarityEngine.from_artifacts()
     stage_repo = StageRepository()
@@ -1772,8 +1777,68 @@ def _cmd_synergy_train(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_build_pattern_priors(args: argparse.Namespace) -> int:
+    from src.core.config import (
+        PATTERN_PLACEMENT_PRIOR_NPZ,
+        PLACEMENT_DATASET_FILE,
+        RECORDS_DIR,
+    )
+    from src.ml.active_learner import build_stage_lookup
+    from src.ml.pattern_placement_prior import build_pattern_placement_priors
+    from src.ml.placement_transformer import load_placement_examples
+    from src.sim.map_patterns import get_or_build_pattern_codebook
+
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    repo = StageRepository()
+    codebook = get_or_build_pattern_codebook(repo, force_rebuild=False)
+
+    examples = load_placement_examples(PLACEMENT_DATASET_FILE)
+    zoot_ds = RECORDS_DIR / "placement_dataset_zoot.jsonl"
+    if zoot_ds.is_file():
+        examples.extend(load_placement_examples(zoot_ds))
+
+    store = ClearRecordStore()
+    records, _ = store.load_for_training()
+    local_recs_with_pl = [r for r in records if r.placements and r.contributor_id != "zoot_plus"]
+
+    stage_lookup = build_stage_lookup(local_recs_with_pl, repo, cached_only=True)
+    seen_missing: set[str] = set()
+    for ex in examples:
+        if ex.stage_id in stage_lookup or ex.stage_id in seen_missing:
+            continue
+        if not (repo.is_stage_cached(ex.stage_id) or repo.is_stage_cached(ex.stage_code)):
+            seen_missing.add(ex.stage_id)
+            continue
+        try:
+            st = repo.load_stage(ex.stage_id)
+        except Exception:
+            try:
+                st = repo.load_stage(ex.stage_code)
+            except Exception:
+                seen_missing.add(ex.stage_id)
+                continue
+        stage_lookup[st.stage_id] = st
+        stage_lookup[st.code.lower()] = st
+
+    out_path = Path(args.output) if args.output else PATTERN_PLACEMENT_PRIOR_NPZ
+    tbl = build_pattern_placement_priors(
+        codebook,
+        engine,
+        stage_lookup,
+        placement_examples=examples,
+        clear_records=local_recs_with_pl,
+        save_path=out_path,
+    )
+    print(
+        f"[패턴-배치 PMI Prior 생성 완료] examples={tbl.total_examples} | "
+        f"placements={tbl.total_placements} | loadouts={len(tbl.loadout_ids)} | "
+        f"slots={tbl.n_dir_slots} -> {out_path}"
+    )
+    return 0
+
+
 def _cmd_api(args: argparse.Namespace) -> int:
-    from src.api_server import create_api_server
+    from src.api.api_server import create_api_server
 
     server = create_api_server(host=args.host, port=args.port)
     print(f"[Stonefish Safe API] http://{args.host}:{args.port} 에서 대기 중 (Ctrl+C로 종료)", flush=True)
@@ -2028,14 +2093,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_info = sub.add_parser("info", help="현재 Lock 파일 및 벡터 아티팩트 상태 확인")
     p_info.set_defaults(func=_cmd_info)
 
-    p_gui = sub.add_parser("gui", help="오퍼레이터 유사도 테스트용 PyQt5 데스크톱 GUI 실행")
+    p_gui = sub.add_parser("gui", help="[레거시 PyQt5 · 이식 완료 후 제거 예정] 오퍼레이터 유사도/전투 데스크톱 GUI 실행")
     p_gui.set_defaults(func=_cmd_gui)
 
-    p_map = sub.add_parser("map", help="스테이지 맵 뷰어 GUI 바로 열기 (ArknightsGameResource 맵 + 타일 격자)")
+    p_map = sub.add_parser("map", help="[레거시 PyQt5 · 이식 완료 후 제거 예정] 스테이지 맵 뷰어 GUI 바로 열기")
     p_map.add_argument("stage", nargs="?", default=None, help="바로 열 스테이지 코드 또는 ID (예: 7-18, 1-7)")
     p_map.set_defaults(func=_cmd_map)
 
-    p_mon = sub.add_parser("monitor", help="실시간 명일방주 화면 모니터 전용 PyQt5 데스크톱 GUI 실행")
+    p_mon = sub.add_parser("monitor", help="[레거시 PyQt5 · 이식 완료 후 제거 예정] 실시간 명일방주 화면 모니터 데스크톱 GUI 실행")
     p_mon.set_defaults(func=_cmd_monitor)
 
     p_port = sub.add_parser(
@@ -2160,6 +2225,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_st_tr.add_argument("--lr", type=float, default=2e-3, help="학습률 (기본 0.002)")
     p_st_tr.add_argument("--model", default="", help="사용자 지정 체크포인트 저장 경로")
     p_st_tr.set_defaults(func=_cmd_synergy_train)
+
+    p_pp = sub.add_parser(
+        "build-pattern-priors",
+        help="3×3·4×3 D4 패턴-슬롯 오퍼레이터 배치 PMI Prior(artifacts/pattern_placement_priors.npz) 생성",
+    )
+    p_pp.add_argument("-o", "--output", default="", help="저장 경로 (기본 artifacts/pattern_placement_priors.npz)")
+    p_pp.set_defaults(func=_cmd_build_pattern_priors)
 
     p_api = sub.add_parser(
         "api",

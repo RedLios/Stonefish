@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from src.copilot import parse_copilot
-from src.operator_names import OperatorNameIndex
-from src.parser import parse_skill_modifiers
-from src.stage import StageRepository
-from src.sync import (
+from src.ml.copilot import parse_copilot
+from src.core.operator_names import OperatorNameIndex
+from src.core.parser import parse_skill_modifiers
+from src.sim.stage import StageRepository
+from src.core.sync import (
     get_configured_servers,
     list_cached_servers,
     load_lock,

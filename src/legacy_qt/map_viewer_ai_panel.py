@@ -45,7 +45,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.active_learner import (
+from src.ml.active_learner import (
     ActiveExperimentQuery,
     ActiveLearningController,
     MinSpecRecommendation,
@@ -58,9 +58,9 @@ from src.active_learner import (
     infer_squad_from_patterns,
     recommend_tile_placements,
 )
-from src.gui_search import extract_chosung, is_chosung_query
-from src.gui_squad_picker import SquadPickerDialog
-from src.battle_sim import (
+from src.legacy_qt.gui_search import extract_chosung, is_chosung_query
+from src.legacy_qt.gui_squad_picker import SquadPickerDialog
+from src.sim.battle_sim import (
     RETREAT_POLICY_OPTIONS,
     SKILL_TIMING_OPTIONS,
     BattleSimResult,
@@ -71,7 +71,7 @@ from src.battle_sim import (
     optimize_placements_with_simulator,
     simulate_stage_battle,
 )
-from src.clear_records import (
+from src.ml.clear_records import (
     FAIL_REASON_OPTIONS,
     ClearRecord,
     ClearRecordStore,
@@ -79,27 +79,27 @@ from src.clear_records import (
     RecordAuditFinding,
     sanitize_contributor_id,
 )
-from src.gui_map_renderer import DIR_LABELS, LOADOUT_MIME_TYPE, AiPlacementOverlay
-from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
-from src.map_patterns import (
+from src.legacy_qt.gui_map_renderer import DIR_LABELS, LOADOUT_MIME_TYPE, AiPlacementOverlay
+from src.operators.loadout import LoadoutSimilarityEngine, OperatorLoadout
+from src.sim.map_patterns import (
     MapPatternCodebook,
     MapPatternReconstruction,
     build_pattern_codebook_from_cached_maps,
     get_or_build_pattern_codebook,
 )
-from src.models import OperatorStats
-from src.roster import RosterEntry, UserRoster, UserRosterStore, resolve_operator_spec
-from src.squad_transformer import (
+from src.core.models import OperatorStats
+from src.core.roster import RosterEntry, UserRoster, UserRosterStore, resolve_operator_spec
+from src.ml.squad_transformer import (
     SquadSimplexEvaluation,
     TrainingSummary,
     is_record_physics_outlier,
 )
-from src.stage import StageProfile, StageRepository, StageTileCell
+from src.sim.stage import StageProfile, StageRepository, StageTileCell
 
 # Optional OpenCV-based vision features (live screen monitor, roster scanner, portrait matcher)
 # Guarded so MapAiCoachPanel & non-vision GUI tests remain usable when `opencv-python` is not installed.
 try:
-    from src.live_monitor import (
+    from src.vision.live_monitor import (
         LiveMonitorEvent,
         LiveMonitorSession,
         LiveRecordDraft,
@@ -109,12 +109,12 @@ try:
         compute_adaptive_poll_interval,
         list_visible_windows,
     )
-    from src.portrait_matcher import (
+    from src.vision.portrait_matcher import (
         PortraitSyncSummary,
         get_default_portrait_matcher,
         sync_portrait_index,
     )
-    from src.roster_scanner import (
+    from src.vision.roster_scanner import (
         IMAGE_EXTENSIONS,
         VIDEO_EXTENSIONS,
         RosterScanResult,
@@ -3388,7 +3388,7 @@ class MapAiCoachPanel(QWidget):
         for pu in src_units:
             lo = lo_by_cs.get((pu.char_id, pu.skill_slot)) or lo_by_c.get(pu.char_id)
             if lo is None:
-                from src.loadout import resolve_story_operator_loadout
+                from src.operators.loadout import resolve_story_operator_loadout
 
                 lo = resolve_story_operator_loadout(pu.char_id, pu.skill_slot)
             if lo is None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
+from src.ml.clear_records import ClearRecord, ClearRecordStore, ClearSquadMember
 from src.main import main
 
 SQUAD = "char_501_durin#S0,char_124_kroos#S1:2:90"
@@ -38,7 +38,7 @@ def test_train_writes_checkpoint_and_info_reports_count(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "2" in out and "학습 기록" in out
 
-    from src.squad_transformer import SimplexModelManager
+    from src.ml.squad_transformer import SimplexModelManager
 
     assert SimplexModelManager(model).trained_record_count == 2
 
@@ -86,8 +86,8 @@ def test_reset_deletes_checkpoint(tmp_path, capsys):
 
 
 def test_build_stage_lookup_maps_id_and_code():
-    from src.active_learner import build_stage_lookup
-    from src.stage import StageRepository
+    from src.ml.active_learner import build_stage_lookup
+    from src.sim.stage import StageRepository
 
     rec = ClearRecord(
         stage_id="main_01-07",

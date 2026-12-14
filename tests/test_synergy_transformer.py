@@ -6,14 +6,14 @@ from pathlib import Path
 
 import numpy as np
 
-from src.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
-from src.loadout import LoadoutSimilarityEngine
-from src.map_patterns import get_or_build_pattern_codebook
-from src.roster import UserRoster
-from src.squad_transformer import compute_loadout_stage_capabilities
-from src.roster import resolve_operator_spec
-from src.stage import StageRepository
-from src.synergy_transformer import (
+from src.ml.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
+from src.operators.loadout import LoadoutSimilarityEngine
+from src.sim.map_patterns import get_or_build_pattern_codebook
+from src.core.roster import UserRoster
+from src.ml.squad_transformer import compute_loadout_stage_capabilities
+from src.core.roster import resolve_operator_spec
+from src.sim.stage import StageRepository
+from src.ml.synergy_transformer import (
     PAIR_REL_DIM,
     SynergyModelManager,
     compute_directed_pair_relation,

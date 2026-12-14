@@ -17,7 +17,7 @@ from typing import Literal
 
 import numpy as np
 
-from src.combat import (
+from src.operators.combat import (
     AIR_PRIORITY_SUBPROFESSIONS,
     ActiveCombatEvaluation,
     DEPLOYED_UNIT_SUBPROFESSIONS,
@@ -26,7 +26,7 @@ from src.combat import (
     TAKEOFF_SUBPROFESSIONS,
     evaluate_loadout_cycle,
 )
-from src.config import (
+from src.core.config import (
     ARTIFACTS_DIR,
     DEFAULT_PROFESSION_WEIGHT,
     DEFAULT_SUBPROFESSION_WEIGHT,
@@ -36,7 +36,7 @@ from src.config import (
     LOADOUTS_ARTIFACT,
     OPERATORS_ARTIFACT,
 )
-from src.models import OperatorLookupError, OperatorStats, SkillSummary
+from src.core.models import OperatorLookupError, OperatorStats, SkillSummary
 
 LoadoutVectorMode = Literal[
     "full", "stats", "offense", "survivability", "utility", "skill", "custom"
@@ -911,8 +911,8 @@ def resolve_story_operator_loadout(
         global _STORY_TABLES_CACHE
         if _STORY_TABLES_CACHE is None:
             import json as _json
-            from src.config import DATA_DIR, LOCK_FILE
-            from src.sync import load_lock
+            from src.core.config import DATA_DIR, LOCK_FILE
+            from src.core.sync import load_lock
 
             try:
                 server = load_lock(LOCK_FILE).get("server", "kr")
@@ -944,7 +944,7 @@ def resolve_story_operator_loadout(
             and raw_char.get("profession") not in {"TOKEN", "TRAP", None}
             and raw_char.get("phases")
         ):
-            from src.parser import parse_single_operator
+            from src.core.parser import parse_single_operator
 
             try:
                 op = parse_single_operator(

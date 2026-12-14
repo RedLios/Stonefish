@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   api,
   type ActiveLearningQueryItem,
+  type BattleEvolutionResponse,
   type BattleSimResult,
   type CustomSquadEvalResponse,
   type MinSpecResponse,
@@ -130,14 +131,24 @@ export const MapViewerView: React.FC<Props> = ({
   const [opSearch, setOpSearch] = useState("");
   const [opSearchRes, setOpSearchRes] = useState<OperatorItem[]>([]);
 
+  // Squad recommendation constraints (max squad size + required operators)
+  const [maxSquadSize, setMaxSquadSize] = useState<number>(12);
+  const [requiredOps, setRequiredOps] = useState<
+    { char_id: string; name: string; skill_slot: number; skill_slots: number[] }[]
+  >([]);
+  const [reqOpSearch, setReqOpSearch] = useState("");
+  const [reqOpSearchRes, setReqOpSearchRes] = useState<OperatorItem[]>([]);
+
   // Manual Placement Mode
   const [manualMode, setManualMode] = useState(false);
   const [manualUnitIdx, setManualUnitIdx] = useState(0);
   const [manualDir, setManualDir] = useState(0);
 
   // Battle Simulation & Playback + Event Timeline
+  const [verifyWithSim, setVerifyWithSim] = useState(true);
   const [challengeMode, setChallengeMode] = useState(false);
   const [simResult, setSimResult] = useState<BattleSimResult | null>(null);
+  const [evoResult, setEvoResult] = useState<BattleEvolutionResponse | null>(null);
   const [simFrameIdx, setSimFrameIdx] = useState(0);
   const [simPlaying, setSimPlaying] = useState(false);
   const [simSpeed, setSimSpeed] = useState(1);
@@ -314,6 +325,20 @@ export const MapViewerView: React.FC<Props> = ({
   }, [opSearch]);
 
   useEffect(() => {
+    if (!reqOpSearch.trim()) {
+      setReqOpSearchRes([]);
+      return;
+    }
+    const id = setTimeout(() => {
+      api
+        .operators(reqOpSearch, "ALL", 12)
+        .then((res) => setReqOpSearchRes(res.items))
+        .catch(() => {});
+    }, 140);
+    return () => clearTimeout(id);
+  }, [reqOpSearch]);
+
+  useEffect(() => {
     if (!simPlaying || !simResult || simResult.frames.length === 0) return;
     const ms = Math.max(40, Math.round(180 / simSpeed));
     const timer = setInterval(() => {
@@ -456,12 +481,57 @@ export const MapViewerView: React.FC<Props> = ({
     setBanner({ kind: "info", text: `${p.name} 퇴각됨` });
   };
 
+  const handleAddRequiredOp = (op: OperatorItem) => {
+    if (requiredOps.some((r) => r.char_id === op.char_id)) {
+      setReqOpSearch("");
+      setReqOpSearchRes([]);
+      return;
+    }
+    if (requiredOps.length >= 12) return;
+    const slots = op.skills.length ? op.skills.map((s) => s.slot) : [0];
+    const topSk = slots[slots.length - 1];
+    const next = [
+      ...requiredOps,
+      { char_id: op.char_id, name: op.name, skill_slot: topSk, skill_slots: slots },
+    ];
+    setRequiredOps(next);
+    if (next.length > maxSquadSize) {
+      setMaxSquadSize(Math.min(12, next.length));
+    }
+    setReqOpSearch("");
+    setReqOpSearchRes([]);
+  };
+
+  const handleCycleRequiredSkill = (charId: string) => {
+    setRequiredOps((prev) =>
+      prev.map((r) => {
+        if (r.char_id !== charId || r.skill_slots.length <= 1) return r;
+        const idx = r.skill_slots.indexOf(r.skill_slot);
+        const nextSlot = r.skill_slots[(idx + 1) % r.skill_slots.length];
+        return { ...r, skill_slot: nextSlot };
+      })
+    );
+  };
+
   const handleMinSpec = async () => {
     if (!detail) return;
-    setBusyMsg("최소 스펙 편성·배치 추론 중...");
+    const effMax = Math.max(1, Math.min(12, maxSquadSize));
+    const reqPayload = requiredOps
+      .slice(0, effMax)
+      .map((r) => ({ char_id: r.char_id, skill_slot: r.skill_slot }));
+    setBusyMsg(
+      `편성·배치 추론 중 (최대 ${effMax}명${reqPayload.length ? ` · 필수 ${reqPayload.length}명` : ""}${
+        verifyWithSim ? " · 시뮬 검증" : ""
+      })...`
+    );
     setBanner(null);
     try {
-      const res = await api.minSpecRecommend(detail.stage_id, 0.65, false, isOpts);
+      const res = await api.minSpecRecommend(detail.stage_id, 0.65, verifyWithSim, {
+        ...isOpts,
+        maxSquadSize: effMax,
+        requiredOperators: reqPayload,
+        fillDeployLimit: true,
+      });
       setMinSpec(res);
       setSquadEval(null);
       setPatternRec(null);
@@ -477,9 +547,15 @@ export const MapViewerView: React.FC<Props> = ({
         }))
       );
       setSimResult(null);
+      const simTag =
+        res.sim_verified_stars >= 0
+          ? ` · 시뮬 ${res.sim_verified_stars > 0 ? `${res.sim_verified_stars}★ 검증` : "미달"}`
+          : "";
       setBanner({
-        kind: "ok",
-        text: `Simplex 예상 클리어율 ${(res.clear_prob * 100).toFixed(1)}% · 핵심 병목: ${
+        kind: res.sim_verified_stars === 0 ? "info" : "ok",
+        text: `편성 추천 완료 (${res.members.length}/${effMax}명${
+          reqPayload.length ? ` · 필수 ${reqPayload.length}명 포함` : ""
+        }${simTag}) · 예상 클리어율 ${(res.clear_prob * 100).toFixed(1)}% · 핵심 병목: ${
           res.bottleneck_gate_name || "없음"
         }`,
       });
@@ -525,10 +601,14 @@ export const MapViewerView: React.FC<Props> = ({
 
   const handlePatternOnly = async () => {
     if (!detail) return;
-    setBusyMsg("3×3·4×3 패턴 전용 편성 추론 중...");
+    const effMax = Math.max(1, Math.min(12, maxSquadSize));
+    const reqPayload = requiredOps
+      .slice(0, effMax)
+      .map((r) => ({ char_id: r.char_id, skill_slot: r.skill_slot }));
+    setBusyMsg(`3×3·4×3 패턴 전용 편성 추론 중 (최대 ${effMax}명)...`);
     setBanner(null);
     try {
-      const res = await api.patternOnlyRecommend(detail.stage_id, 5);
+      const res = await api.patternOnlyRecommend(detail.stage_id, effMax, reqPayload);
       setPatternRec(res);
       setMinSpec(null);
       setSquadEval(null);
@@ -577,16 +657,23 @@ export const MapViewerView: React.FC<Props> = ({
     setBusyMsg("0.2초 틱 전투 시뮬레이션 실행 중...");
     setBanner(null);
     try {
-      const payload = placements
-        .filter((p) => !p.is_token)
-        .map((p) => ({
-          char_id: p.char_id,
-          skill_slot: p.skill_slot,
-          row: p.row,
-          col: p.col,
-          direction: p.direction,
-        }));
-      const res = await api.runBattleSim(detail.stage_id, payload, challengeMode, isOpts);
+      const payload = placements.map((p) => ({
+        char_id: p.char_id,
+        skill_slot: p.skill_slot,
+        row: p.row,
+        col: p.col,
+        direction: p.direction,
+        is_token: Boolean(p.is_token),
+        token_name: p.token_name || "",
+        token_index: p.token_index,
+        token_total: p.token_total,
+        role_tag: p.role_tag,
+        uses_deploy_limit: p.uses_deploy_limit,
+        owner_rc: p.owner_rc,
+        base_range_cells: p.base_range_cells,
+        skill_range_cells: p.skill_range_cells,
+      }));
+      const res = await api.runBattleSim(detail.stage_id, payload, challengeMode, isOpts, true);
       setSimResult(res);
       setSimFrameIdx(0);
       setSimPlaying(true);
@@ -606,15 +693,22 @@ export const MapViewerView: React.FC<Props> = ({
     setBusyMsg("전투 시뮬레이터 기반 AI 배치 최적화 중...");
     setBanner(null);
     try {
-      const payload = placements
-        .filter((p) => !p.is_token)
-        .map((p) => ({
-          char_id: p.char_id,
-          skill_slot: p.skill_slot,
-          row: p.row,
-          col: p.col,
-          direction: p.direction,
-        }));
+      const payload = placements.map((p) => ({
+        char_id: p.char_id,
+        skill_slot: p.skill_slot,
+        row: p.row,
+        col: p.col,
+        direction: p.direction,
+        is_token: Boolean(p.is_token),
+        token_name: p.token_name || "",
+        token_index: p.token_index,
+        token_total: p.token_total,
+        role_tag: p.role_tag,
+        uses_deploy_limit: p.uses_deploy_limit,
+        owner_rc: p.owner_rc,
+        base_range_cells: p.base_range_cells,
+        skill_range_cells: p.skill_range_cells,
+      }));
       const res = await api.optimizeBattlePlacements(detail.stage_id, payload, 20, isOpts);
       setPlacements(res.placements);
       setSimResult(res.sim);
@@ -623,6 +717,49 @@ export const MapViewerView: React.FC<Props> = ({
       setBanner({
         kind: res.sim.cleared ? "ok" : "info",
         text: `${res.summary_kr} (${res.initial_stars}★ → ${res.final_stars}★, 평가 ${res.evals_used}회)`,
+      });
+    } catch (e) {
+      setBanner({ kind: "error", text: String(e) });
+    } finally {
+      setBusyMsg("");
+    }
+  };
+
+  const handleEvolveSim = async () => {
+    if (!detail) return;
+    const sqPayload =
+      squad.length > 0
+        ? squad.map((u) => ({ char_id: u.char_id, skill_slot: u.skill_slot }))
+        : placements
+            .filter((p) => !p.is_token)
+            .map((p) => ({ char_id: p.char_id, skill_slot: p.skill_slot }));
+    if (sqPayload.length === 0) {
+      setBanner({ kind: "error", text: "먼저 진화 탐색할 편성(오퍼레이터)을 구성하세요." });
+      return;
+    }
+    setBusyMsg("진화 배치 탐색 & 난이도 판정 실행 중 (100개체 → 상위 10 × 9변이 · 최대 클리어 포화)...");
+    setBanner(null);
+    setEvoResult(null);
+    try {
+      const res = await api.evolveBattlePlacements(detail.stage_id, sqPayload, {
+        populationSize: 100,
+        eliteCount: 10,
+        offspringPerElite: 9,
+        maxGenerations: 8,
+        maximizeClears: true,
+        targetClearRatio: 0.7,
+        plateauPatience: 2,
+        challengeMode,
+        ...isOpts,
+      });
+      setEvoResult(res);
+      setPlacements(res.placements);
+      setSimResult(res.sim);
+      setSimFrameIdx(0);
+      setSimPlaying(true);
+      setBanner({
+        kind: res.sim.cleared && res.sim.stars >= 3 ? "ok" : res.sim.cleared ? "info" : "error",
+        text: res.summary_kr,
       });
     } catch (e) {
       setBanner({ kind: "error", text: String(e) });
@@ -1066,6 +1203,14 @@ export const MapViewerView: React.FC<Props> = ({
             >
               ▶ 시뮬
             </button>
+            <button
+              className="crystal-btn sm primary"
+              disabled={!detail || (squad.length === 0 && placements.length === 0) || Boolean(busyMsg)}
+              onClick={handleEvolveSim}
+              title="무작위 100개 배치에서 상위 10개 선별 후 각 9개 돌연변이(10+90)로 진화 탐색"
+            >
+              🧬 진화 탐색
+            </button>
           </div>
         </div>
 
@@ -1289,6 +1434,14 @@ export const MapViewerView: React.FC<Props> = ({
                   AI 배치 최적화
                 </button>
                 <button
+                  className="crystal-btn sm primary"
+                  disabled={Boolean(busyMsg)}
+                  onClick={handleEvolveSim}
+                  title="초기 100개 무작위 배치 → 상위 10개 × 9개 돌연변이(10+90) 진화"
+                >
+                  🧬 진화 (100→10×9)
+                </button>
+                <button
                   className="crystal-btn sm"
                   onClick={() => {
                     setSimPlaying(false);
@@ -1315,6 +1468,145 @@ export const MapViewerView: React.FC<Props> = ({
               진단: {simResult.bottleneck_summary_kr} (소요 {simResult.duration_sec}s · 아군 퇴각{" "}
               {simResult.ally_deaths}회)
             </div>
+            {evoResult && evoResult.history.length > 0 && (
+              <div
+                style={{
+                  marginTop: 4,
+                  padding: "8px 10px",
+                  border: "1px solid rgba(250,204,21,0.32)",
+                  background: "rgba(20,18,12,0.86)",
+                  fontSize: 10.5,
+                  color: "#e7e5e4",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <b style={{ color: "#fde047" }}>
+                      🧬 진화 난이도 판정 ({evoResult.population_size}개체 → 상위 {evoResult.elite_count} ×{" "}
+                      {evoResult.offspring_per_elite}변이)
+                    </b>
+                    {evoResult.difficulty && (
+                      <span
+                        style={{
+                          padding: "2px 7px",
+                          fontWeight: 700,
+                          fontSize: 11,
+                          border: "1px solid",
+                          borderColor:
+                            evoResult.difficulty.grade === "TRIVIAL" || evoResult.difficulty.grade === "EASY"
+                              ? "rgba(74,222,128,0.65)"
+                              : evoResult.difficulty.grade === "NORMAL"
+                              ? "rgba(250,204,21,0.65)"
+                              : evoResult.difficulty.grade === "HARD"
+                              ? "rgba(251,146,60,0.7)"
+                              : "rgba(251,113,133,0.75)",
+                          background:
+                            evoResult.difficulty.grade === "TRIVIAL" || evoResult.difficulty.grade === "EASY"
+                              ? "rgba(20,83,45,0.45)"
+                              : evoResult.difficulty.grade === "NORMAL"
+                              ? "rgba(113,63,18,0.45)"
+                              : evoResult.difficulty.grade === "HARD"
+                              ? "rgba(124,45,18,0.45)"
+                              : "rgba(136,19,55,0.45)",
+                          color:
+                            evoResult.difficulty.grade === "TRIVIAL" || evoResult.difficulty.grade === "EASY"
+                              ? "#86efac"
+                              : evoResult.difficulty.grade === "NORMAL"
+                              ? "#fde047"
+                              : evoResult.difficulty.grade === "HARD"
+                              ? "#fdba74"
+                              : "#fda4af",
+                        }}
+                      >
+                        {evoResult.difficulty.label_kr} · {evoResult.difficulty.difficulty_score.toFixed(1)}/100
+                      </span>
+                    )}
+                  </div>
+                  <span style={{ color: "#a8a29e" }}>
+                    총 시뮬 {evoResult.total_evals}회 (캐시 {evoResult.cache_hits}) · {evoResult.elapsed_sec}s
+                  </span>
+                </div>
+
+                {evoResult.difficulty && (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(125px, 1fr))",
+                      gap: 5,
+                    }}
+                  >
+                    <div style={{ padding: "4px 6px", background: "rgba(12,12,16,0.75)", border: "1px solid rgba(255,255,255,0.08)" }}>
+                      <div style={{ color: "#a8a29e", fontSize: 9.5 }}>최대 동시 3★ 개체</div>
+                      <b style={{ color: "#86efac", fontSize: 12 }}>
+                        {evoResult.difficulty.max_concurrent_3star} / {evoResult.population_size}
+                      </b>
+                      <span style={{ color: "#a8a29e", fontSize: 9.5 }}>
+                        {" "}(고유 {evoResult.difficulty.peak_unique_3star}종)
+                      </span>
+                    </div>
+                    <div style={{ padding: "4px 6px", background: "rgba(12,12,16,0.75)", border: "1px solid rgba(255,255,255,0.08)" }}>
+                      <div style={{ color: "#a8a29e", fontSize: 9.5 }}>
+                        임계치({evoResult.difficulty.threshold_count}개) 도달
+                      </div>
+                      <b style={{ color: evoResult.difficulty.threshold_reached ? "#fde047" : "#fb923c", fontSize: 12 }}>
+                        {evoResult.difficulty.threshold_reached
+                          ? `Gen ${evoResult.difficulty.threshold_gen}`
+                          : "미달 (포화)"}
+                      </b>
+                    </div>
+                    <div style={{ padding: "4px 6px", background: "rgba(12,12,16,0.75)", border: "1px solid rgba(255,255,255,0.08)" }}>
+                      <div style={{ color: "#a8a29e", fontSize: 9.5 }}>초기 무작위 3★ (Gen 0)</div>
+                      <b style={{ color: "#e7e5e4", fontSize: 12 }}>
+                        {evoResult.difficulty.gen0_3star_count} / {evoResult.population_size}
+                      </b>
+                    </div>
+                    <div style={{ padding: "4px 6px", background: "rgba(12,12,16,0.75)", border: "1px solid rgba(255,255,255,0.08)" }}>
+                      <div style={{ color: "#a8a29e", fontSize: 9.5 }}>최초 3★ 발견 / 종료</div>
+                      <b style={{ color: "#e7e5e4", fontSize: 11.5 }}>
+                        {evoResult.difficulty.first_3star_gen !== null
+                          ? `Gen ${evoResult.difficulty.first_3star_gen}`
+                          : "미발견"}
+                        {" · "}
+                        {evoResult.stop_reason === "threshold_reached"
+                          ? "임계 도달"
+                          : evoResult.stop_reason === "plateau_saturated"
+                          ? "포화 수렴"
+                          : "최대 세대"}
+                      </b>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                  {evoResult.history.map((g) => {
+                    const pct = Math.round((g.three_star_count / Math.max(1, g.population_size)) * 100);
+                    return (
+                      <span
+                        key={g.generation}
+                        style={{
+                          padding: "2px 6px",
+                          border:
+                            g.three_star_count >= (evoResult.difficulty?.threshold_count ?? 70)
+                              ? "1px solid rgba(250,204,21,0.7)"
+                              : g.three_star_count > 0
+                              ? "1px solid rgba(74,222,128,0.45)"
+                              : "1px solid rgba(255,255,255,0.14)",
+                          background:
+                            g.three_star_count > 0 ? "rgba(20,83,45,0.32)" : "rgba(18,18,22,0.8)",
+                          color: g.three_star_count > 0 ? "#86efac" : "#d6d3d1",
+                        }}
+                      >
+                        Gen {g.generation}: 3★ <b>{g.three_star_count}</b>/{g.population_size} ({pct}%) · 클리어{" "}
+                        {g.cleared_count} · 최고 {g.best_stars}★ {g.best_kills}/{g.total_enemies}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             {showSimEvents && (
               <div
                 style={{
@@ -1434,10 +1726,209 @@ export const MapViewerView: React.FC<Props> = ({
               </div>
             )}
 
+            {/* Recommendation Constraints: Max Squad Size + Required Operators */}
+            <div className="stat-box" style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <b style={{ color: "#fde047", fontSize: 12 }}>편성 추천 조건</b>
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      fontSize: 10.5,
+                      color: verifyWithSim ? "#4ade80" : "#a8a29e",
+                      cursor: "pointer",
+                    }}
+                    title="추천 결과를 전투 시뮬레이터로 직접 검증하고 미달 시 대체 조합·배치를 탐색합니다"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={verifyWithSim}
+                      onChange={(e) => setVerifyWithSim(e.target.checked)}
+                    />
+                    시뮬 검증
+                  </label>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <span style={{ fontSize: 11, color: "#a8a29e" }}>최대 인원:</span>
+                  {[2, 4, 6, 8, 12].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`crystal-btn sm ${maxSquadSize === preset ? "primary" : ""}`}
+                      style={{ padding: "2px 6px", fontSize: 10.5 }}
+                      onClick={() => setMaxSquadSize(preset)}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                  <input
+                    aria-label="최대 편성 인원"
+                    type="number"
+                    className="crystal-input"
+                    min={1}
+                    max={12}
+                    value={maxSquadSize}
+                    style={{ width: 46, padding: "2px 5px", fontSize: 11, textAlign: "center" }}
+                    onChange={(e) => {
+                      const v = Math.max(1, Math.min(12, Number(e.target.value) || 1));
+                      setMaxSquadSize(v);
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 4 }}>
+                <span style={{ fontSize: 11, color: "#d6d3d1" }}>
+                  필수 포함 오퍼레이터 ({requiredOps.length}/{maxSquadSize})
+                </span>
+                <div style={{ display: "flex", gap: 4 }}>
+                  {squad.length > 0 && (
+                    <button
+                      type="button"
+                      className="crystal-btn sm"
+                      style={{ fontSize: 10 }}
+                      title="현재 편성된 오퍼레이터를 필수 포함 목록으로 고정"
+                      onClick={() => {
+                        const pinned = squad.slice(0, maxSquadSize).map((u) => ({
+                          char_id: u.char_id,
+                          name: u.name,
+                          skill_slot: u.skill_slot,
+                          skill_slots: u.skill_slot > 0 ? [1, 2, 3].filter((s) => s <= Math.max(3, u.skill_slot)) : [0],
+                        }));
+                        setRequiredOps(pinned);
+                      }}
+                    >
+                      현재 편성 고정
+                    </button>
+                  )}
+                  {requiredOps.length > 0 && (
+                    <button
+                      type="button"
+                      className="crystal-btn sm"
+                      style={{ fontSize: 10 }}
+                      onClick={() => setRequiredOps([])}
+                    >
+                      초기화
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <input
+                aria-label="필수 포함 오퍼레이터 검색"
+                className="crystal-input"
+                placeholder="필수 포함 오퍼 검색 (한글·초성, 예: 실버애쉬, ㅅㅂㅇㅅ)..."
+                value={reqOpSearch}
+                onChange={(e) => setReqOpSearch(e.target.value)}
+              />
+              {reqOpSearchRes.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                  {reqOpSearchRes.slice(0, 6).map((op) => {
+                    const topSk = op.skills.length ? op.skills[op.skills.length - 1].slot : 0;
+                    return (
+                      <button
+                        key={op.char_id}
+                        type="button"
+                        className="crystal-btn sm"
+                        onClick={() => handleAddRequiredOp(op)}
+                      >
+                        📌 {op.name} S{topSk}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {requiredOps.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                  {requiredOps.map((r, rIdx) => {
+                    const overCap = rIdx >= maxSquadSize;
+                    return (
+                      <span
+                        key={r.char_id}
+                        className="tag-chip"
+                        style={{
+                          borderColor: overCap ? "rgba(251,113,133,0.65)" : "rgba(250,204,21,0.7)",
+                          background: overCap
+                            ? "rgba(159,18,57,0.22)"
+                            : "rgba(250,204,21,0.16)",
+                          color: overCap ? "#fda4af" : "#fef08a",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                        }}
+                        title={
+                          overCap
+                            ? `최대 인원(${maxSquadSize}명) 초과로 추천에서 제외됩니다`
+                            : "스킬 클릭 시 S1/S2/S3 전환"
+                        }
+                      >
+                        <span>📌 {r.name}</span>
+                        <button
+                          type="button"
+                          style={{
+                            background: "transparent",
+                            border: "none",
+                            color: "inherit",
+                            cursor: "pointer",
+                            padding: 0,
+                            fontWeight: 700,
+                            fontSize: 10.5,
+                          }}
+                          onClick={() => handleCycleRequiredSkill(r.char_id)}
+                        >
+                          S{r.skill_slot}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`${r.name} 필수 포함 제거`}
+                          style={{
+                            background: "transparent",
+                            border: "none",
+                            color: "inherit",
+                            cursor: "pointer",
+                            padding: "0 2px",
+                            fontSize: 11,
+                          }}
+                          onClick={() =>
+                            setRequiredOps((prev) => prev.filter((x) => x.char_id !== r.char_id))
+                          }
+                        >
+                          ×
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className="crystal-btn sm primary"
+                  style={{ flex: 1 }}
+                  disabled={!detail || Boolean(busyMsg)}
+                  onClick={handleMinSpec}
+                >
+                  맞춤 편성 추천 (최대 {maxSquadSize}명)
+                </button>
+                <button
+                  type="button"
+                  className="crystal-btn sm"
+                  disabled={!detail || Boolean(busyMsg)}
+                  onClick={handlePatternOnly}
+                >
+                  패턴 추론 ({maxSquadSize}명)
+                </button>
+              </div>
+            </div>
+
             {/* Custom Squad Editor */}
             <div className="stat-box" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
-                <b style={{ color: "#fde047", fontSize: 12 }}>현재 편성 ({squad.length}/12)</b>
+                <b style={{ color: "#fde047", fontSize: 12 }}>현재 편성 ({squad.length}/{maxSquadSize})</b>
                 <div style={{ display: "flex", gap: 4 }}>
                   <button
                     className="crystal-btn sm primary"
@@ -1506,31 +1997,42 @@ export const MapViewerView: React.FC<Props> = ({
               )}
 
               <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                {squad.map((u, idx) => (
-                  <span
-                    key={u.char_id}
-                    className="tag-chip"
-                    style={{
-                      cursor: "pointer",
-                      borderColor: manualMode && manualUnitIdx === idx ? "#fde047" : undefined,
-                      background:
-                        manualMode && manualUnitIdx === idx
-                          ? "rgba(250,204,21,0.28)"
-                          : undefined,
-                    }}
-                    title={manualMode ? "수동 배치 대상으로 선택" : "클릭 시 편성에서 제거"}
-                    onClick={() => {
-                      if (manualMode) {
-                        setManualUnitIdx(idx);
-                      } else {
-                        setSquad(squad.filter((x) => x.char_id !== u.char_id));
-                        setPlacements(placements.filter((p) => p.char_id !== u.char_id));
-                      }
-                    }}
-                  >
-                    {u.name} S{u.skill_slot} {!manualMode ? "×" : ""}
-                  </span>
-                ))}
+                {squad.map((u, idx) => {
+                  const isPinned = requiredOps.some((r) => r.char_id === u.char_id);
+                  return (
+                    <span
+                      key={u.char_id}
+                      className="tag-chip"
+                      style={{
+                        cursor: "pointer",
+                        borderColor:
+                          manualMode && manualUnitIdx === idx
+                            ? "#fde047"
+                            : isPinned
+                              ? "rgba(250,204,21,0.65)"
+                              : undefined,
+                        background:
+                          manualMode && manualUnitIdx === idx
+                            ? "rgba(250,204,21,0.28)"
+                            : isPinned
+                              ? "rgba(250,204,21,0.12)"
+                              : undefined,
+                      }}
+                      title={manualMode ? "수동 배치 대상으로 선택" : "클릭 시 편성에서 제거"}
+                      onClick={() => {
+                        if (manualMode) {
+                          setManualUnitIdx(idx);
+                        } else {
+                          setSquad(squad.filter((x) => x.char_id !== u.char_id));
+                          setPlacements(placements.filter((p) => p.char_id !== u.char_id));
+                        }
+                      }}
+                    >
+                      {isPinned ? "📌 " : ""}
+                      {u.name} S{u.skill_slot} {!manualMode ? "×" : ""}
+                    </span>
+                  );
+                })}
               </div>
             </div>
 

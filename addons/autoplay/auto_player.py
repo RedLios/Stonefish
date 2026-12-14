@@ -22,23 +22,23 @@ from typing import Callable, Literal, Sequence
 
 import numpy as np
 
-from src.action_plan import BattleActionPlan, PlannedAction
-from src.battle_tracker import BattleDeckTracker, BattleMapHomography
-from src.battle_vision import BattleVision, LiveBattleHudState
-from src.clear_records import ClearRecord, ClearRecordStore
-from src.config import PLACEMENT_DATASET_FILE, SIM_VS_REAL_LOG_FILE
+from src.sim.action_plan import BattleActionPlan, PlannedAction
+from src.vision.battle_tracker import BattleDeckTracker, BattleMapHomography
+from src.vision.battle_vision import BattleVision, LiveBattleHudState
+from src.ml.clear_records import ClearRecord, ClearRecordStore
+from src.core.config import PLACEMENT_DATASET_FILE, SIM_VS_REAL_LOG_FILE
 from addons.autoplay.game_controller import ControllerError, DryRunController, GameController
-from src.live_monitor import (
+from src.vision.live_monitor import (
     ScreenKind,
     classify_arknights_screen,
     parse_battle_outcome_from_words,
 )
-from src.placement_transformer import (
+from src.ml.placement_transformer import (
     PlacementExample,
     PlacementSampleUnit,
     save_placement_examples,
 )
-from src.stage import StageProfile, StageRepository
+from src.sim.stage import StageProfile, StageRepository
 
 AUTO_SELFPLAY_CONTRIBUTOR_ID = "auto_selfplay"
 AUTO_SELFPLAY_CONTRIBUTOR_NAME = "자율 변형 실험 (Emulator)"

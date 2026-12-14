@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, Sequence
 
-from src.clear_records import ClearPlacement, ClearRecord
+from src.ml.clear_records import ClearPlacement, ClearRecord
 
 _EPS = 1e-7
 LOSO_MAX_STAGES = 10
@@ -154,12 +154,12 @@ class SimplexOutcomeModel:
 
     def _ensure_engine(self) -> None:
         if self._engine is None:
-            from src.config import ARTIFACTS_DIR
-            from src.loadout import LoadoutSimilarityEngine
+            from src.core.config import ARTIFACTS_DIR
+            from src.operators.loadout import LoadoutSimilarityEngine
 
             self._engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
         if self._repo is None:
-            from src.stage import StageRepository
+            from src.sim.stage import StageRepository
 
             self._repo = StageRepository()
 
@@ -174,8 +174,8 @@ class SimplexOutcomeModel:
         torch.manual_seed(self._seed)
 
     def fit(self, train: Sequence[ClearRecord]) -> None:
-        from src.active_learner import ActiveLearningController, build_stage_lookup
-        from src.squad_transformer import SimplexModelManager
+        from src.ml.active_learner import ActiveLearningController, build_stage_lookup
+        from src.ml.squad_transformer import SimplexModelManager
 
         self._reseed()
         self._ensure_engine()
@@ -193,7 +193,7 @@ class SimplexOutcomeModel:
         )
 
     def predict(self, record: ClearRecord) -> float:
-        from src.active_learner import build_stage_lookup
+        from src.ml.active_learner import build_stage_lookup
 
         stage = self._lookup.get(record.stage_id) or self._lookup.get(record.stage_code.lower())
         if stage is None:
@@ -219,16 +219,16 @@ class StageRecommenderRanker:
         self._tmp: tempfile.TemporaryDirectory | None = None
 
     def fit(self, train: Sequence[ClearRecord]) -> None:
-        from src.clear_records import ClearRecordStore
-        from src.recommender import StageRecommender
+        from src.ml.clear_records import ClearRecordStore
+        from src.ml.recommender import StageRecommender
 
         if self._engine is None:
-            from src.config import ARTIFACTS_DIR
-            from src.loadout import LoadoutSimilarityEngine
+            from src.core.config import ARTIFACTS_DIR
+            from src.operators.loadout import LoadoutSimilarityEngine
 
             self._engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
         if self._repo is None:
-            from src.stage import StageRepository
+            from src.sim.stage import StageRepository
 
             self._repo = StageRepository()
         self._tmp = tempfile.TemporaryDirectory()

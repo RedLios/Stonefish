@@ -7,9 +7,9 @@ import threading
 import urllib.request
 from pathlib import Path
 
-from src.api_server import StonefishApiService, create_api_server
-from src.clear_records import ClearRecordStore
-from src.roster import UserRosterStore
+from src.api.api_server import StonefishApiService, create_api_server
+from src.ml.clear_records import ClearRecordStore
+from src.core.roster import UserRosterStore
 
 
 def _get_json(url: str) -> dict:
@@ -418,17 +418,70 @@ def test_api_server_origin_cors_and_body_limit(tmp_path: Path):
             assert err.code == 403
 
         # Oversized Content-Length is rejected with 413
-        req_big = urllib.request.Request(
-            f"{base}/api/roster",
-            data=b"{}",
-            headers={"Content-Type": "application/json", "Content-Length": str(64 * 1024 * 1024)},
-            method="POST",
-        )
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         try:
-            urllib.request.urlopen(req_big, timeout=10)
-            raise AssertionError("Expected 413 for oversized Content-Length")
-        except urllib.error.HTTPError as err:
-            assert err.code == 413
+            conn.putrequest("POST", "/api/roster")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(64 * 1024 * 1024))
+            conn.endheaders()
+            resp_big = conn.getresponse()
+            assert resp_big.status == 413
+            resp_big.read()
+        finally:
+            conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_api_recommend_required_operators_and_max_squad_size(tmp_path: Path):
+    rec_store = ClearRecordStore(tmp_path / "records")
+    svc = StonefishApiService(record_store=rec_store)
+    svc._roster_store = UserRosterStore(tmp_path / "user_roster.json")
+
+    server = create_api_server("127.0.0.1", 0, service=svc)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        # 1. Min-spec recommendation constrained to max 4 members with 2 required operators
+        res = _post_json(
+            f"{base}/api/recommend/min-spec",
+            {
+                "stage_id": "1-7",
+                "target_prob": 0.65,
+                "max_squad_size": 4,
+                "required_operators": [
+                    {"char_id": "char_172_svrash", "skill_slot": 3},
+                    {"char_id": "char_134_ifrit", "skill_slot": 2},
+                ],
+                "verify_with_sim": False,
+            },
+        )
+        assert res["max_squad_size"] == 4
+        assert len(res["members"]) == 4
+        member_lids = {m["loadout_id"] for m in res["members"]}
+        assert "char_172_svrash#S3" in member_lids
+        assert "char_134_ifrit#S2" in member_lids
+        req_flags = {m["char_id"]: m["is_required"] for m in res["members"]}
+        assert req_flags["char_172_svrash"] is True
+        assert req_flags["char_134_ifrit"] is True
+
+        # 2. Pattern-only recommendation constrained to 4 members with 1 required operator
+        pat = _post_json(
+            f"{base}/api/recommend/pattern-only",
+            {
+                "stage_id": "1-7",
+                "squad_size": 4,
+                "required_operators": ["char_172_svrash#S3"],
+            },
+        )
+        assert pat["max_squad_size"] == 4
+        assert len(pat["members"]) == 4
+        assert any(m["loadout_id"] == "char_172_svrash#S3" and m["is_required"] for m in pat["members"])
     finally:
         server.shutdown()
         server.server_close()

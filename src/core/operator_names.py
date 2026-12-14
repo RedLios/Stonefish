@@ -7,9 +7,9 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from src.config import ARTIFACTS_DIR, DATA_DIR, LOCK_FILE, SUPPORTED_SERVERS
-from src.models import OperatorLookupError
-from src.sync import build_raw_url, download_file, list_cached_servers, load_lock
+from src.core.config import ARTIFACTS_DIR, DATA_DIR, LOCK_FILE, SUPPORTED_SERVERS
+from src.core.models import OperatorLookupError
+from src.core.sync import build_raw_url, download_file, list_cached_servers, load_lock
 
 NAMES_ARTIFACT = ARTIFACTS_DIR / "operator_names.json"
 _EXCLUDED_PROFESSIONS = {"TOKEN", "TRAP"}

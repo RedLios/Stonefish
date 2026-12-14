@@ -34,12 +34,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.clear_records import ClearRecord
-from src.combat import evaluate_loadout_cycle
-from src.config import SIMPLEX_MODEL_FILE
-from src.loadout import OperatorLoadout
-from src.roster import EffectiveOperatorSpec, UserRoster, resolve_operator_spec
-from src.stage import StageProfile
+from src.ml.clear_records import ClearRecord
+from src.operators.combat import evaluate_loadout_cycle
+from src.core.config import SIMPLEX_MODEL_FILE
+from src.operators.loadout import OperatorLoadout
+from src.core.roster import EffectiveOperatorSpec, UserRoster, resolve_operator_spec
+from src.sim.stage import StageProfile
 
 CAP_AXIS_NAMES: tuple[str, ...] = (
     "single_dps",
@@ -862,8 +862,8 @@ class SimplexModelManager:
         batch_size: int = 256,
     ) -> TrainingSummary:
         """Fine-tune the Monotonic Multi-Simplex Transformer on trusted clear & boundary-fail records."""
-        from src.clear_records import sanitize_contributor_id
-        from src.roster import RosterEntry
+        from src.ml.clear_records import sanitize_contributor_id
+        from src.core.roster import RosterEntry
 
         examples: list[tuple[StagePhysicsContext, np.ndarray, float, float, int]] = []
         clear_cnt = 0
@@ -1063,7 +1063,7 @@ def is_record_physics_outlier(
     - A claimed `cleared=False` with massive overkill across all significant gates (`demand >= 0.25`,
       `min_ratio > 2.20` and weighted mean > 2.50).
     """
-    from src.roster import RosterEntry
+    from src.core.roster import RosterEntry
 
     ctx = build_stage_physics_context(stage)
     mem_caps: list[np.ndarray] = []

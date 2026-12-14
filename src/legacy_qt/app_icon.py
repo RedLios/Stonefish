@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PyQt5.QtGui import QIcon
 
-ICON_DIR = Path(__file__).resolve().parent.parent / "icon"
+ICON_DIR = Path(__file__).resolve().parents[2] / "icon"
 APP_USER_MODEL_ID = "RedLios.Stonefish"
 
 

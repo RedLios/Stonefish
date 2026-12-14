@@ -1,5 +1,10 @@
 """Stonefish Live Monitor — standalone PyQt5 desktop GUI for Arknights monitoring.
 
+Note (Transitional / Planned Deprecation):
+    This PyQt5 app is retained until all features are fully migrated to the unified
+    Web / Electron GUI (`frontend/` + `src/api_server.py`), and is scheduled for
+    deprecation once migration finishes.
+
 Lightweight, OpenGL-free companion window designed to run side-by-side with
 Arknights (Google Play Games PC, MuMu, LDPlayer, BlueStacks, scrcpy, etc.):
 
@@ -12,7 +17,7 @@ Arknights (Google Play Games PC, MuMu, LDPlayer, BlueStacks, scrcpy, etc.):
 
 Usage:
     run_live_monitor.bat
-    python -m src.live_monitor_app
+    python -m src.legacy_qt.live_monitor_app
     python -m src.main monitor
 """
 
@@ -53,12 +58,12 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.app_icon import load_app_icon, set_windows_app_id
-from src.clear_records import ClearRecord, ClearRecordStore
-from src.config import ARTIFACTS_DIR, CLEAR_RECORDS_FILE, USER_ROSTER_FILE
-from src.gui_search import extract_chosung, is_chosung_query
-from src.gui_theme import CRYSTAL_MONITOR_STYLESHEET
-from src.live_monitor import (
+from src.legacy_qt.app_icon import load_app_icon, set_windows_app_id
+from src.ml.clear_records import ClearRecord, ClearRecordStore
+from src.core.config import ARTIFACTS_DIR, CLEAR_RECORDS_FILE, USER_ROSTER_FILE
+from src.legacy_qt.gui_search import extract_chosung, is_chosung_query
+from src.legacy_qt.gui_theme import CRYSTAL_MONITOR_STYLESHEET
+from src.vision.live_monitor import (
     SCREEN_KIND_KR,
     LiveMonitorEvent,
     LiveMonitorSession,
@@ -68,8 +73,8 @@ from src.live_monitor import (
     capture_process_window,
     list_visible_windows,
 )
-from src.loadout import OperatorLoadout, build_all_loadouts
-from src.map_viewer_ai_panel import (
+from src.operators.loadout import OperatorLoadout, build_all_loadouts
+from src.legacy_qt.map_viewer_ai_panel import (
     PROF_KR,
     RecordLogDialog,
     RosterConfigDialog,
@@ -77,12 +82,12 @@ from src.map_viewer_ai_panel import (
     _LiveCaptureWorker,
     _PortraitSyncWorker,
 )
-from src.models import OperatorStats
-from src.portrait_matcher import PortraitSyncSummary, get_default_portrait_matcher
-from src.roster import RosterEntry, UserRoster, UserRosterStore
-from src.roster_scanner import RosterScanResult, list_unscanned_operators
-from src.stage import StageRepository
-from src.vectorizer import load_artifacts
+from src.core.models import OperatorStats
+from src.vision.portrait_matcher import PortraitSyncSummary, get_default_portrait_matcher
+from src.core.roster import RosterEntry, UserRoster, UserRosterStore
+from src.vision.roster_scanner import RosterScanResult, list_unscanned_operators
+from src.sim.stage import StageRepository
+from src.operators.vectorizer import load_artifacts
 
 MONITOR_STYLESHEET = CRYSTAL_MONITOR_STYLESHEET
 

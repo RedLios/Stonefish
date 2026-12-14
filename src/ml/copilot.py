@@ -5,10 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Collection, Sequence
 
-from src.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
-from src.models import OperatorLookupError
-from src.operator_names import OperatorNameIndex
-from src.stage import StageProfile, StageRepository
+from src.ml.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
+from src.core.models import OperatorLookupError
+from src.core.operator_names import OperatorNameIndex
+from src.sim.stage import StageProfile, StageRepository
 
 # Stonefish direction ints: Right=0, Down=1, Left=2, Up=3.
 _DIR_WORDS = ("Right", "Down", "Left", "Up")

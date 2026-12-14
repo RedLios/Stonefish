@@ -36,10 +36,10 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.config import MAP_THUMB_CACHE_DIR
-from src.gui_map_renderer import render_stage_thumbnail_image
-from src.gui_theme import CRYSTAL_DIALOG_STYLESHEET
-from src.roguelike import (
+from src.core.config import MAP_THUMB_CACHE_DIR
+from src.legacy_qt.gui_map_renderer import render_stage_thumbnail_image
+from src.legacy_qt.gui_theme import CRYSTAL_DIALOG_STYLESHEET
+from src.roguelike.roguelike import (
     RoguelikeRelicAggregate,
     RoguelikeRelicInfo,
     RoguelikeStageInfo,
@@ -47,7 +47,7 @@ from src.roguelike import (
     RoguelikeTopicInfo,
     aggregate_relic_buffs,
 )
-from src.stage import StageListEntry, StageMapLayout, StageRepository
+from src.sim.stage import StageListEntry, StageMapLayout, StageRepository
 
 _SAFE_FILE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 

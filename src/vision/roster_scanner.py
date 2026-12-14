@@ -28,15 +28,15 @@ from typing import Callable, Iterable, Sequence
 import cv2
 import numpy as np
 
-from src.models import OperatorStats
-from src.ocr_backend import (
+from src.core.models import OperatorStats
+from src.vision.ocr_backend import (
     get_default_lv_recognizer,
     is_winrt_ocr_supported,
     run_winrt_ocr_images,
     run_winrt_ocr_paths,
 )
-from src.portrait_matcher import PortraitMatch, PortraitMatcher, get_default_portrait_matcher
-from src.roster import RosterEntry, UserRoster
+from src.vision.portrait_matcher import PortraitMatch, PortraitMatcher, get_default_portrait_matcher
+from src.core.roster import RosterEntry, UserRoster
 
 # ------------------------------------------------------------------ Optional Tesseract lookup
 try:

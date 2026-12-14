@@ -11,7 +11,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from src.live_monitor import (
+from src.vision.live_monitor import (
     LiveMonitorSession,
     ScreenKind,
     classify_arknights_screen,
@@ -19,9 +19,9 @@ from src.live_monitor import (
     parse_battle_outcome_from_words,
     parse_squad_prep_from_words,
 )
-from src.models import OperatorStats
-from src.roster import RosterEntry, UserRoster
-from src.roster_scanner import OcrWord, OperatorNameMatcher
+from src.core.models import OperatorStats
+from src.core.roster import RosterEntry, UserRoster
+from src.vision.roster_scanner import OcrWord, OperatorNameMatcher
 from tests.test_roster_scanner import _render_synthetic_roster_frame
 
 ARTIFACTS_OPS = Path(__file__).resolve().parents[1] / "artifacts" / "operators.json"
@@ -296,8 +296,8 @@ def test_headless_qt_live_monitor_dialog(all_operators: list[OperatorStats]) -> 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.loadout import build_all_loadouts
-    from src.map_viewer_ai_panel import LiveMonitorDialog
+    from src.operators.loadout import build_all_loadouts
+    from src.legacy_qt.map_viewer_ai_panel import LiveMonitorDialog
 
     app = QApplication.instance() or QApplication([])
     by_name = {o.name: o for o in all_operators}
@@ -347,9 +347,9 @@ def test_standalone_live_monitor_main_window(all_operators: list[OperatorStats],
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.clear_records import ClearRecordStore
-    from src.live_monitor_app import LiveMonitorMainWindow
-    from src.roster import UserRosterStore
+    from src.ml.clear_records import ClearRecordStore
+    from src.legacy_qt.live_monitor_app import LiveMonitorMainWindow
+    from src.core.roster import UserRosterStore
 
     app = QApplication.instance() or QApplication([])
     by_name = {o.name: o for o in all_operators}
@@ -405,7 +405,7 @@ def test_standalone_live_monitor_main_window(all_operators: list[OperatorStats],
 
 def test_orange_start_bright_squad_prep_detection_and_empty_slot_filtering() -> None:
     """Verify authentic bright-canvas Battle Prep (orange START anchor + empty '+' slots)."""
-    from src.live_monitor import detect_squad_prep_cards
+    from src.vision.live_monitor import detect_squad_prep_cards
 
     H, W = 528, 1024
     bgr = np.full((H, W, 3), (226, 229, 234), dtype=np.uint8)
@@ -442,7 +442,7 @@ def test_orange_start_bright_squad_prep_detection_and_empty_slot_filtering() -> 
 
 def test_single_process_capture_isolation_and_no_full_desktop(monkeypatch) -> None:
     """Verify full-display capture is disabled and occluded GPU windows are never grabbed."""
-    from src import live_monitor as lm
+    from src.vision import live_monitor as lm
 
     # 1. Zero hwnd / missing process NEVER falls back to full desktop grab
     assert lm.capture_window_bgr(0) is None
@@ -491,9 +491,9 @@ def test_adaptive_poll_interval_and_dialog_options(all_operators: list[OperatorS
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
-    from src.live_monitor import compute_adaptive_poll_interval
-    from src.loadout import build_all_loadouts
-    from src.map_viewer_ai_panel import LiveMonitorDialog
+    from src.vision.live_monitor import compute_adaptive_poll_interval
+    from src.operators.loadout import build_all_loadouts
+    from src.legacy_qt.map_viewer_ai_panel import LiveMonitorDialog
 
     assert compute_adaptive_poll_interval(ScreenKind.IN_BATTLE, idle_sec=0.0) == 3.0
     assert compute_adaptive_poll_interval(ScreenKind.ROSTER_LIST, idle_sec=0.0, had_events=True) == 0.35

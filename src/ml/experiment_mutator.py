@@ -17,12 +17,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from src.action_plan import (
+from src.sim.action_plan import (
     BattleActionPlan,
     MutationKind,
     compile_battle_action_plan,
 )
-from src.active_learner import (
+from src.ml.active_learner import (
     ActiveLearningController,
     RecommendedSquadMember,
     TilePlacementHint,
@@ -30,19 +30,19 @@ from src.active_learner import (
     create_manual_placement_hint,
     recommend_tile_placements,
 )
-from src.battle_sim import (
+from src.sim.battle_sim import (
     BattleSimResult,
     optimize_placements_with_simulator,
     simulate_stage_battle,
 )
-from src.clear_records import ClearRecord, ClearSquadMember
-from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
-from src.roster import UserRoster, resolve_operator_spec
-from src.squad_transformer import (
+from src.ml.clear_records import ClearRecord, ClearSquadMember
+from src.operators.loadout import LoadoutSimilarityEngine, OperatorLoadout
+from src.core.roster import UserRoster, resolve_operator_spec
+from src.ml.squad_transformer import (
     build_stage_physics_context,
     compute_loadout_stage_capabilities,
 )
-from src.stage import StageProfile, StageRepository
+from src.sim.stage import StageProfile, StageRepository
 
 
 @dataclass(frozen=True)

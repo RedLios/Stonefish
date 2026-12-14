@@ -29,10 +29,10 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.gui_search import OperatorSearchWidget
-from src.models import OperatorStats
-from src.similarity import OperatorLookupError
-from src.surface import SurfaceEngine, SurfaceMatch
+from src.legacy_qt.gui_search import OperatorSearchWidget
+from src.core.models import OperatorStats
+from src.operators.similarity import OperatorLookupError
+from src.operators.surface import SurfaceEngine, SurfaceMatch
 
 PROFESSION_KR: dict[str, str] = {
     "PIONEER": "뱅가드",

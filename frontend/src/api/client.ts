@@ -458,6 +458,10 @@ export interface PlacementHint {
   role_tag: string;
   is_token: boolean;
   token_name?: string;
+  token_index?: number;
+  token_total?: number;
+  uses_deploy_limit?: boolean;
+  owner_rc?: [number, number] | null;
   pre_deployed?: boolean;
   reason: string;
   base_range_cells: [number, number][];
@@ -497,7 +501,9 @@ export interface MinSpecResponse {
   gates?: SimplexGateEval[];
   total_spec_cost: number;
   sim_verified_stars: number;
-  members: RecommendedMember[];
+  max_squad_size?: number;
+  required_char_ids?: string[];
+  members: (RecommendedMember & { is_required?: boolean })[];
   placements: PlacementHint[];
 }
 
@@ -520,7 +526,9 @@ export interface PatternOnlyResponse {
   summary_kr: string;
   transferred_count: number;
   top_inferred_axes: [string, number][];
-  members: RecommendedMember[];
+  max_squad_size?: number;
+  required_char_ids?: string[];
+  members: (RecommendedMember & { is_required?: boolean })[];
   placements: PlacementHint[];
 }
 
@@ -592,6 +600,67 @@ export interface BattleOptimizeResponse {
   sim: BattleSimResult;
 }
 
+export interface EvolutionGenerationStat {
+  generation: number;
+  population_size: number;
+  evals_run: number;
+  cache_hits: number;
+  elapsed_sec: number;
+  best_cleared: boolean;
+  best_stars: number;
+  best_kills: number;
+  total_enemies: number;
+  best_leaks: number;
+  best_deaths: number;
+  best_duration_sec: number;
+  best_score: number;
+  top_elites_avg_kills: number;
+  cleared_count: number;
+  three_star_count: number;
+  unique_cleared_count: number;
+  unique_3star_count: number;
+}
+
+export interface TacticDifficultyAssessment {
+  difficulty_score: number;
+  grade: "TRIVIAL" | "EASY" | "NORMAL" | "HARD" | "EXTREME" | "IMPOSSIBLE";
+  label_kr: string;
+  threshold_count: number;
+  threshold_ratio: number;
+  threshold_reached: boolean;
+  threshold_gen: number | null;
+  first_clear_gen: number | null;
+  first_3star_gen: number | null;
+  gen0_cleared_count: number;
+  gen0_3star_count: number;
+  max_concurrent_cleared: number;
+  max_concurrent_3star: number;
+  peak_unique_cleared: number;
+  peak_unique_3star: number;
+  peak_3star_ratio: number;
+  peak_cleared_ratio: number;
+  stop_reason: string;
+  explanation_kr: string;
+}
+
+export interface BattleEvolutionResponse {
+  generations_run: number;
+  total_evals: number;
+  cache_hits: number;
+  elapsed_sec: number;
+  population_size: number;
+  elite_count: number;
+  offspring_per_elite: number;
+  stop_reason: string;
+  summary_kr: string;
+  difficulty: TacticDifficultyAssessment | null;
+  skill_timings: Record<string, string>;
+  retreat_policies: Record<string, string>;
+  history: EvolutionGenerationStat[];
+  placements: PlacementHint[];
+  sim: BattleSimResult;
+}
+
 export interface ActiveLearningQueryItem {
   query_id: string;
   stage_id: string;
@@ -634,6 +703,8 @@ export interface NextOpSuggestion {
   stage_gap_score: number;
   talent_synergy_score: number;
   spatial_synergy_score: number;
+  pattern_placement_score?: number;
+  recommended_motif_name?: string;
   neural_residual: number;
   synergy_reasons: string[];
   best_partner_name: string;
@@ -978,7 +1049,14 @@ export const api = {
     stageId: string,
     targetProb = 0.65,
     verifyWithSim = false,
-    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number }
+    opts?: {
+      grade?: number;
+      relicIds?: string[];
+      ingots?: number;
+      maxSquadSize?: number;
+      requiredOperators?: (string | { char_id: string; skill_slot: number })[];
+      fillDeployLimit?: boolean;
+    }
   ) =>
     requestJson<MinSpecResponse>("/api/recommend/min-spec", {
       method: "POST",
@@ -986,9 +1064,12 @@ export const api = {
         stage_id: stageId,
         target_prob: targetProb,
         verify_with_sim: verifyWithSim,
-        roguelike_grade: isOpts?.grade || 0,
-        roguelike_relic_ids: isOpts?.relicIds || [],
-        roguelike_ingots: isOpts?.ingots || 0,
+        roguelike_grade: opts?.grade || 0,
+        roguelike_relic_ids: opts?.relicIds || [],
+        roguelike_ingots: opts?.ingots || 0,
+        max_squad_size: opts?.maxSquadSize,
+        required_operators: opts?.requiredOperators || [],
+        fill_deploy_limit: opts?.fillDeployLimit ?? true,
       }),
     }),
   evaluateCustomSquad: (
@@ -1018,10 +1099,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  patternOnlyRecommend: (stageId: string, squadSize = 5) =>
+  patternOnlyRecommend: (
+    stageId: string,
+    squadSize = 5,
+    requiredOperators?: (string | { char_id: string; skill_slot: number })[]
+  ) =>
     requestJson<PatternOnlyResponse>("/api/recommend/pattern-only", {
       method: "POST",
-      body: JSON.stringify({ stage_id: stageId, squad_size: squadSize }),
+      body: JSON.stringify({
+        stage_id: stageId,
+        squad_size: squadSize,
+        required_operators: requiredOperators || [],
+      }),
     }),
   recommendCustomPlacements: (stageId: string, squad: string[]) =>
     requestJson<{ stage_id: string; placements: PlacementHint[] }>(
@@ -1033,9 +1122,25 @@ export const api = {
     ),
   runBattleSim: (
     stageId: string,
-    placements: { char_id: string; skill_slot?: number; row: number; col: number; direction: number }[],
+    placements: {
+      char_id: string;
+      skill_slot?: number;
+      row: number;
+      col: number;
+      direction: number;
+      is_token?: boolean;
+      token_name?: string;
+      token_index?: number;
+      token_total?: number;
+      role_tag?: string;
+      uses_deploy_limit?: boolean;
+      owner_rc?: [number, number] | null;
+      base_range_cells?: [number, number][];
+      skill_range_cells?: [number, number][];
+    }[],
     challengeMode = false,
-    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number }
+    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number },
+    respectInputOrder = false
   ) =>
     requestJson<BattleSimResult>("/api/sim/run", {
       method: "POST",
@@ -1043,6 +1148,7 @@ export const api = {
         stage_id: stageId,
         placements,
         challenge_mode: challengeMode,
+        respect_input_order: respectInputOrder,
         roguelike_grade: isOpts?.grade || 0,
         roguelike_relic_ids: isOpts?.relicIds || [],
         roguelike_ingots: isOpts?.ingots || 0,
@@ -1050,7 +1156,22 @@ export const api = {
     }),
   optimizeBattlePlacements: (
     stageId: string,
-    placements: { char_id: string; skill_slot?: number; row: number; col: number; direction: number }[],
+    placements: {
+      char_id: string;
+      skill_slot?: number;
+      row: number;
+      col: number;
+      direction: number;
+      is_token?: boolean;
+      token_name?: string;
+      token_index?: number;
+      token_total?: number;
+      role_tag?: string;
+      uses_deploy_limit?: boolean;
+      owner_rc?: [number, number] | null;
+      base_range_cells?: [number, number][];
+      skill_range_cells?: [number, number][];
+    }[],
     maxEvals = 24,
     isOpts?: { grade?: number; relicIds?: string[]; ingots?: number }
   ) =>
@@ -1063,6 +1184,45 @@ export const api = {
         roguelike_grade: isOpts?.grade || 0,
         roguelike_relic_ids: isOpts?.relicIds || [],
         roguelike_ingots: isOpts?.ingots || 0,
+      }),
+    }),
+  evolveBattlePlacements: (
+    stageId: string,
+    squad: { char_id: string; skill_slot?: number }[],
+    opts?: {
+      populationSize?: number;
+      eliteCount?: number;
+      offspringPerElite?: number;
+      maxGenerations?: number;
+      maximizeClears?: boolean;
+      targetClearRatio?: number;
+      plateauPatience?: number;
+      polishGenerations?: number;
+      challengeMode?: boolean;
+      seed?: number;
+      grade?: number;
+      relicIds?: string[];
+      ingots?: number;
+    }
+  ) =>
+    requestJson<BattleEvolutionResponse>("/api/sim/evolve", {
+      method: "POST",
+      body: JSON.stringify({
+        stage_id: stageId,
+        squad,
+        population_size: opts?.populationSize ?? 100,
+        elite_count: opts?.eliteCount ?? 10,
+        offspring_per_elite: opts?.offspringPerElite ?? 9,
+        max_generations: opts?.maxGenerations ?? 8,
+        maximize_clears: opts?.maximizeClears ?? true,
+        target_clear_ratio: opts?.targetClearRatio ?? 0.7,
+        plateau_patience: opts?.plateauPatience ?? 2,
+        polish_generations_after_3star: opts?.polishGenerations ?? 0,
+        challenge_mode: opts?.challengeMode ?? false,
+        seed: opts?.seed ?? 42,
+        roguelike_grade: opts?.grade || 0,
+        roguelike_relic_ids: opts?.relicIds || [],
+        roguelike_ingots: opts?.ingots || 0,
       }),
     }),
   activeLearningQueries: (stageId = "", topK = 5) =>

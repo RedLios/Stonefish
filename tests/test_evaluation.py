@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
-from src.evaluation import (
+from src.ml.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
+from src.ml.evaluation import (
     BaseRateModel,
     PopularityRanker,
     brier,
@@ -113,7 +113,7 @@ def test_outcome_accuracy_threshold_half():
 
 
 def test_build_stage_lookup_fallbacks():
-    from src.active_learner import build_stage_lookup
+    from src.ml.active_learner import build_stage_lookup
 
     prof = SimpleNamespace(stage_id="main_01", code="1-7")
 
@@ -134,8 +134,8 @@ def test_build_stage_lookup_fallbacks():
 
 def test_heavy_entries_smoke():
     """Smoke (heavy, needs artifacts/ + data/ from `python -m src.main sync`): Simplex + StageRecommender run one fold."""
-    from src.clear_records import ClearRecordStore
-    from src.evaluation import SimplexOutcomeModel, StageRecommenderRanker
+    from src.ml.clear_records import ClearRecordStore
+    from src.ml.evaluation import SimplexOutcomeModel, StageRecommenderRanker
 
     records, _ = ClearRecordStore().load_for_training()
     stages = sorted({r.stage_id for r in records})
@@ -153,7 +153,7 @@ def test_heavy_entries_smoke():
 def test_all_failed_records_are_insufficient():
     import json
 
-    from src.evaluation import report_to_jsonable
+    from src.ml.evaluation import report_to_jsonable
 
     recs = [_rec(f"s{i}", ["a", "b"], cleared=False) for i in range(3)]
     rep = run_scoreboard(recs, [BaseRateModel()], [PopularityRanker()])
@@ -164,7 +164,7 @@ def test_all_failed_records_are_insufficient():
 def test_empty_ranking_entry_is_flagged_not_nan():
     import json
 
-    from src.evaluation import report_to_jsonable
+    from src.ml.evaluation import report_to_jsonable
 
     class NoRank(PopularityRanker):
         name = "norank"
@@ -182,7 +182,7 @@ def test_empty_ranking_entry_is_flagged_not_nan():
 def test_report_json_maps_nan_to_null():
     import json
 
-    from src.evaluation import EntryResult, ScoreboardReport, report_to_jsonable
+    from src.ml.evaluation import EntryResult, ScoreboardReport, report_to_jsonable
 
     rep = ScoreboardReport(1, 2, 2, 10, False, "", [EntryResult("x", "outcome", 0, {"brier": float("nan")})])
     out = json.loads(json.dumps(report_to_jsonable(rep), allow_nan=False))
@@ -190,7 +190,7 @@ def test_report_json_maps_nan_to_null():
 
 
 def test_simplex_entry_forwards_contributor_weights(monkeypatch):
-    from src.evaluation import SimplexOutcomeModel
+    from src.ml.evaluation import SimplexOutcomeModel
 
     seen = {}
 
@@ -205,8 +205,8 @@ def test_simplex_entry_forwards_contributor_weights(monkeypatch):
         def __init__(self, *a):
             self.loadout_by_id = {}
 
-    import src.active_learner as al
-    import src.squad_transformer as st
+    import src.ml.active_learner as al
+    import src.ml.squad_transformer as st
 
     monkeypatch.setattr(st, "SimplexModelManager", FakeMgr)
     monkeypatch.setattr(al, "ActiveLearningController", FakeCtrl)

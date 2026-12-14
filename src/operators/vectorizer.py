@@ -9,7 +9,7 @@ Pipeline:
        combined cosine similarity equals the exact weighted average of per-group similarities.
 
 Usage:
-    python -m src.vectorizer
+    python -m src.operators.vectorizer
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from src.config import (
+from src.core.config import (
     ARTIFACTS_DIR,
     DATA_DIR,
     DEFAULT_GROUP_WEIGHTS,
@@ -38,10 +38,10 @@ from src.config import (
     STAT_GROUPS,
     VECTORS_ARTIFACT,
 )
-from src.loadout import save_loadout_vectors, vectorize_loadouts
-from src.models import ArtifactMetadata, OperatorStats
-from src.parser import parse_operators_from_cache
-from src.sync import load_lock
+from src.operators.loadout import save_loadout_vectors, vectorize_loadouts
+from src.core.models import ArtifactMetadata, OperatorStats
+from src.core.parser import parse_operators_from_cache
+from src.core.sync import load_lock
 
 
 @dataclass(frozen=True)
@@ -268,7 +268,7 @@ def load_artifacts(
     for path in (operators_path, vectors_path, metadata_path):
         if not path.exists():
             raise FileNotFoundError(
-                f"Artifact not found: {path}. Run `python -m src.vectorizer` first."
+                f"Artifact not found: {path}. Run `python -m src.operators.vectorizer` first."
             )
 
     raw_ops = json.loads(operators_path.read_text(encoding="utf-8"))

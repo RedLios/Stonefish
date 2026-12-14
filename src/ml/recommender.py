@@ -22,10 +22,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from src.clear_records import ClearRecord, ClearRecordStore
-from src.combat import evaluate_loadout_cycle
-from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
-from src.stage import StageProfile, StageRepository
+from src.ml.clear_records import ClearRecord, ClearRecordStore
+from src.operators.combat import evaluate_loadout_cycle
+from src.operators.loadout import LoadoutSimilarityEngine, OperatorLoadout
+from src.sim.stage import StageProfile, StageRepository
 
 
 @dataclass(frozen=True)
@@ -335,7 +335,7 @@ class StageRecommender:
         contributor_weights: dict[str, float] | None = None,
     ) -> tuple[np.ndarray, float, int, dict[int, list[str]]]:
         """Learn loadout affinity from actual trusted clear records (direct + substitute + cross-stage transfer)."""
-        from src.clear_records import sanitize_contributor_id
+        from src.ml.clear_records import sanitize_contributor_id
 
         bundle = self.loadout_engine.bundle
         n_lo = len(bundle.loadouts)

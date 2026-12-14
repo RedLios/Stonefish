@@ -22,8 +22,8 @@ from typing import Any
 
 import numpy as np
 
-from src.geometry import route_passes_cell
-from src.stage import (
+from src.core.geometry import route_passes_cell
+from src.sim.stage import (
     HAZARD_TILE_KEYS,
     StageEnemyEntry,
     StageProfile,
@@ -133,7 +133,7 @@ def compute_stage_danger_map(
     used_schedule = False
     if level_json is not None:
         try:
-            from src.battle_sim import extract_battle_schedule
+            from src.sim.battle_sim import extract_battle_schedule
 
             sched = extract_battle_schedule(stage, level_json)
             if sched.spawns and sched.routes:

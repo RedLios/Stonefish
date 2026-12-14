@@ -16,7 +16,7 @@ from typing import Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.clear_records import ClearPlacement, ClearSquadMember
+from src.ml.clear_records import ClearPlacement, ClearSquadMember
 
 ActionKind = Literal["deploy", "skill", "retreat", "speed_toggle", "pause_toggle", "wait"]
 MutationKind = Literal[

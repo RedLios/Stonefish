@@ -39,12 +39,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
-from src.danger_zone import CAMOUFLAGE_TILES, StageDangerMap, compute_stage_danger_map
-from src.geometry import DIR_VECTORS, route_passes_cell
-from src.loadout import OperatorLoadout
-from src.ranges import get_loadout_range_offsets, project_range_to_grid, resolve_token_deploy_spec
-from src.stage import (
+from src.core.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
+from src.sim.danger_zone import CAMOUFLAGE_TILES, StageDangerMap, compute_stage_danger_map
+from src.core.geometry import DIR_VECTORS, route_passes_cell
+from src.operators.loadout import OperatorLoadout
+from src.core.ranges import get_loadout_range_offsets, project_range_to_grid, resolve_token_deploy_spec
+from src.sim.stage import (
     BUFF_TILE_KEYS,
     HAZARD_TILE_KEYS,
     StageProfile,
@@ -53,9 +53,9 @@ from src.stage import (
 )
 
 if TYPE_CHECKING:
-    from src.active_learner import RecommendedSquadMember, TilePlacementHint
-    from src.loadout import LoadoutSimilarityEngine
-    from src.roster import UserRoster
+    from src.ml.active_learner import RecommendedSquadMember, TilePlacementHint
+    from src.operators.loadout import LoadoutSimilarityEngine
+    from src.core.roster import UserRoster
 
 ROLE_VOCAB: tuple[str, ...] = (
     "탱커",
@@ -74,7 +74,7 @@ BOARD_STATE_DIM = 6
 ACTION_FEAT_DIM = 10
 REL_PAIR_DIM = 6
 NUM_DIRS = 4
-MAX_RESIDUAL_DELTA = 4.0
+MAX_RESIDUAL_DELTA = 12.0
 
 
 @dataclass
@@ -1077,7 +1077,7 @@ class PlacementModelManager:
         map_ctx: StagePlacementMapContext,
         mem: RecommendedSquadMember,
     ) -> TilePlacementHint | None:
-        from src.active_learner import TilePlacementHint
+        from src.ml.active_learner import TilePlacementHint
 
         grid = map_ctx.stage.tile_grid
         rows, cols = map_ctx.rows, map_ctx.cols
@@ -1137,7 +1137,7 @@ class PlacementModelManager:
         pre_placed_hints: Sequence[TilePlacementHint] | None = None,
     ) -> list[ScoredPlacementBeam]:
         """Generate top-`beam_width` operator placements (Pass 1) via Autoregressive Cross-Attention Beam Search."""
-        from src.active_learner import TilePlacementHint
+        from src.ml.active_learner import TilePlacementHint
 
         if not members or not stage.tile_grid or not stage.tile_grid[0]:
             return []
@@ -1150,6 +1150,26 @@ class PlacementModelManager:
         eff_beam = max(1, int(beam_width))
         eff_res_weight = self.effective_residual_weight(stage.stage_id, residual_weight)
         use_neural_delta = eff_res_weight > 0.0
+
+        # Optional D4 motif-slot human placement prior (active whenever trained weights are active)
+        stage_motif_idx = None
+        pat_prior_tbl = None
+        if use_neural_delta:
+            try:
+                from src.ml.pattern_placement_prior import (
+                    get_default_pattern_placement_prior,
+                    index_stage_motif_slots,
+                )
+                from src.sim.map_patterns import MapPatternCodebook
+
+                pat_prior_tbl = get_default_pattern_placement_prior()
+                if pat_prior_tbl is not None and pat_prior_tbl.is_populated:
+                    cb = MapPatternCodebook.load()
+                    if cb is not None:
+                        stage_motif_idx = index_stage_motif_slots(cb, stage)
+            except Exception:
+                stage_motif_idx = None
+                pat_prior_tbl = None
 
         init_used: set[tuple[int, int]] = set()
         init_melee: set[tuple[int, int]] = set()
@@ -1270,6 +1290,11 @@ class PlacementModelManager:
                     )
                     priors_f64 = np.asarray([c.physics_score for c in cands], dtype=np.float64)
                     step_scores = priors_f64 + delta_t.double().cpu().numpy() * float(eff_res_weight)
+                    if pat_prior_tbl is not None and stage_motif_idx is not None:
+                        motif_bonus = pat_prior_tbl.score_candidates_for_placement(
+                            lo, stage_motif_idx, cands
+                        )
+                        step_scores = step_scores + motif_bonus * (2.2 * float(eff_res_weight))
                 else:
                     step_scores = np.asarray([c.physics_score for c in cands], dtype=np.float64)
 
@@ -1426,7 +1451,7 @@ class PlacementModelManager:
         seed: int = 42,
     ) -> list[list[TilePlacementHint]]:
         """Generate diverse self-play operator placement rollouts by stochastically sampling from Transformer logits."""
-        from src.active_learner import TilePlacementHint
+        from src.ml.active_learner import TilePlacementHint
 
         if not members or not stage.tile_grid or not stage.tile_grid[0] or n_samples <= 0:
             return []
@@ -1652,6 +1677,7 @@ class PlacementModelManager:
         epochs: int = 35,
         lr: float = 4e-3,
         weight_decay: float = 1e-2,
+        batch_size: int = 32,
         reset_before_train: bool = True,
         save_checkpoint: bool = True,
     ) -> PlacementTrainingSummary:
@@ -1848,68 +1874,81 @@ class PlacementModelManager:
         initial_loss = 0.0
         final_loss = 0.0
         n_epochs = max(1, int(epochs))
+        eff_bs = max(1, int(batch_size)) if batch_size and batch_size > 0 else len(prepared)
+        rng_np = np.random.default_rng(42)
 
         self.model.train()
         for ep in range(n_epochs):
-            optimizer.zero_grad()
-            # Encode each unique stage map once per epoch (huge speedup when multiple examples share a map!)
-            encoded_maps: dict[str, torch.Tensor] = {}
-            for sid, (tf, tcn, tc) in cached_map_tensors.items():
-                encoded_maps[sid] = self.model.encode_map(tf, tcn, tc).squeeze(0)
+            perm = rng_np.permutation(len(prepared)) if len(prepared) > eff_bs else np.arange(len(prepared))
+            ep_loss_sum = 0.0
+            ep_items = 0
 
-            total_loss = torch.tensor(0.0, device=self.device)
-            n_pol_steps = 0
+            for start in range(0, len(prepared), eff_bs):
+                batch_indices = perm[start : start + eff_bs]
+                batch_items = [prepared[int(bi)] for bi in batch_indices]
+                optimizer.zero_grad()
 
-            for pex in prepared:
-                h_tile = encoded_maps[pex.map_ctx.stage.stage_id]
-                h_squad = self.model.encode_squad(
-                    torch.from_numpy(pex.op_feats[None, :, :]).to(self.device)
-                ).squeeze(0)
+                # Encode only unique stage maps used by this minibatch
+                encoded_maps: dict[str, torch.Tensor] = {}
+                for pex in batch_items:
+                    sid = pex.map_ctx.stage.stage_id
+                    if sid not in encoded_maps:
+                        tf, tcn, tc = cached_map_tensors[sid]
+                        encoded_maps[sid] = self.model.encode_map(tf, tcn, tc).squeeze(0)
 
-                # 1) Policy Teacher-Forced Cross-Entropy Loss on expert 3★ steps
-                if pex.is_expert and pex.steps:
-                    ex_pol_loss = torch.tensor(0.0, device=self.device)
-                    ex_reg_loss = torch.tensor(0.0, device=self.device)
-                    for stp in pex.steps:
-                        logits, delta = self.model.score_step_candidates(
-                            h_tile,
-                            h_squad[stp.op_idx],
-                            torch.from_numpy(stp.board_state).to(self.device),
-                            torch.from_numpy(stp.cand_tile_indices).to(self.device),
-                            torch.from_numpy(stp.cand_dirs).to(self.device),
-                            torch.from_numpy(stp.cand_action_feats).to(self.device),
-                            torch.from_numpy(stp.cand_physics_priors).to(self.device),
+                batch_loss = torch.tensor(0.0, device=self.device)
+                for pex in batch_items:
+                    h_tile = encoded_maps[pex.map_ctx.stage.stage_id]
+                    h_squad = self.model.encode_squad(
+                        torch.from_numpy(pex.op_feats[None, :, :]).to(self.device)
+                    ).squeeze(0)
+
+                    # 1) Policy Teacher-Forced Cross-Entropy Loss on expert 3★ steps
+                    if pex.is_expert and pex.steps:
+                        ex_pol_loss = torch.tensor(0.0, device=self.device)
+                        ex_reg_loss = torch.tensor(0.0, device=self.device)
+                        for stp in pex.steps:
+                            logits, delta = self.model.score_step_candidates(
+                                h_tile,
+                                h_squad[stp.op_idx],
+                                torch.from_numpy(stp.board_state).to(self.device),
+                                torch.from_numpy(stp.cand_tile_indices).to(self.device),
+                                torch.from_numpy(stp.cand_dirs).to(self.device),
+                                torch.from_numpy(stp.cand_action_feats).to(self.device),
+                                torch.from_numpy(stp.cand_physics_priors).to(self.device),
+                            )
+                            tgt = torch.tensor(stp.target_cand_idx, dtype=torch.long, device=self.device)
+                            ex_pol_loss = ex_pol_loss + F.cross_entropy(logits.unsqueeze(0), tgt.unsqueeze(0))
+                            ex_reg_loss = ex_reg_loss + delta.pow(2).mean()
+                        batch_loss = batch_loss + (
+                            (ex_pol_loss / len(pex.steps)) * pex.policy_weight
+                            + 0.008 * (ex_reg_loss / len(pex.steps))
                         )
-                        tgt = torch.tensor(stp.target_cand_idx, dtype=torch.long, device=self.device)
-                        ex_pol_loss = ex_pol_loss + F.cross_entropy(logits.unsqueeze(0), tgt.unsqueeze(0))
-                        ex_reg_loss = ex_reg_loss + delta.pow(2).mean()
-                        n_pol_steps += 1
-                    total_loss = total_loss + (
-                        (ex_pol_loss / len(pex.steps)) * pex.policy_weight
-                        + 0.015 * (ex_reg_loss / len(pex.steps))
+
+                    # 2) Surrogate Value Head Loss (3★ BCE + normalized score MSE)
+                    clear_logit, norm_sc = self.model.predict_layout_value(
+                        h_tile,
+                        h_squad,
+                        torch.from_numpy(pex.final_board_state).to(self.device),
+                        torch.from_numpy(pex.placed_tile_indices).to(self.device),
+                        torch.from_numpy(pex.placed_dirs).to(self.device),
+                        torch.from_numpy(pex.placed_op_indices).to(self.device),
                     )
+                    c_tgt = torch.tensor(pex.clear_label, dtype=torch.float32, device=self.device)
+                    s_tgt = torch.tensor(pex.norm_score_target, dtype=torch.float32, device=self.device)
+                    val_loss = F.binary_cross_entropy_with_logits(clear_logit, c_tgt) + 2.0 * F.mse_loss(norm_sc, s_tgt)
+                    batch_loss = batch_loss + 0.55 * val_loss
 
-                # 2) Surrogate Value Head Loss (3★ BCE + normalized score MSE)
-                clear_logit, norm_sc = self.model.predict_layout_value(
-                    h_tile,
-                    h_squad,
-                    torch.from_numpy(pex.final_board_state).to(self.device),
-                    torch.from_numpy(pex.placed_tile_indices).to(self.device),
-                    torch.from_numpy(pex.placed_dirs).to(self.device),
-                    torch.from_numpy(pex.placed_op_indices).to(self.device),
-                )
-                c_tgt = torch.tensor(pex.clear_label, dtype=torch.float32, device=self.device)
-                s_tgt = torch.tensor(pex.norm_score_target, dtype=torch.float32, device=self.device)
-                val_loss = F.binary_cross_entropy_with_logits(clear_logit, c_tgt) + 2.0 * F.mse_loss(norm_sc, s_tgt)
-                total_loss = total_loss + 0.55 * val_loss
+                mean_b_loss = batch_loss / float(len(batch_items))
+                mean_b_loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.model.parameters(), 2.0)
+                optimizer.step()
 
-            total_loss = total_loss / float(len(prepared))
-            total_loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), 2.0)
-            optimizer.step()
+                ep_loss_sum += float(mean_b_loss.item()) * len(batch_items)
+                ep_items += len(batch_items)
+
             scheduler.step()
-
-            loss_val = float(total_loss.item())
+            loss_val = ep_loss_sum / max(1, ep_items)
             if ep == 0:
                 initial_loss = loss_val
             final_loss = loss_val
@@ -2072,8 +2111,8 @@ def distill_placement_examples_from_simulator(
     include_initial_negatives: bool = True,
 ) -> list[PlacementExample]:
     """Run simulator-guided optimization across cached stages to self-distill `(Stage, Squad -> Placement)` data."""
-    from src.active_learner import ActiveLearningController, recommend_tile_placements
-    from src.battle_sim import (
+    from src.ml.active_learner import ActiveLearningController, recommend_tile_placements
+    from src.sim.battle_sim import (
         apply_predefined_roster_overlay,
         compute_default_deploy_order,
         compute_sim_total_score,
@@ -2378,13 +2417,13 @@ def _build_predefined_members_and_hints(
     loadout_engine: LoadoutSimilarityEngine,
 ) -> tuple[list[TilePlacementHint], list[RecommendedSquadMember], UserRoster | None]:
     """Build exact fixed-spec `pre_hints` (pre-deployed) + `card_members` (deployable) for a predefined stage."""
-    from src.active_learner import (
+    from src.ml.active_learner import (
         RecommendedSquadMember,
         TilePlacementHint,
         _classify_unit_role,
         create_manual_placement_hint,
     )
-    from src.battle_sim import build_predefined_roster
+    from src.sim.battle_sim import build_predefined_roster
 
     pre_roster = build_predefined_roster(stage)
     by_cid_slot: dict[tuple[str, int], OperatorLoadout] = {
@@ -2457,7 +2496,7 @@ def collect_predefined_selfplay_examples(
     seed: int = 42,
 ) -> tuple[list[PlacementExample], list[PredefinedStageAudit], list[SelfPlayStageReport]]:
     """Screen predefined tutorial stages, run multi-rollout self-play + sim verification, and harvest balanced training data."""
-    from src.battle_sim import (
+    from src.sim.battle_sim import (
         compute_default_deploy_order,
         compute_sim_total_score,
         extract_battle_schedule,

@@ -6,9 +6,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from src.clear_records import ClearRecordStore
-from src.config import EXPERIMENT_QUEUE_FILE, SIM_VS_REAL_LOG_FILE
-from src.stage import StageRepository
+from src.ml.clear_records import ClearRecordStore
+from src.core.config import EXPERIMENT_QUEUE_FILE, SIM_VS_REAL_LOG_FILE
+from src.sim.stage import StageRepository
 
 
 def _cmd_adb_check(args: argparse.Namespace) -> int:
@@ -40,8 +40,8 @@ def _cmd_adb_check(args: argparse.Namespace) -> int:
 def _cmd_auto_run(args: argparse.Namespace) -> int:
     from addons.autoplay.auto_player import AutoPlayBudget, AutoPlayer
     from addons.autoplay.game_controller import AdbController, ControllerError, DryRunController
-    from src.battle_vision import BattleVision
-    from src.experiment_mutator import load_experiment_queue
+    from src.vision.battle_vision import BattleVision
+    from src.ml.experiment_mutator import load_experiment_queue
 
     queue_path = Path(args.queue) if args.queue else EXPERIMENT_QUEUE_FILE
     plans = load_experiment_queue(queue_path)

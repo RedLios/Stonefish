@@ -14,7 +14,13 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.models import OperatorStats
+from src.core.models import OperatorStats
+from src.core.text_search import (
+    CHOSUNG_LIST as _CHOSUNG_LIST,
+    CHOSUNG_SET as _CHOSUNG_SET,
+    extract_chosung,
+    is_chosung_query,
+)
 
 PROFESSION_KR: dict[str, str] = {
     "PIONEER": "뱅가드",
@@ -26,30 +32,6 @@ PROFESSION_KR: dict[str, str] = {
     "SUPPORT": "서포터",
     "SPECIAL": "스페셜리스트",
 }
-
-_CHOSUNG_LIST = (
-    "ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ", "ㅂ", "ㅃ",
-    "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅉ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
-)
-_CHOSUNG_SET = frozenset(_CHOSUNG_LIST)
-
-
-def extract_chosung(text: str) -> str:
-    """Extract Korean initial consonants (초성) from Hangul syllables; keep other chars lowercased."""
-    out: list[str] = []
-    for ch in text:
-        code = ord(ch)
-        if 0xAC00 <= code <= 0xD7A3:
-            idx = (code - 0xAC00) // 588
-            out.append(_CHOSUNG_LIST[idx])
-        elif not ch.isspace():
-            out.append(ch.lower())
-    return "".join(out)
-
-
-def is_chosung_query(query: str) -> bool:
-    stripped = "".join(ch for ch in query if not ch.isspace())
-    return bool(stripped) and all(ch in _CHOSUNG_SET for ch in stripped)
 
 
 def format_operator_label(op: OperatorStats) -> str:

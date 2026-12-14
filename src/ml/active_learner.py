@@ -20,24 +20,24 @@ from typing import Sequence
 
 import numpy as np
 
-from src.clear_records import ClearRecord, ClearSquadMember
-from src.danger_zone import StageDangerMap, compute_stage_danger_map
-from src.geometry import DIR_VECTORS, route_passes_cell
-from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
-from src.placement_transformer import PlacementModelManager, get_default_placement_manager
-from src.map_patterns import (
+from src.ml.clear_records import ClearRecord, ClearSquadMember
+from src.sim.danger_zone import StageDangerMap, compute_stage_danger_map
+from src.core.geometry import DIR_VECTORS, route_passes_cell
+from src.operators.loadout import LoadoutSimilarityEngine, OperatorLoadout
+from src.ml.placement_transformer import PlacementModelManager, get_default_placement_manager
+from src.sim.map_patterns import (
     MapPatternCodebook,
     MapPatternReconstruction,
     transfer_clear_affinity_from_patterns,
 )
-from src.ranges import (
+from src.core.ranges import (
     TokenDeploySpec,
     get_loadout_range_offsets,
     project_range_to_grid,
     resolve_token_deploy_spec,
 )
-from src.roster import EffectiveOperatorSpec, UserRoster, resolve_operator_spec
-from src.squad_transformer import (
+from src.core.roster import EffectiveOperatorSpec, UserRoster, resolve_operator_spec
+from src.ml.squad_transformer import (
     CAP_AXIS_KR,
     CAP_AXIS_NAMES,
     CAP_DIM,
@@ -49,7 +49,7 @@ from src.squad_transformer import (
     build_stage_physics_context,
     compute_loadout_stage_capabilities,
 )
-from src.stage import (
+from src.sim.stage import (
     BUFF_TILE_KEYS,
     HAZARD_TILE_KEYS,
     StageEnemyEntry,
@@ -406,7 +406,7 @@ class ActiveLearningController:
         mc_samples: int = 4,
     ) -> MinSpecRecommendation:
         """Build exact fixed story squad & run simulator-guided placement search for predefined stages."""
-        from src.battle_sim import (
+        from src.sim.battle_sim import (
             build_predefined_roster,
             compute_default_deploy_order,
             optimize_placements_with_simulator,
@@ -430,7 +430,7 @@ class ActiveLearningController:
         for pu in src_units:
             lo = lo_by_cs.get((pu.char_id, pu.skill_slot)) or lo_by_c.get(pu.char_id)
             if lo is None:
-                from src.loadout import resolve_story_operator_loadout
+                from src.operators.loadout import resolve_story_operator_loadout
 
                 lo = resolve_story_operator_loadout(pu.char_id, pu.skill_slot)
             if lo is None:
@@ -542,6 +542,7 @@ class ActiveLearningController:
         mc_samples: int = 6,
         fill_deploy_limit: bool = True,
         verify_with_sim: bool = True,
+        required_loadouts: Sequence[OperatorLoadout] | None = None,
     ) -> MinSpecRecommendation:
         """Recommend a stage-clearing squad & tile layout.
 
@@ -685,11 +686,39 @@ class ActiveLearningController:
 
         role_by_lid: dict[str, str] = {u.loadout_id: _classify_unit_role(u.loadout) for u in shortlist}
 
-        # --- Phase 1: Role-balanced & bottleneck-focused greedy construction ---
+        # Pre-commit user-requested required operators (never pruned or substituted!)
+        locked_char_ids: set[str] = set()
         cur_eval: SquadSimplexEvaluation | None = None
-        for step_idx in range(limit):
-            if len(chosen) >= limit:
-                break
+        if required_loadouts:
+            by_lid_all: dict[str, CandidateUnit] = {u.loadout_id: u for u in all_units}
+            for req_lo in required_loadouts:
+                if len(chosen) >= limit:
+                    break
+                cid = req_lo.operator.char_id
+                if cid in used_chars:
+                    continue
+                cand_u = by_lid_all.get(req_lo.loadout_id)
+                if cand_u is None:
+                    sp_req = resolve_operator_spec(req_lo.operator, active_roster)
+                    if not sp_req.available:
+                        sp_req = resolve_operator_spec(req_lo.operator, UserRoster())
+                    cap_req = compute_loadout_stage_capabilities(req_lo, stage, sp_req)
+                    cand_u = CandidateUnit(loadout=req_lo, spec=sp_req, cap_vec=cap_req)
+                role_tag_req = _classify_unit_role(cand_u.loadout)
+                role_by_lid[cand_u.loadout_id] = role_tag_req
+                _commit_unit(cand_u)
+                locked_char_ids.add(cid)
+                # Satisfy one matching role slot from `role_plan` so remaining picks complement locked ops
+                if role_tag_req in role_plan:
+                    role_plan.remove(role_tag_req)
+            if chosen:
+                cur_eval = self.model_manager.evaluate_squad(
+                    ctx, np.stack([u.cap_vec for u in chosen], axis=0), mc_samples=1
+                )
+
+        # --- Phase 1: Role-balanced & bottleneck-focused greedy construction ---
+        plan_cursor = 0
+        while len(chosen) < limit:
             if (
                 not fill_deploy_limit
                 and cur_eval is not None
@@ -707,7 +736,8 @@ class ActiveLearningController:
                 for m in active_gates:
                     deficits[m] = max(0.10, float(ctx.gate_demand[m]))
 
-            desired_role = role_plan[step_idx] if step_idx < len(role_plan) else ""
+            desired_role = role_plan[plan_cursor] if plan_cursor < len(role_plan) else ""
+            plan_cursor += 1
             eligible = [u for u in shortlist if _can_fit(u)]
             if not eligible:
                 break
@@ -796,6 +826,8 @@ class ActiveLearningController:
                 changed = False
                 order = sorted(range(len(chosen)), key=lambda i: chosen[i].objective_cost(eval_cost_mode), reverse=True)
                 for idx in order:
+                    if chosen[idx].char_id in locked_char_ids:
+                        continue
                     trial = [u for j, u in enumerate(chosen) if j != idx]
                     ev = self.model_manager.evaluate_squad(
                         ctx, np.stack([u.cap_vec for u in trial], axis=0), mc_samples=1
@@ -811,6 +843,8 @@ class ActiveLearningController:
             cheaper_pool = sorted(shortlist, key=lambda u: u.objective_cost(eval_cost_mode))
             for i in range(len(chosen)):
                 cur_u = chosen[i]
+                if cur_u.char_id in locked_char_ids:
+                    continue
                 cur_c = cur_u.objective_cost(eval_cost_mode)
                 cur_role = role_by_lid.get(cur_u.loadout_id, "")
                 cur_tk = _tile_kind(cur_u)
@@ -877,7 +911,7 @@ class ActiveLearningController:
         # Fast simulator verification & tactical refinement when local level JSON is available
         if verify_with_sim and fill_deploy_limit and placements:
             try:
-                from src.battle_sim import (
+                from src.sim.battle_sim import (
                     compute_default_deploy_order,
                     optimize_placements_with_simulator,
                     simulate_stage_battle,
@@ -912,6 +946,138 @@ class ActiveLearningController:
                             retreat_policies = dict(opt.retreat_policies)
                             skill_timings = dict(opt.skill_timings)
                             redeploy_targets = dict(opt.redeploy_targets)
+
+                    # Fallback 1: if pure_spec/cost-penalized squad failed 3★ in sim, retry with comfort_full
+                    if sim_verified_stars < 3 and cost_mode != "comfort_full":
+                        alt_rec = self.find_min_spec_squad(
+                            stage,
+                            roster=active_roster,
+                            target_prob=target_prob,
+                            max_squad_size=max_squad_size,
+                            max_rarity=max_rarity,
+                            cost_mode="comfort_full",
+                            mc_samples=mc_samples,
+                            fill_deploy_limit=fill_deploy_limit,
+                            verify_with_sim=True,
+                            required_loadouts=required_loadouts,
+                        )
+                        if alt_rec.sim_verified_stars > sim_verified_stars:
+                            return alt_rec
+
+                    # Fallback 2: for tight low-man challenges (<=4 ops) still below 3★, search sim-verified partner swaps
+                    if sim_verified_stars < 3 and 1 <= len(chosen) <= 4:
+                        unlocked_slots = [
+                            i for i, u in enumerate(chosen) if u.char_id not in locked_char_ids
+                        ]
+                        if unlocked_slots:
+                            comfort_pool = self._select_shortlist(
+                                ctx, all_units, max_rarity=max_rarity, cost_mode="comfort_full"
+                            )
+                            used_now = {u.char_id for u in chosen}
+                            # Deduplicate pool by char_id, keeping highest-scoring loadout per operator
+                            best_by_char: dict[str, tuple[float, CandidateUnit]] = {}
+                            for cu in comfort_pool:
+                                if cu.char_id in used_now:
+                                    continue
+                                raw_sc = float(
+                                    np.dot((cu.cap_vec @ w_phys.T) / tau_phys, ctx.gate_demand + 0.15)
+                                )
+                                prev = best_by_char.get(cu.char_id)
+                                if prev is None or raw_sc > prev[0]:
+                                    best_by_char[cu.char_id] = (raw_sc, cu)
+
+                            ranked_alts = [
+                                cu
+                                for _, cu in sorted(
+                                    best_by_char.values(), key=lambda x: x[0], reverse=True
+                                )
+                            ]
+
+                            # Prefer swapping the lowest-power unlocked slot first
+                            unlocked_slots.sort(
+                                key=lambda idx: float(
+                                    np.dot(
+                                        (chosen[idx].cap_vec @ w_phys.T) / tau_phys,
+                                        ctx.gate_demand + 0.15,
+                                    )
+                                )
+                            )
+                            tried = 0
+                            for slot_idx in unlocked_slots:
+                                if sim_verified_stars >= 3 or tried >= 6:
+                                    break
+                                other_units = [u for j, u in enumerate(chosen) if j != slot_idx]
+                                need_melee = (melee_only_cap + all_tile_cap) >= 1 and not any(
+                                    _tile_kind(u) in ("MELEE", "FLEX") for u in other_units
+                                )
+                                slot_alts = sorted(
+                                    ranked_alts,
+                                    key=lambda cu: (
+                                        1 if (need_melee and _tile_kind(cu) in ("MELEE", "FLEX")) else 0,
+                                        float(cu.loadout.features.get("self_sustain", 0.0))
+                                        + 0.4 * float(cu.loadout.features.get("block_score", 0.0)),
+                                        float(
+                                            np.dot(
+                                                (cu.cap_vec @ w_phys.T) / tau_phys,
+                                                ctx.gate_demand + 0.15,
+                                            )
+                                        ),
+                                    ),
+                                    reverse=True,
+                                )
+                                for alt_u in slot_alts[:6]:
+                                    if tried >= 6:
+                                        break
+                                    tk_alt = _tile_kind(alt_u)
+                                    if tk_alt == "MELEE" and (melee_only_cap + all_tile_cap) < 1:
+                                        continue
+                                    if tk_alt == "RANGED" and (ranged_only_cap + all_tile_cap) < 1:
+                                        continue
+                                    tried += 1
+                                    cand_chosen = list(chosen)
+                                    cand_chosen[slot_idx] = alt_u
+                                    cand_eval = self.model_manager.evaluate_squad(
+                                        ctx,
+                                        np.stack([u.cap_vec for u in cand_chosen], axis=0),
+                                        mc_samples=mc_samples,
+                                    )
+                                    cand_members = self._build_member_summaries(
+                                        ctx, cand_chosen, cand_eval, cost_mode=eval_cost_mode
+                                    )
+                                    cand_pl = recommend_tile_placements(
+                                        stage,
+                                        cand_members,
+                                        placement_model=self.placement_model_manager,
+                                        beam_width=(
+                                            3
+                                            if self.placement_model_manager.is_stage_supported(
+                                                stage.stage_id
+                                            )
+                                            else 1
+                                        ),
+                                    )
+                                    cand_pl = compute_default_deploy_order(
+                                        stage, cand_pl, level_json=lvl_json, roster=active_roster
+                                    )
+                                    cand_opt = optimize_placements_with_simulator(
+                                        stage,
+                                        cand_pl,
+                                        level_json=lvl_json,
+                                        roster=active_roster,
+                                        max_evals=18,
+                                        placement_model=self.placement_model_manager,
+                                    )
+                                    if int(cand_opt.final_stars) > sim_verified_stars:
+                                        chosen = cand_chosen
+                                        final_eval = cand_eval
+                                        members = cand_members
+                                        placements = cand_opt.placements
+                                        sim_verified_stars = int(cand_opt.final_stars)
+                                        retreat_policies = dict(cand_opt.retreat_policies)
+                                        skill_timings = dict(cand_opt.skill_timings)
+                                        redeploy_targets = dict(cand_opt.redeploy_targets)
+                                        if sim_verified_stars >= 3:
+                                            break
             except Exception:
                 pass
 
@@ -943,7 +1109,7 @@ class ActiveLearningController:
         """Evaluate any arbitrary user squad on a stage using the trained Transformer."""
         ctx = build_stage_physics_context(stage)
         units: list[CandidateUnit] = []
-        from src.roster import RosterEntry
+        from src.core.roster import RosterEntry
 
         for sm in squad_members:
             lo = self._loadout_by_id.get(sm.loadout_id)
@@ -1979,6 +2145,7 @@ def infer_squad_from_patterns(
     roster: UserRoster | None = None,
     squad_size: int = 5,
     max_rarity: int | None = None,
+    required_loadouts: Sequence[OperatorLoadout] | None = None,
 ) -> PatternInferredRecommendation:
     """Infer a suitable squad & placements for an unseen map purely from 3x3 + 4x3 VQ tile patterns."""
     active_roster = roster or UserRoster()
@@ -2012,7 +2179,7 @@ def infer_squad_from_patterns(
     scored_units.sort(key=lambda pair: pair[0], reverse=True)
 
     # Greedily compose a balanced squad covering the map's top spatial needs (no duplicate operators)
-    target_k = min(squad_size, virt_stage.character_limit, 8)
+    target_k = max(1, min(12, int(squad_size)))
     chosen: list[CandidateUnit] = []
     used_chars: set[str] = set()
     used_roles: dict[str, int] = {}
@@ -2029,6 +2196,25 @@ def infer_squad_from_patterns(
         desired_roles.append("대공/원딜")
         desired_roles.append("힐러")
     desired_roles.append("원거리/마딜" if t.ranged_ratio >= 0.45 else "근거리/딜러")
+
+    # Pre-commit user-requested required operators first
+    if required_loadouts:
+        for req_lo in required_loadouts:
+            if len(chosen) >= target_k:
+                break
+            cid = req_lo.operator.char_id
+            if cid in used_chars:
+                continue
+            sp_req = resolve_operator_spec(req_lo.operator, active_roster)
+            if not sp_req.available:
+                sp_req = resolve_operator_spec(req_lo.operator, UserRoster())
+            cap_req = compute_loadout_stage_capabilities(req_lo, virt_stage, sp_req)
+            chosen.append(CandidateUnit(loadout=req_lo, spec=sp_req, cap_vec=cap_req))
+            used_chars.add(cid)
+            r_req = _classify_unit_role(req_lo)
+            used_roles[r_req] = used_roles.get(r_req, 0) + 1
+            if r_req in desired_roles:
+                desired_roles.remove(r_req)
 
     # Pass 1: fill geometry-dictated essential roles with top pattern-aligned units
     for role in desired_roles:

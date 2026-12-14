@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.stage import StageRoutePreview
+from src.sim.stage import StageRoutePreview
 
 DIR_VECTORS: tuple[tuple[float, float], ...] = ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0))
 

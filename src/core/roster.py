@@ -13,8 +13,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config import USER_ROSTER_FILE
-from src.models import OperatorStats
+from src.core.config import USER_ROSTER_FILE
+from src.core.models import OperatorStats
 
 
 class RosterEntry(BaseModel):

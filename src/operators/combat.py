@@ -581,7 +581,7 @@ def evaluate_token_for_loadout(
     char_id = str(getattr(op, "char_id", "") or "")
 
     # Check Layer 3 declarative override registry (lazy import to avoid circular import)
-    from src.skill_overrides import SKILL_SPECIAL_OVERRIDES
+    from src.operators.skill_overrides import SKILL_SPECIAL_OVERRIDES
 
     override = (
         SKILL_SPECIAL_OVERRIDES.get(selected_skill.skill_id)
@@ -907,7 +907,7 @@ def evaluate_operator_with_skill(
             hit_scratch_floor=scratch,
         )
 
-    from src.skill_overrides import SKILL_SPECIAL_OVERRIDES
+    from src.operators.skill_overrides import SKILL_SPECIAL_OVERRIDES
 
     m = selected_skill.modifiers
     override = SKILL_SPECIAL_OVERRIDES.get(selected_skill.skill_id)
@@ -1430,7 +1430,7 @@ def evaluate_loadout_cycle(
             )
         )
 
-    from src.skill_overrides import SKILL_SPECIAL_OVERRIDES
+    from src.operators.skill_overrides import SKILL_SPECIAL_OVERRIDES
 
     override = SKILL_SPECIAL_OVERRIDES.get(selected_skill.skill_id)
     dur_override = (

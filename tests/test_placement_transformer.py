@@ -7,17 +7,17 @@ from pathlib import Path
 
 import numpy as np
 
-from src.active_learner import (
+from src.ml.active_learner import (
     ActiveLearningController,
     RecommendedSquadMember,
     can_place_loadout_on_cell,
     recommend_tile_placements,
 )
-from src.battle_sim import compute_default_deploy_order, optimize_placements_with_simulator
-from src.config import ARTIFACTS_DIR
-from src.danger_zone import StageDangerMap, compute_stage_danger_map
-from src.loadout import LoadoutSimilarityEngine
-from src.placement_transformer import (
+from src.sim.battle_sim import compute_default_deploy_order, optimize_placements_with_simulator
+from src.core.config import ARTIFACTS_DIR
+from src.sim.danger_zone import StageDangerMap, compute_stage_danger_map
+from src.operators.loadout import LoadoutSimilarityEngine
+from src.ml.placement_transformer import (
     PlacementModelManager,
     audit_predefined_tutorial_stage,
     collect_predefined_selfplay_examples,
@@ -25,7 +25,7 @@ from src.placement_transformer import (
     load_placement_examples,
     save_placement_examples,
 )
-from src.stage import StageRepository
+from src.sim.stage import StageRepository
 
 
 def _build_sample_members(engine: LoadoutSimilarityEngine) -> list[RecommendedSquadMember]:

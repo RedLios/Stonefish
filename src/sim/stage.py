@@ -18,15 +18,15 @@ import numpy as np
 import requests
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config import DATA_DIR, LOCK_FILE, MAP_CACHE_DIR, MAP_IMAGE_BASE_URL
-from src.parser import clean_rich_text
-from src.roguelike import (
+from src.core.config import DATA_DIR, LOCK_FILE, MAP_CACHE_DIR, MAP_IMAGE_BASE_URL
+from src.core.parser import clean_rich_text
+from src.roguelike.roguelike import (
     RoguelikeDifficultyMod,
     RoguelikeStageInfo,
     RoguelikeTable,
     apply_roguelike_scaling_to_profile,
 )
-from src.sync import load_lock
+from src.core.sync import load_lock
 
 REQUEST_TIMEOUT = 45
 
