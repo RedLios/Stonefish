@@ -491,15 +491,23 @@ class RoguelikeDraftCopilot:
                 )
             )
 
-        # Rank by clear probability gain + bottleneck relief + gentle Hope-efficiency tie-break
-        candidates.sort(
-            key=lambda c: (
-                c.delta_clear_prob + 0.25 * c.bottleneck_gain + 0.08 * min(0.30, c.value_per_hope),
-                c.new_clear_prob,
-                -c.hope_cost,
-            ),
-            reverse=True,
-        )
+        # Rank by clear probability gain + bottleneck relief + Hope-efficiency tie-break.
+        # In Integrated Strategies, E2 PROMOTE upgrades an operator in-place (0 extra squad/deploy
+        # slots while unlocking E2 talent & S3), so positive-gain promotions receive a deploy-slot
+        # efficiency multiplier relative to adding a new E1 body.
+        slot_mult = 1.0 + min(0.60, 1.5 / max(2, len(base_cid_order)))
+
+        def _rank_key(c: DraftPickCandidate) -> tuple[float, float, int]:
+            base_score = (
+                c.delta_clear_prob
+                + 0.25 * c.bottleneck_gain
+                + 0.08 * min(0.30, c.value_per_hope)
+            )
+            if c.action == "PROMOTE" and base_score > 0.0:
+                base_score *= slot_mult
+            return (base_score, c.new_clear_prob, -c.hope_cost)
+
+        candidates.sort(key=_rank_key, reverse=True)
 
         return DraftRecommendationResult(
             topic_id=topic_id,

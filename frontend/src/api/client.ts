@@ -889,12 +889,6 @@ export const api = {
   },
   operatorDetail: (query: string) =>
     requestJson<OperatorDetail>(`/api/operators/${encodeURIComponent(query)}`),
-  similarLoadouts: (query: string, skill?: number, topK = 12) => {
-    const sk = skill !== undefined ? `&skill=${skill}` : "";
-    return requestJson<SimilarLoadoutsResponse>(
-      `/api/loadout/similar?query=${encodeURIComponent(query)}${sk}&top_k=${topK}`
-    );
-  },
   similarLoadoutsPost: (payload: {
     query: string;
     skill_slot?: number;

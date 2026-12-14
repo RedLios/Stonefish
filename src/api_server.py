@@ -19,8 +19,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-import cv2
-
 from src.active_learner import (
     ActiveLearningController,
     RecommendedSquadMember,
@@ -42,12 +40,6 @@ from src.config import (
 )
 from src.copilot import export_copilot, parse_copilot
 from src.danger_zone import compute_stage_danger_map
-from src.live_monitor import (
-    SCREEN_KIND_KR,
-    LiveMonitorSession,
-    capture_process_window,
-    list_visible_windows,
-)
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.map_patterns import MapPatternCodebook, get_or_build_pattern_codebook
 from src.operator_names import NAMES_ARTIFACT, OperatorNameIndex, build_operator_names
@@ -58,12 +50,6 @@ from src.roguelike import (
 )
 from src.roguelike_copilot import DraftSquadMember, RoguelikeDraftCopilot
 from src.roster import RosterEntry, UserRoster, UserRosterStore, resolve_operator_spec
-from src.roster_scanner import (
-    ScannedRosterItem,
-    apply_scanned_roster,
-    list_unscanned_operators,
-    scan_roster_images,
-)
 from src.stage import StageProfile, StageRepository
 from src.surface import SurfaceEngine
 from src.synergy_transformer import SynergyModelManager
@@ -215,7 +201,7 @@ class StonefishApiService:
         self._roguelike_copilot: RoguelikeDraftCopilot | None = None
         self._name_index: OperatorNameIndex | None = None
         self._stage_list_cache: list[Any] | None = None
-        self._monitor_session: LiveMonitorSession | None = None
+        self._monitor_session: Any | None = None
         self._monitor_drafts: list[Any] = []
         self._monitor_scanned_ids: set[str] = set()
 
@@ -1926,6 +1912,8 @@ class StonefishApiService:
                 paths.append(fp)
             if not paths:
                 raise ValueError("디코딩 가능한 이미지가 없습니다.")
+            from src.roster_scanner import scan_roster_images
+
             res = scan_roster_images(paths, ops)
 
         return {
@@ -1958,6 +1946,8 @@ class StonefishApiService:
         }
 
     def apply_scanned_roster_items(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from src.roster_scanner import ScannedRosterItem, apply_scanned_roster
+
         raw_items = payload.get("items") or []
         replace_owned = bool(payload.get("replace_owned", False))
         enable_restrict = bool(payload.get("enable_restrict", False))
@@ -2153,9 +2143,11 @@ class StonefishApiService:
         }
 
     # ------------------------------------------------------------------ 7. Live Monitor (Read-Only Window Capture)
-    def _ensure_monitor_session(self) -> LiveMonitorSession:
+    def _ensure_monitor_session(self) -> Any:
         with self._lock:
             if self._monitor_session is None:
+                from src.live_monitor import LiveMonitorSession
+
                 ops = self._all_operators_list()
                 roster = self._roster_store.load()
                 stage_map = {
@@ -2168,6 +2160,14 @@ class StonefishApiService:
             return self._monitor_session
 
     def list_monitor_windows(self) -> dict[str, Any]:
+        try:
+            from src.live_monitor import list_visible_windows
+        except ImportError as exc:
+            return {
+                "windows": [],
+                "available": False,
+                "reason": f"라이브 모니터 선택 의존성(opencv-python / pillow)이 설치되지 않았습니다: {exc}",
+            }
         wins = list_visible_windows()
         return {
             "windows": [
@@ -2201,6 +2201,9 @@ class StonefishApiService:
         }
 
     def capture_monitor_once(self, payload: dict[str, Any]) -> dict[str, Any]:
+        import cv2
+        from src.live_monitor import SCREEN_KIND_KR, capture_process_window
+
         hwnd = int(payload.get("hwnd") or 0)
         if hwnd <= 0:
             raise ValueError("캡처할 창(hwnd)을 선택하세요.")
@@ -2327,16 +2330,59 @@ class StonefishApiService:
     def list_monitor_unscanned(self, *, exclude_owned: bool = True) -> dict[str, Any]:
         ops = self._all_operators_list()
         roster = self._roster_store.load()
-        unscanned = list_unscanned_operators(
-            ops,
-            self._monitor_scanned_ids,
-            roster=roster,
-            exclude_already_in_roster=exclude_owned,
-        )
+        try:
+            from src.roster_scanner import list_unscanned_operators
+
+            unscanned = list_unscanned_operators(
+                ops,
+                self._monitor_scanned_ids,
+                roster=roster,
+                exclude_already_in_roster=exclude_owned,
+            )
+        except ImportError:
+            unscanned = [
+                o
+                for o in ops
+                if o.char_id not in self._monitor_scanned_ids
+                and not (
+                    exclude_owned
+                    and roster.entries.get(o.char_id) is not None
+                    and roster.entries[o.char_id].owned
+                )
+            ]
         return {
             "total": len(unscanned),
             "items": [self._serialize_operator(o, full=False) for o in unscanned[:120]],
         }
+
+
+_MAX_POST_BODY_BYTES = 32 * 1024 * 1024  # 32 MiB cap for base64 roster scans
+
+
+def _is_allowed_origin(origin: str) -> bool:
+    """Allow only loopback web origins and Electron local file:// origins."""
+    val = origin.strip()
+    if not val:
+        return True
+    if val == "null" or val.startswith("file://"):
+        return True
+    try:
+        parsed = urllib.parse.urlparse(val)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    return (parsed.hostname or "").lower() in ("localhost", "127.0.0.1", "::1")
+
+
+def _status_for_exception(exc: Exception) -> HTTPStatus:
+    if isinstance(exc, FileNotFoundError):
+        return HTTPStatus.NOT_FOUND
+    if isinstance(exc, ImportError):
+        return HTTPStatus.NOT_IMPLEMENTED
+    if isinstance(exc, (ValueError, KeyError, LookupError, TypeError)):
+        return HTTPStatus.BAD_REQUEST
+    return HTTPStatus.INTERNAL_SERVER_ERROR
 
 
 def create_api_server(
@@ -2352,8 +2398,24 @@ def create_api_server(
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
+        def _origin(self) -> str:
+            return str(self.headers.get("Origin") or "").strip()
+
+        def _reject_disallowed_origin(self) -> bool:
+            origin = self._origin()
+            if origin and not _is_allowed_origin(origin):
+                self._send_json(
+                    {"error": f"Disallowed Origin: {origin}"},
+                    HTTPStatus.FORBIDDEN,
+                )
+                return True
+            return False
+
         def _send_cors(self) -> None:
-            self.send_header("Access-Control-Allow-Origin", "*")
+            origin = self._origin()
+            if origin and _is_allowed_origin(origin):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
@@ -2367,11 +2429,15 @@ def create_api_server(
             self.wfile.write(body)
 
         def do_OPTIONS(self) -> None:  # noqa: N802
+            if self._reject_disallowed_origin():
+                return
             self.send_response(HTTPStatus.NO_CONTENT)
             self._send_cors()
             self.end_headers()
 
         def do_DELETE(self) -> None:  # noqa: N802
+            if self._reject_disallowed_origin():
+                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             try:
@@ -2381,9 +2447,11 @@ def create_api_server(
                 else:
                     self._send_json({"error": f"Unknown DELETE endpoint: {path}"}, HTTPStatus.NOT_FOUND)
             except Exception as exc:
-                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                self._send_json({"error": str(exc)}, _status_for_exception(exc))
 
         def do_GET(self) -> None:  # noqa: N802
+            if self._reject_disallowed_origin():
+                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             qs = urllib.parse.parse_qs(parsed.query)
@@ -2507,12 +2575,28 @@ def create_api_server(
                 else:
                     self._send_json({"error": f"Unknown endpoint: {path}"}, HTTPStatus.NOT_FOUND)
             except Exception as exc:
-                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                self._send_json({"error": str(exc)}, _status_for_exception(exc))
 
         def do_POST(self) -> None:  # noqa: N802
+            if self._reject_disallowed_origin():
+                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
-            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw_len = self.headers.get("Content-Length", "0") or "0"
+            try:
+                length = int(raw_len)
+            except ValueError:
+                self._send_json({"error": "Invalid Content-Length header"}, HTTPStatus.BAD_REQUEST)
+                return
+            if length < 0:
+                self._send_json({"error": "Negative Content-Length header"}, HTTPStatus.BAD_REQUEST)
+                return
+            if length > _MAX_POST_BODY_BYTES:
+                self._send_json(
+                    {"error": f"Request body exceeds {_MAX_POST_BODY_BYTES} bytes limit"},
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                )
+                return
             raw_body = self.rfile.read(length) if length > 0 else b"{}"
             try:
                 payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
@@ -2615,6 +2699,6 @@ def create_api_server(
                 else:
                     self._send_json({"error": f"Unknown endpoint: {path}"}, HTTPStatus.NOT_FOUND)
             except Exception as exc:
-                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                self._send_json({"error": str(exc)}, _status_for_exception(exc))
 
     return ThreadingHTTPServer((host, int(port)), _Handler)

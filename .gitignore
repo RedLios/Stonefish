@@ -50,5 +50,6 @@ records/placement_dataset_zoot.jsonl
 frontend/node_modules/
 frontend/dist/
 frontend/release/
+*.tsbuildinfo
 
 

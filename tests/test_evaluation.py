@@ -210,7 +210,7 @@ def test_simplex_entry_forwards_contributor_weights(monkeypatch):
 
     monkeypatch.setattr(st, "SimplexModelManager", FakeMgr)
     monkeypatch.setattr(al, "ActiveLearningController", FakeCtrl)
-    monkeypatch.setattr(al, "build_stage_lookup", lambda recs, repo: {})
+    monkeypatch.setattr(al, "build_stage_lookup", lambda recs, repo, **kw: {})
     m = SimplexOutcomeModel(object(), object(), epochs=1, contributor_weights={"c1": 0.4})
     m.fit([])
     assert seen["contributor_weights"] == {"c1": 0.4}

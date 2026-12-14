@@ -38,6 +38,10 @@ from src.battle_sim import (
 from src.clear_records import ClearRecord, ClearSquadMember
 from src.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.roster import UserRoster, resolve_operator_spec
+from src.squad_transformer import (
+    build_stage_physics_context,
+    compute_loadout_stage_capabilities,
+)
 from src.stage import StageProfile, StageRepository
 
 
@@ -241,11 +245,26 @@ class ExperimentMutator:
         members: Sequence[RecommendedSquadMember],
         roster: UserRoster,
     ) -> float | None:
+        if not members:
+            return None
         try:
+            import numpy as np
+
+            ctx = build_stage_physics_context(stage)
+            caps = np.stack(
+                [
+                    compute_loadout_stage_capabilities(
+                        m.loadout,
+                        stage,
+                        spec=resolve_operator_spec(m.loadout.operator, roster),
+                    )
+                    for m in members
+                ],
+                axis=0,
+            )
             eval_res = self.advisor.model_manager.evaluate_squad(
-                stage,
-                [m.loadout for m in members],
-                roster=roster,
+                ctx,
+                caps,
                 mc_samples=4,
             )
             return float(eval_res.clear_prob)
@@ -551,7 +570,19 @@ class ExperimentMutator:
                 _try_add(pl_plan)
 
         plans.sort(key=lambda p: p.info_gain, reverse=True)
-        return plans[: cfg.max_plans_per_stage]
+        limit = max(1, int(cfg.max_plans_per_stage))
+        selected = plans[:limit]
+        # Preserve diversity: when placement/timing mutations were requested and generated,
+        # guarantee at least one non-squad-label variant in the stage budget.
+        if (
+            cfg.include_placement_mutations
+            and limit >= 2
+            and not any(not p.affects_squad_label for p in selected)
+        ):
+            best_placement = next((p for p in plans[limit:] if not p.affects_squad_label), None)
+            if best_placement is not None:
+                selected[-1] = best_placement
+        return selected
 
     def generate_batch_queue(
         self,

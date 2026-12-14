@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-import cv2
 import numpy as np
 import pytest
+
+cv2 = pytest.importorskip("cv2")
 
 from addons.autoplay.auto_player import (
     AUTO_SELFPLAY_CONTRIBUTOR_ID,

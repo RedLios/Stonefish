@@ -7108,6 +7108,9 @@ def optimize_placements_with_simulator(
     def _obj(res: BattleSimResult) -> tuple[int, int, int, int, int, int, float, float]:
         return _sim_objective(res, last_spawn_t)
 
+    def _is_clean_3star(res: BattleSimResult) -> bool:
+        return bool(res.cleared and res.stars >= 3 and res.ally_deaths == 0)
+
     def _rebuilt_hint(old_h: TilePlacementHint, nr: int, nc: int, ndir: int, reason: str) -> TilePlacementHint:
         h_new = create_manual_placement_hint(
             stage,
@@ -7473,9 +7476,9 @@ def optimize_placements_with_simulator(
             built_beams.append(ordered_b)
         return built_beams
 
-    if _pm_active is not None and not (best_res.cleared and best_res.stars >= 3) and evals < max_evals:
+    if _pm_active is not None and not _is_clean_3star(best_res) and evals < max_evals:
         for bm_cand in _build_transformer_beam_candidates(beam_width=4)[:3]:
-            if evals >= max_evals or (best_res.cleared and best_res.stars >= 3):
+            if evals >= max_evals or _is_clean_3star(best_res):
                 break
             if _layout_sig(bm_cand) in evaluated_sigs:
                 continue
@@ -7804,12 +7807,12 @@ def optimize_placements_with_simulator(
             cur_redep_targets = dict(ph_rd)
             best_res = r_ph
             best_obj = _obj(r_ph)
-            if best_res.cleared and best_res.stars >= 3:
+            if _is_clean_3star(best_res):
                 break
 
-    # Iterative failure-guided hill climbing until 3★ clear or eval budget exhausted
+    # Iterative failure-guided hill climbing until clean 3★ clear or eval budget exhausted
     round_idx = 0
-    while evals < max_evals and not (best_res.cleared and best_res.stars >= 3):
+    while evals < max_evals and not _is_clean_3star(best_res):
         round_idx += 1
         heat = _leak_heat_map(best_res)
         improved_in_round = False
@@ -7847,9 +7850,9 @@ def optimize_placements_with_simulator(
                 if obj_try > best_obj:
                     cur_best, best_res, best_obj = cand, r_try, obj_try
                     improved_in_round = True
-                    if best_res.cleared and best_res.stars >= 3:
+                    if _is_clean_3star(best_res):
                         break
-            if best_res.cleared and best_res.stars >= 3:
+            if _is_clean_3star(best_res):
                 break
             op_indices = [
                 i for i, h in enumerate(cur_best) if (not h.is_token) and ((h.row, h.col) not in locked)
@@ -7908,7 +7911,7 @@ def optimize_placements_with_simulator(
                             occupied = {(h.row, h.col) for h in cur_best}
                             break
 
-        if best_res.cleared and best_res.stars >= 3:
+        if _is_clean_3star(best_res):
             break
 
         # (3) Failure-guided tile relocation: prioritize operators contributing least to leaked heat
@@ -7935,7 +7938,7 @@ def optimize_placements_with_simulator(
         )
 
         for oi in ordered_movers[:4]:
-            if evals >= max_evals or (best_res.cleared and best_res.stars >= 3):
+            if evals >= max_evals or _is_clean_3star(best_res):
                 break
             h_op = cur_best[oi]
             if h_op.is_token or (h_op.row, h_op.col) in locked:
@@ -7955,7 +7958,7 @@ def optimize_placements_with_simulator(
                         cur_best, best_res, best_obj = cand, r_try, _obj(r_try)
                         improved_in_round = True
                         break
-            if best_res.cleared and best_res.stars >= 3:
+            if _is_clean_3star(best_res):
                 break
 
             for nr, nc in cand_pool:
@@ -7993,7 +7996,7 @@ def optimize_placements_with_simulator(
                     occupied = {(h.row, h.col) for h in cur_best}
                     break
 
-        if best_res.cleared and best_res.stars >= 3:
+        if _is_clean_3star(best_res):
             break
 
         # (4) Position swap between two compatible placed operators (e.g. Defender <-> Vanguard)
@@ -8023,11 +8026,11 @@ def optimize_placements_with_simulator(
                         break
 
         # (5) Tactical Policy Tuning: Skill Timing, Retreat-for-DP & Phase-2 Redeploy Relocation
-        if not (best_res.cleared and best_res.stars >= 3) and evals < max_evals:
+        if not _is_clean_3star(best_res) and evals < max_evals:
             # (5a) Skill-timing mutations for DPS / Tank / Healer on ally deaths or high-HP leaks
             timing_targets = ("save_high_threat", "save_emergency", "immediate")
             for oi in op_indices:
-                if evals >= max_evals or (best_res.cleared and best_res.stars >= 3):
+                if evals >= max_evals or _is_clean_3star(best_res):
                     break
                 h_op = cur_best[oi]
                 rc_op = (h_op.row, h_op.col)
@@ -8056,7 +8059,7 @@ def optimize_placements_with_simulator(
                         break
 
             # (5b) Retreat-policy & Phase-2 Redeploy mutations when DP shortage or late leak occurs
-            if not (best_res.cleared and best_res.stars >= 3) and evals < max_evals and first_leak is not None:
+            if not _is_clean_3star(best_res) and evals < max_evals and first_leak is not None:
                 deployed_labels = {ev.actor for ev in best_res.events if ev.kind == "DEPLOY"}
                 has_undeployed = any(
                     (f"{h.loadout.operator.name} S{h.loadout.skill_slot}" if h.loadout.skill_slot > 0 else h.loadout.operator.name)
@@ -8066,7 +8069,7 @@ def optimize_placements_with_simulator(
                 )
                 if has_undeployed:
                     for oi in op_indices[:3]:
-                        if evals >= max_evals or (best_res.cleared and best_res.stars >= 3):
+                        if evals >= max_evals or _is_clean_3star(best_res):
                             break
                         h_op = cur_best[oi]
                         rc_op = (h_op.row, h_op.col)
@@ -8086,9 +8089,9 @@ def optimize_placements_with_simulator(
                                 break
 
                 # (5c) Phase-2 Redeploy target onto leaked chokepoint for fast-redeploy or early-finished units
-                if first_leak.time_sec >= 35.0 and evals < max_evals and not (best_res.cleared and best_res.stars >= 3):
+                if first_leak.time_sec >= 35.0 and evals < max_evals and not _is_clean_3star(best_res):
                     for oi in op_indices[:3]:
-                        if evals >= max_evals or (best_res.cleared and best_res.stars >= 3):
+                        if evals >= max_evals or _is_clean_3star(best_res):
                             break
                         h_op = cur_best[oi]
                         rc_op = (h_op.row, h_op.col)

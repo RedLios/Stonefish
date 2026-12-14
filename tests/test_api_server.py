@@ -373,3 +373,62 @@ def test_api_server_full_gui_parity_end_to_end(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_api_server_origin_cors_and_body_limit(tmp_path: Path):
+    import urllib.error
+
+    rec_store = ClearRecordStore(tmp_path / "records")
+    svc = StonefishApiService(record_store=rec_store)
+    svc._roster_store = UserRosterStore(tmp_path / "user_roster.json")
+
+    server = create_api_server("127.0.0.1", 0, service=svc)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        # Allowed loopback origin echoes Origin (not wildcard *)
+        req_ok = urllib.request.Request(
+            f"{base}/api/health",
+            headers={"Origin": "http://localhost:5173"},
+        )
+        with urllib.request.urlopen(req_ok, timeout=10) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Access-Control-Allow-Origin") == "http://localhost:5173"
+
+        # Electron file:// origin ("null") is allowed
+        req_null = urllib.request.Request(
+            f"{base}/api/health",
+            headers={"Origin": "null"},
+        )
+        with urllib.request.urlopen(req_null, timeout=10) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Access-Control-Allow-Origin") == "null"
+
+        # Disallowed external origin is rejected with 403 Forbidden (blocks cross-origin CSRF)
+        req_evil = urllib.request.Request(
+            f"{base}/api/health",
+            headers={"Origin": "https://evil.example.com"},
+        )
+        try:
+            urllib.request.urlopen(req_evil, timeout=10)
+            raise AssertionError("Expected 403 Forbidden for external Origin")
+        except urllib.error.HTTPError as err:
+            assert err.code == 403
+
+        # Oversized Content-Length is rejected with 413
+        req_big = urllib.request.Request(
+            f"{base}/api/roster",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Content-Length": str(64 * 1024 * 1024)},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req_big, timeout=10)
+            raise AssertionError("Expected 413 for oversized Content-Length")
+        except urllib.error.HTTPError as err:
+            assert err.code == 413
+    finally:
+        server.shutdown()
+        server.server_close()
