@@ -38,7 +38,7 @@ from PyQt5.QtWidgets import (
 
 from src.core.config import MAP_THUMB_CACHE_DIR
 from src.legacy_qt.gui_map_renderer import render_stage_thumbnail_image
-from src.legacy_qt.gui_theme import CRYSTAL_DIALOG_STYLESHEET
+from src.legacy_qt.gui_theme import DIALOG_STYLESHEET
 from src.roguelike.roguelike import (
     RoguelikeRelicAggregate,
     RoguelikeRelicInfo,
@@ -102,7 +102,7 @@ class RoguelikeRelicPickerDialog(QDialog):
         t_label = f"{topic.short_code} · {topic.name}" if topic is not None else state.topic_id
         self.setWindowTitle(f"소장품 · 시작 분대 설정 — {t_label}")
         self.resize(680, 560)
-        self.setStyleSheet(CRYSTAL_DIALOG_STYLESHEET)
+        self.setStyleSheet(DIALOG_STYLESHEET)
 
         self._checked_ids: set[str] = set(state.relic_ids)
         all_relics = table.list_relics(self.topic_id)

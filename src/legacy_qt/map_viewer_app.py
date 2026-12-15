@@ -82,7 +82,7 @@ from src.legacy_qt.gui_map_renderer import (
     format_enemy_detail_html,
     render_stage_thumbnail_image,
 )
-from src.legacy_qt.gui_theme import CRYSTAL_GALLERY_STYLESHEET
+from src.legacy_qt.gui_theme import GALLERY_STYLESHEET as _GALLERY_STYLESHEET
 from src.legacy_qt.map_viewer_ai_panel import MapAiCoachPanel, SquadDeploymentDock
 from src.sim.stage import StageListEntry, StageMapLayout, StageProfile, StageRepository, StageTileCell
 
@@ -103,7 +103,7 @@ LEVEL_TYPE_KR: dict[str, str] = {
     "NORMAL": "일반",
 }
 
-GALLERY_STYLESHEET = CRYSTAL_GALLERY_STYLESHEET
+GALLERY_STYLESHEET = _GALLERY_STYLESHEET
 
 
 def _format_zone_label(zone_id: str) -> str:

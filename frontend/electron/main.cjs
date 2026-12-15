@@ -69,9 +69,9 @@ async function createMainWindow() {
     backgroundColor: "#070709",
     titleBarStyle: "hidden",
     titleBarOverlay: {
-      color: "#0b0b0f",
+      color: "#111217",
       symbolColor: "#facc15",
-      height: 38,
+      height: 42,
     },
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),

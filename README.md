@@ -65,7 +65,7 @@ Stonefish-main/
 │   ├── api_server.py               # Web / Electron GUI용 로컬 Safe REST API 서버 (stdlib ThreadingHTTPServer)
 │   ├── gui*.py / map_viewer_*.py / live_monitor_app.py # [레거시·Deprecated 예정] PyQt5 데스크톱 GUI
 │   └── main.py                     # 통합 CLI 진입점
-├── frontend/                       # React + TypeScript + Vite + Electron 통합 GUI (Safe Crystal UI)
+├── frontend/                       # React + TypeScript + Vite + Electron 통합 GUI (Safe Web/Electron UI)
 ├── addons/autoplay/                # [선택 애드온] ADB 기반 에뮬레이터 자동 실행기 (Safe Core와 완전 분리)
 ├── docs/                           # 설계 문서 (design.md, emulator-autoplay-design.md, test-triage.md)
 ├── tests/                          # 데이터 정합성·전투 시뮬·모델·API·통합전략·모니터 회귀 테스트

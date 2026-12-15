@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   api,
   type MonitorCaptureResponse,
@@ -6,6 +6,7 @@ import {
   type MonitorWindowInfo,
   type OperatorItem,
 } from "../api/client";
+import { getEnumUrlParam, updateUrlParams } from "../utils/urlState";
 
 interface LogEntry {
   ts: string;
@@ -15,23 +16,30 @@ interface LogEntry {
 
 type RightTab = "preview" | "drafts" | "unscanned";
 
-export const LiveMonitorView: React.FC = () => {
+export const LiveMonitorView: React.FC<{ advancedMode?: boolean }> = () => {
   const [windows, setWindows] = useState<MonitorWindowInfo[]>([]);
   const [selectedHwnd, setSelectedHwnd] = useState<number>(0);
   const [autoPoll, setAutoPoll] = useState(false);
   const [capturing, setCapturing] = useState(false);
 
-  // PyQt5 LiveMonitorMainWindow capture toggles
+  // Capture toggles
   const [enableRosterWatch, setEnableRosterWatch] = useState(true);
   const [enableBattleWatch, setEnableBattleWatch] = useState(true);
   const [autoSaveRoster, setAutoSaveRoster] = useState(true);
   const [preferGpuCompat, setPreferGpuCompat] = useState(false);
 
-  const [rightTab, setRightTab] = useState<RightTab>("preview");
+  const [rightTab, setRightTab] = useState<RightTab>(() =>
+    getEnumUrlParam("sub", ["preview", "drafts", "unscanned"] as const, "preview")
+  );
+
+  useEffect(() => {
+    updateUrlParams({ sub: rightTab });
+  }, [rightTab]);
   const [lastCapture, setLastCapture] = useState<MonitorCaptureResponse | null>(null);
   const [drafts, setDrafts] = useState<MonitorDraftDto[]>([]);
   const [editingDraft, setEditingDraft] = useState<MonitorDraftDto | null>(null);
   const [unscanned, setUnscanned] = useState<OperatorItem[]>([]);
+  const [unscannedQuery, setUnscannedQuery] = useState("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [banner, setBanner] = useState<{ kind: "ok" | "error" | "info"; text: string } | null>(
     null
@@ -42,8 +50,11 @@ export const LiveMonitorView: React.FC = () => {
       const res = await api.monitorWindows();
       setWindows(res.windows);
       if (selectedHwnd === 0 && res.windows.length > 0) {
-        const game = res.windows.find((w) => w.is_game_candidate) || res.windows[0];
-        setSelectedHwnd(game.hwnd);
+        // Only auto-select an actual game/emulator candidate; avoid selecting system windows
+        const game = res.windows.find((w) => w.is_game_candidate);
+        if (game) {
+          setSelectedHwnd(game.hwnd);
+        }
       }
     } catch (e) {
       setBanner({ kind: "error", text: String(e) });
@@ -177,22 +188,38 @@ export const LiveMonitorView: React.FC = () => {
     }
   };
 
+  const filteredUnscanned = useMemo(() => {
+    const q = unscannedQuery.trim().toLowerCase();
+    if (!q) return unscanned;
+    return unscanned.filter((op) =>
+      `${op.name} ${op.sub_profession_name} ${op.char_id}`.toLowerCase().includes(q)
+    );
+  }, [unscanned, unscannedQuery]);
+
+  const hasGameCandidate = windows.some((w) => w.is_game_candidate);
+
   return (
-    <div className="split-2" style={{ gridTemplateColumns: "335px 1fr" }}>
+    <div className="split-2" style={{ gridTemplateColumns: "minmax(285px, 330px) minmax(0, 1fr)" }}>
       {/* Left: Window Selector & Capture Controls */}
-      <div className="crystal-panel scroll-col" style={{ gap: 10 }}>
+      <div className="sf-panel scroll-col" style={{ gap: 10 }}>
         <div className="panel-heading" style={{ marginBottom: 0 }}>
           <h3 className="panel-title">실시간 화면 모니터 (Safe)</h3>
-          <button className="crystal-btn sm" onClick={refreshWindows}>
+          <button className="sf-btn sm" onClick={refreshWindows}>
             창 새로고침
           </button>
         </div>
         <div className="status-banner ok" style={{ fontSize: 11 }}>
-          100% 읽기 전용(Read-Only) 캡처입니다. 게임에 어떠한 입력도 전송하지 않으며, 로스터 스캔
-          및 전투 결과 초안 생성만 수행합니다.
+          게임에 어떠한 조작 입력도 보내지 않는 안전한 읽기 전용 기능입니다. 화면만 읽어 로스터와
+          전투 결과를 자동으로 정리합니다.
         </div>
 
-        <div className="scroll-list" style={{ maxHeight: "36%" }}>
+        {!hasGameCandidate && windows.length > 0 && selectedHwnd === 0 && (
+          <div className="panel-sub" style={{ fontSize: 11, color: "#fde047" }}>
+            자동 감지된 게임/에뮬레이터 창이 없습니다. 아래 목록에서 캡처할 창을 직접 선택하세요.
+          </div>
+        )}
+
+        <div className="scroll-list" style={{ flex: "0 1 auto", minHeight: 84, maxHeight: "46%" }}>
           {windows.length === 0 ? (
             <div className="panel-sub">감지된 창이 없습니다.</div>
           ) : (
@@ -202,7 +229,7 @@ export const LiveMonitorView: React.FC = () => {
                 className={`list-card ${selectedHwnd === w.hwnd ? "selected" : ""}`}
                 onClick={() => setSelectedHwnd(w.hwnd)}
               >
-                <div style={{ minWidth: 0 }}>
+                <div className="op-info-col">
                   <div
                     style={{
                       fontWeight: 700,
@@ -214,7 +241,7 @@ export const LiveMonitorView: React.FC = () => {
                   >
                     {w.title || w.process_name}
                   </div>
-                  <div style={{ fontSize: 10.5, color: "#a8a29e" }}>
+                  <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
                     {w.process_name} · {w.width}×{w.height}
                   </div>
                 </div>
@@ -224,9 +251,9 @@ export const LiveMonitorView: React.FC = () => {
           )}
         </div>
 
-        {/* Capture Option Checkboxes (PyQt5 LiveMonitor parity) */}
+        {/* Capture Option Checkboxes */}
         <div className="stat-box" style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-          <label className="crystal-check">
+          <label className="sf-check">
             <input
               type="checkbox"
               checked={enableRosterWatch}
@@ -234,7 +261,7 @@ export const LiveMonitorView: React.FC = () => {
             />
             오퍼레이터 목록 자동 로스터 누적
           </label>
-          <label className="crystal-check">
+          <label className="sf-check">
             <input
               type="checkbox"
               checked={enableBattleWatch}
@@ -242,7 +269,7 @@ export const LiveMonitorView: React.FC = () => {
             />
             전투 편성·승패 자동 감지
           </label>
-          <label className="crystal-check">
+          <label className="sf-check">
             <input
               type="checkbox"
               checked={autoSaveRoster}
@@ -250,27 +277,27 @@ export const LiveMonitorView: React.FC = () => {
             />
             로스터 감지 시 즉시 로컬 저장
           </label>
-          <label className="crystal-check">
+          <label className="sf-check">
             <input
               type="checkbox"
               checked={preferGpuCompat}
               onChange={(e) => setPreferGpuCompat(e.target.checked)}
             />
-            GPU 호환 캡처 (창이 가려지지 않았을 때)
+            GPU 호환 캡처 (에뮬레이터 화면이 검게 나올 때)
           </label>
         </div>
 
         <div style={{ display: "flex", gap: 6 }}>
           <button
-            className="crystal-btn primary"
+            className="sf-btn primary"
             style={{ flex: 1 }}
             disabled={selectedHwnd <= 0 || capturing}
             onClick={() => captureOnce(true)}
           >
-            {capturing ? "분석 중..." : "📸 현재 화면 즉시 분석"}
+            {capturing ? "분석 중..." : "현재 화면 즉시 분석"}
           </button>
           <button
-            className={`crystal-btn ${autoPoll ? "danger" : "success"}`}
+            className={`sf-btn ${autoPoll ? "danger" : "success"}`}
             disabled={selectedHwnd <= 0}
             onClick={() => setAutoPoll((v) => !v)}
           >
@@ -279,7 +306,7 @@ export const LiveMonitorView: React.FC = () => {
         </div>
 
         <button
-          className="crystal-btn sm"
+          className="sf-btn sm"
           disabled={!lastCapture?.can_undo_roster}
           onClick={handleUndoRoster}
         >
@@ -288,7 +315,7 @@ export const LiveMonitorView: React.FC = () => {
       </div>
 
       {/* Right: 3-Tab Monitor Workspace (Preview/Log, Editable Drafts, Unscanned Ops) */}
-      <div className="crystal-panel scroll-col" style={{ gap: 10 }}>
+      <div className="sf-panel scroll-col" style={{ gap: 10 }}>
         <div className="panel-heading" style={{ marginBottom: 0 }}>
           <div className="subtab-bar" style={{ borderBottom: "none", paddingBottom: 0 }}>
             <button
@@ -314,7 +341,7 @@ export const LiveMonitorView: React.FC = () => {
             </button>
           </div>
           {lastCapture && (
-            <span className="crystal-pill">
+            <span className="sf-pill">
               {lastCapture.screen_kind_kr || lastCapture.status}
             </span>
           )}
@@ -328,21 +355,20 @@ export const LiveMonitorView: React.FC = () => {
 
         {rightTab === "preview" && (
           <>
-            <div
-              style={{
-                flex: 1,
-                minHeight: 220,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                background: "#070709",
-                border: "1px solid rgba(250,204,21,0.22)",
-                borderRadius: 0,
-                overflow: "hidden",
-                padding: 8,
-              }}
-            >
-              {lastCapture?.preview_data_url ? (
+            {lastCapture?.preview_data_url ? (
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 200,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  background: "#070709",
+                  border: "1px solid rgba(250,204,21,0.22)",
+                  overflow: "hidden",
+                  padding: 8,
+                }}
+              >
                 <img
                   src={lastCapture.preview_data_url}
                   alt="Live Capture Preview"
@@ -350,21 +376,25 @@ export const LiveMonitorView: React.FC = () => {
                     maxWidth: "100%",
                     maxHeight: "100%",
                     objectFit: "contain",
-                    borderRadius: 0,
                   }}
                 />
-              ) : (
-                <div className="panel-sub">
-                  왼쪽에서 게임/에뮬레이터 창을 선택한 뒤 [현재 화면 즉시 분석] 또는 [자동 감시]를
-                  누르세요.
+              </div>
+            ) : (
+              <div className="empty-state-box">
+                <div className="empty-state-title">화면 캡처 대기 중</div>
+                <div className="empty-state-desc">
+                  1. 왼쪽 목록에서 <b>명일방주 게임 또는 에뮬레이터 창</b>을 선택하세요.
+                  <br />
+                  2. <b>[현재 화면 즉시 분석]</b> 또는 <b>[● 자동 감시]</b>를 누르면 실시간 프리뷰와
+                  로스터/전투 인식이 시작됩니다.
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
-            <div style={{ height: 165, display: "flex", flexDirection: "column", gap: 4 }}>
+            <div style={{ height: 170, display: "flex", flexDirection: "column", gap: 4 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <b style={{ color: "#fde047", fontSize: 12 }}>실시간 감지 로그</b>
-                <button className="crystal-btn sm" onClick={() => setLogs([])}>
+                <button className="sf-btn sm" onClick={() => setLogs([])}>
                   로그 지우기
                 </button>
               </div>
@@ -380,7 +410,7 @@ export const LiveMonitorView: React.FC = () => {
                         </span>
                         <span style={{ fontSize: 11.5 }}>{l.message}</span>
                       </div>
-                      <span style={{ fontSize: 10, color: "#78716c" }}>{l.ts}</span>
+                      <span style={{ fontSize: 10, color: "var(--text-dim)" }}>{l.ts}</span>
                     </div>
                   ))
                 )}
@@ -392,9 +422,11 @@ export const LiveMonitorView: React.FC = () => {
         {rightTab === "drafts" && (
           <div className="scroll-list" style={{ gap: 8 }}>
             {drafts.length === 0 ? (
-              <div className="panel-sub">
-                감지된 전투 결과 초안이 없습니다. 게임에서 작전 종료 화면이 감지되면 여기에 자동으로
-                쌓입니다.
+              <div className="empty-state-box">
+                <div className="empty-state-title">감지된 전투 결과 초안이 없습니다</div>
+                <div className="empty-state-desc">
+                  자동 감시 중 게임에서 작전 종료 화면이 감지되면 여기에 초안이 자동으로 쌓입니다.
+                </div>
               </div>
             ) : (
               drafts.map((d) => {
@@ -406,7 +438,15 @@ export const LiveMonitorView: React.FC = () => {
                     className="stat-box"
                     style={{ display: "flex", flexDirection: "column", gap: 6 }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                      }}
+                    >
                       <div>
                         <b style={{ color: "#fde047" }}>{cur.stage_code || "미인식 스테이지"}</b>{" "}
                         <span className="tag-chip">
@@ -418,22 +458,22 @@ export const LiveMonitorView: React.FC = () => {
                       </div>
                       <div style={{ display: "flex", gap: 5 }}>
                         <button
-                          className="crystal-btn sm"
+                          className="sf-btn sm"
                           onClick={() => setEditingDraft(isEd ? null : { ...d })}
                         >
-                          {isEd ? "편집 닫기" : "✎ 편집"}
+                          {isEd ? "편집 닫기" : "편집"}
                         </button>
                         <button
-                          className="crystal-btn sm primary"
+                          className="sf-btn sm primary"
                           onClick={() => handleSaveDraft(cur)}
                         >
-                          ✓ 기록 저장
+                          기록 저장
                         </button>
                         <button
-                          className="crystal-btn sm danger"
+                          className="sf-btn sm danger"
                           onClick={() => handleDiscardDraft(d.draft_id)}
                         >
-                          ✕ 삭제
+                          삭제
                         </button>
                       </div>
                     </div>
@@ -455,7 +495,7 @@ export const LiveMonitorView: React.FC = () => {
                         }}
                       >
                         <input
-                          className="crystal-input"
+                          className="sf-input"
                           value={editingDraft.stage_code}
                           placeholder="스테이지 코드"
                           onChange={(e) =>
@@ -463,7 +503,7 @@ export const LiveMonitorView: React.FC = () => {
                           }
                         />
                         <select
-                          className="crystal-select"
+                          className="sf-select"
                           value={editingDraft.cleared ? "1" : "0"}
                           onChange={(e) =>
                             setEditingDraft({ ...editingDraft, cleared: e.target.value === "1" })
@@ -473,7 +513,7 @@ export const LiveMonitorView: React.FC = () => {
                           <option value="0">실패</option>
                         </select>
                         <select
-                          className="crystal-select"
+                          className="sf-select"
                           value={editingDraft.stars}
                           onChange={(e) =>
                             setEditingDraft({ ...editingDraft, stars: Number(e.target.value) })
@@ -485,7 +525,7 @@ export const LiveMonitorView: React.FC = () => {
                           <option value={0}>0★</option>
                         </select>
                         <input
-                          className="crystal-input"
+                          className="sf-input"
                           value={editingDraft.notes}
                           placeholder="메모..."
                           onChange={(e) =>
@@ -502,30 +542,47 @@ export const LiveMonitorView: React.FC = () => {
         )}
 
         {rightTab === "unscanned" && (
-          <div className="scroll-list">
-            <div className="panel-sub" style={{ marginBottom: 4 }}>
-              아직 로스터에 미등록된 오퍼레이터입니다. 클릭하면 보유 로스터에 즉시 추가됩니다.
+          <div className="scroll-col" style={{ flex: 1, gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div className="panel-sub">
+                로스터에 아직 등록되지 않은 상위 {unscanned.length}명입니다. 클릭하면 보유 로스터에
+                즉시 추가됩니다.
+              </div>
+              <input
+                className="sf-input"
+                style={{ width: 200 }}
+                placeholder="미스캔 오퍼 검색..."
+                value={unscannedQuery}
+                onChange={(e) => setUnscannedQuery(e.target.value)}
+              />
             </div>
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
-                gap: 6,
-              }}
-            >
-              {unscanned.map((op) => (
-                <div
-                  key={op.char_id}
-                  className="list-card"
-                  onClick={() => handleQuickAddUnscanned(op)}
-                >
-                  <div>
-                    <span className={`rarity-${op.rarity}`}>{op.rarity}★</span> <b>{op.name}</b>
-                    <div style={{ fontSize: 10, color: "#a8a29e" }}>{op.sub_profession_name}</div>
+            <div className="scroll-list">
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+                  gap: 6,
+                }}
+              >
+                {filteredUnscanned.map((op) => (
+                  <div
+                    key={op.char_id}
+                    className="list-card"
+                    onClick={() => handleQuickAddUnscanned(op)}
+                  >
+                    <div className="op-info-col">
+                      <div className="op-name-line">
+                        <span className={`rarity-${op.rarity}`}>{op.rarity}★</span>
+                        <b title={op.name}>{op.name}</b>
+                      </div>
+                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                        {op.sub_profession_name}
+                      </div>
+                    </div>
+                    <span className="tag-chip">+ 추가</span>
                   </div>
-                  <span className="tag-chip">+ 추가</span>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           </div>
         )}

@@ -159,6 +159,15 @@ SKILL_SPECIAL_OVERRIDES: dict[str, SkillSpecialOverride] = {
         token_block_override=4,
         token_bonus_arts_dps_from_op_ratio=0.40,
     ),
+    # 울피아누스 S3 (개척해야 할 길): 발동 시 1회 닻 투척(160% 광역·6초 기절·이동) 후 25초간 +260% 근접 2타깃(저지 수) 평타
+    "skchr_ulpia_3": SkillSpecialOverride(
+        note="발동 시 1회 닻 투척(160% 광역·6초 기절·이동) + 25초간 공격력 +260% 근접 2타깃 평타",
+        mode="STANDARD_MOD",
+        damage_type="PHYSICAL",
+        atk_pct_override=2.60,
+        atk_scale_override=1.0,
+        max_targets_override=2,
+    ),
     # 염호룡 오키드 S2 (비상 노려쏘기): 4.2초간 180%×12발 + 착륙 300% 광역 = 24.6배/4.2초
     "skchr_orchd2_2": SkillSpecialOverride(
         note="이륙 3+4+5발(180%) + 착륙 300% 광역 폭격",

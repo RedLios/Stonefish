@@ -485,3 +485,47 @@ def test_api_recommend_required_operators_and_max_squad_size(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_api_recommend_temperature_diversity_and_determinism(tmp_path: Path) -> None:
+    svc = StonefishApiService(record_store=ClearRecordStore(tmp_path / "records"))
+    svc._roster_store = UserRosterStore(tmp_path / "user_roster.json")
+
+    # 1) temperature=0.0 must stay strictly deterministic
+    det_a = svc.recommend_min_spec(
+        {"stage_id": "1-7", "max_squad_size": 6, "verify_with_sim": False, "temperature": 0.0}
+    )
+    det_b = svc.recommend_min_spec(
+        {"stage_id": "1-7", "max_squad_size": 6, "verify_with_sim": False, "temperature": 0.0}
+    )
+    assert [m["loadout_id"] for m in det_a["members"]] == [m["loadout_id"] for m in det_b["members"]]
+    assert det_a["temperature"] == 0.0
+
+    # 2) temperature=0.55 across repeated draws produces distinct squads while preserving required ops
+    seen_min_spec: set[tuple[str, ...]] = set()
+    for s in (11, 22, 33, 44, 55):
+        r = svc.recommend_min_spec(
+            {
+                "stage_id": "1-7",
+                "max_squad_size": 6,
+                "verify_with_sim": False,
+                "required_operators": ["char_172_svrash#S3"],
+                "temperature": 0.55,
+                "seed": s,
+            }
+        )
+        lids = tuple(sorted(m["loadout_id"] for m in r["members"]))
+        assert "char_172_svrash#S3" in lids
+        assert len(lids) == 6
+        seen_min_spec.add(lids)
+    assert len(seen_min_spec) >= 3, f"Expected diverse squads at temp=0.55, got only {len(seen_min_spec)}"
+
+    # 3) pattern-only recommendation also varies smoothly under temperature > 0
+    seen_pat: set[tuple[str, ...]] = set()
+    for s in (101, 202, 303, 404):
+        p = svc.recommend_pattern_only(
+            {"stage_id": "1-7", "squad_size": 5, "temperature": 0.55, "seed": s}
+        )
+        seen_pat.add(tuple(sorted(m["loadout_id"] for m in p["members"])))
+    assert len(seen_pat) >= 2
+

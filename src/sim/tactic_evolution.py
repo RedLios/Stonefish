@@ -129,6 +129,19 @@ class TacticDifficultyAssessment:
 
 
 @dataclass(frozen=True)
+class DiscoveredClearVariant:
+    """One distinct clearing tactic discovered during evolution, verified with playback frames."""
+
+    rank: int
+    discovered_gen: int
+    sim_dt: float
+    placements: list[TilePlacementHint]
+    sim_result: BattleSimResult
+    retreat_policies: dict[tuple[int, int], str] = field(default_factory=dict)
+    skill_timings: dict[tuple[int, int], str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class EvolutionaryPlacementResult:
     """Final outcome of the (mu + lambda) evolutionary placement search."""
 
@@ -136,6 +149,8 @@ class EvolutionaryPlacementResult:
     sim_result: BattleSimResult
     retreat_policies: dict[tuple[int, int], str] = field(default_factory=dict)
     skill_timings: dict[tuple[int, int], str] = field(default_factory=dict)
+    sim_dt: float = 0.20
+    discovered_clears: list[DiscoveredClearVariant] = field(default_factory=list)
     generations_run: int = 0
     total_evals: int = 0
     cache_hits: int = 0
@@ -172,38 +187,43 @@ class _UnitTemplate:
     locked_rc: tuple[int, int] | None = None
     locked_dir: int | None = None
     pre_deployed: bool = False
+    is_stage_card: bool = False
+    stage_card_id: str = ""
 
 
 def _evolution_fitness(
     res: BattleSimResult,
     last_spawn_t: float,
-) -> tuple[int, int, int, int, int, int, int, float]:
+) -> tuple[int, int, float, float, int, int, int, float]:
     """Lexicographic 'closest-to-clear' fitness tuple (higher is strictly better).
 
-    Provides a smooth gradient even when all 100 Generation-0 random placements fail:
+    Provides a smooth gradient even when all Generation-0 random placements fail or leak:
       1. Cleared (1 vs 0)
       2. Star rating (3 > 2 > 1 > 0)
-      3. Boss milestone progress (2 = BOSS_KILL, 1 = REVIVE/Phase 2, 0 = none) when not yet 3★
-      4. Enemies killed (0..total_enemies)
+      3. Continuous Boss damage progress (0.0..1.0 P1 HP chipped, 1.0..2.0 P2 HP chipped, 2.0 BOSS_KILL)
+      4. Continuous effective kills (`enemies_killed + unkilled_damage_progress`, so lower remaining HP
+         of leaked/surviving enemies strictly scores higher!)
       5. Negative leaked count (fewer leaks better)
       6. Remaining LP
       7. Negative ally deaths (fewer deaths better)
       8. Speed bonus / -duration when cleared; survival duration when failed
     """
-    boss_milestone = 0
+    boss_milestone = 0.0
     for ev in res.events:
         if ev.kind == "BOSS_KILL":
-            boss_milestone = max(boss_milestone, 2)
+            boss_milestone = max(boss_milestone, 2.0)
         elif ev.kind == "REVIVE":
-            boss_milestone = max(boss_milestone, 1)
+            boss_milestone = max(boss_milestone, 1.0)
+    boss_prog = round(max(boss_milestone, max(0.0, float(res.boss_damage_progress))), 4)
+    eff_kills = round(float(res.enemies_killed) + max(0.0, float(res.unkilled_damage_progress)), 4)
 
     if res.cleared:
         spd = compute_clear_speed_bonus(res, last_spawn_t)
         return (
             1,
             int(res.stars),
-            2 if res.stars >= 3 else boss_milestone,
-            int(res.enemies_killed),
+            2.0 if res.stars >= 3 else boss_prog,
+            eff_kills,
             -int(res.leaked_count),
             int(res.life_points_left),
             -int(res.ally_deaths),
@@ -212,8 +232,8 @@ def _evolution_fitness(
     return (
         0,
         0,
-        boss_milestone,
-        int(res.enemies_killed),
+        boss_prog,
+        eff_kills,
         -int(res.leaked_count),
         int(res.life_points_left),
         -int(res.ally_deaths),
@@ -232,6 +252,7 @@ def _build_templates(
     forbid_locations: frozenset[tuple[int, int]],
     seed_placements: Sequence[TilePlacementHint] | None = None,
     locked_rcs: set[tuple[int, int]] | None = None,
+    enemy_route_tiles: set[tuple[int, int]] | None = None,
 ) -> list[_UnitTemplate]:
     """Construct immutable operator + summon templates with legal tile pools."""
     grid = stage.tile_grid
@@ -355,6 +376,55 @@ def _build_templates(
                     )
                 )
 
+    # Attach deployable stage gimmick cards (e.g., 7-18 `trap_012_mine` Anti-Personnel Mines, `trap_018_bomb`)
+    # so evolution automatically discovers optimal mine counts & enemy-route placements!
+    static_device_rcs = {
+        (pdev.row, pdev.col)
+        for pdev in stage.predefined_devices
+        if (not pdev.is_card) and pdev.row >= 0 and pdev.col >= 0
+    }
+    card_counts: dict[str, int] = {}
+    for pdev in stage.predefined_devices:
+        if (
+            pdev.is_card
+            and (not pdev.hidden)
+            and pdev.initial_cnt > 0
+            and pdev.device_id in ("trap_012_mine", "trap_018_bomb")
+        ):
+            card_counts[pdev.device_id] = card_counts.get(pdev.device_id, 0) + int(pdev.initial_cnt)
+    if card_counts and all_melee:
+        from src.sim.battle_sim import make_stage_card_hint
+
+        mine_legal = [rc for rc in all_melee if rc not in static_device_rcs]
+        if not mine_legal:
+            mine_legal = list(all_melee)
+        route_melee = [rc for rc in mine_legal if enemy_route_tiles and rc in enemy_route_tiles]
+        mine_safe = tuple(route_melee) if route_melee else _safe_subset(mine_legal)
+        for card_id, total_cnt in card_counts.items():
+            # Cap evolved mine slots to 6 (each gene can also toggle off to (-1,-1)) to keep DP & search efficient
+            n_slots = min(6, max(1, total_cnt))
+            card_label = "방해지뢰" if card_id == "trap_012_mine" else "폭탄"
+            card_lo = make_stage_card_hint(card_id, 0, 0, token_name=card_label).loadout
+            for ci in range(n_slots):
+                templates.append(
+                    _UnitTemplate(
+                        slot_idx=len(templates),
+                        loadout=card_lo,
+                        is_token=True,
+                        owner_slot_idx=None,
+                        role_tag=card_label,
+                        token_name=card_label,
+                        token_index=ci + 1,
+                        token_total=n_slots,
+                        uses_deploy_limit=False,
+                        legal_tiles=tuple(mine_legal),
+                        safe_tiles=mine_safe,
+                        allow_retreat_mutation=False,
+                        is_stage_card=True,
+                        stage_card_id=card_id,
+                    )
+                )
+
     return templates
 
 
@@ -403,6 +473,22 @@ def _random_genome(
     for pass_token in (False, True):
         for tpl in templates:
             if tpl.is_token != pass_token or genes[tpl.slot_idx] is not None:
+                continue
+            if tpl.is_stage_card:
+                # Optional gimmick slot: ~30% start unused (-1, -1) so evolution tunes optimal mine count (0..6)
+                if rng.random() < 0.30:
+                    genes[tpl.slot_idx] = UnitGene(slot_idx=tpl.slot_idx, row=-1, col=-1, direction=0)
+                    continue
+                pool = tpl.safe_tiles if (tpl.safe_tiles and rng.random() < 0.88) else tpl.legal_tiles
+                free = [rc for rc in pool if rc not in occupied]
+                if not free:
+                    free = [rc for rc in tpl.legal_tiles if rc not in occupied]
+                if not free:
+                    genes[tpl.slot_idx] = UnitGene(slot_idx=tpl.slot_idx, row=-1, col=-1, direction=0)
+                    continue
+                rc = rng.choice(free)
+                occupied.add(rc)
+                genes[tpl.slot_idx] = UnitGene(slot_idx=tpl.slot_idx, row=rc[0], col=rc[1], direction=0)
                 continue
             owner_g = genes[tpl.owner_slot_idx] if (tpl.is_token and tpl.owner_slot_idx is not None) else None
             allowed = _token_allowed_tiles(tpl, owner_g, rows, cols)
@@ -473,6 +559,10 @@ def _mutate_genome(
         for tpl in templates:
             if tpl.locked_rc is not None:
                 continue
+            if tpl.is_stage_card:
+                if rng.random() < 0.5:
+                    genes[tpl.slot_idx] = mate.genes[tpl.slot_idx]
+                continue
             src_idx = tpl.owner_slot_idx if tpl.is_token else tpl.slot_idx
             if src_idx in take_mate_main:
                 genes[tpl.slot_idx] = mate.genes[tpl.slot_idx]
@@ -480,7 +570,7 @@ def _mutate_genome(
             order = list(mate.deploy_order)
 
     def _occupied_except(skip_idx: int) -> set[tuple[int, int]]:
-        return {(g.row, g.col) for i, g in enumerate(genes) if i != skip_idx}
+        return {(g.row, g.col) for i, g in enumerate(genes) if i != skip_idx and g.row >= 0 and g.col >= 0}
 
     def _pick_neighbor_tile(tpl: _UnitTemplate, cur_rc: tuple[int, int], max_dist: int, occ: set[tuple[int, int]]) -> tuple[int, int]:
         cands = [
@@ -512,6 +602,19 @@ def _mutate_genome(
         new_dir = g.direction
         new_timing = g.skill_timing
         new_retreat = g.retreat_policy
+
+        if tpl.is_stage_card:
+            # Stage gimmick mine/bomb mutation: toggle on/off or relocate along enemy ground route tiles
+            if g.row < 0 or g.col < 0:
+                new_rc = _pick_any_tile(tpl, (-1, -1), occ)
+            elif roll < 0.20:
+                new_rc = (-1, -1)
+            elif local_only and roll < 0.65:
+                new_rc = _pick_neighbor_tile(tpl, (g.row, g.col), 2, occ)
+            else:
+                new_rc = _pick_any_tile(tpl, (g.row, g.col), occ)
+            genes[slot_idx] = UnitGene(slot_idx=slot_idx, row=new_rc[0], col=new_rc[1], direction=0)
+            return
 
         if local_only:
             if roll < 0.45:
@@ -580,6 +683,8 @@ def _mutate_genome(
                 continue
             g = genes[tpl.slot_idx]
             rc = (g.row, g.col)
+            if tpl.is_stage_card and (rc[0] < 0 or rc[1] < 0):
+                continue
             owner_g = genes[tpl.owner_slot_idx] if (tpl.is_token and tpl.owner_slot_idx is not None) else None
             allowed = _token_allowed_tiles(tpl, owner_g, rows, cols)
             if rc in used_rcs or (tpl.is_token and tpl.must_be_in_owner_range and rc not in allowed):
@@ -676,6 +781,30 @@ def _decode_genome(
                     token_total=tok_tpl.token_total,
                     uses_deploy_limit=tok_tpl.uses_deploy_limit,
                     owner_rc=(g.row, g.col),
+                )
+            )
+
+    # Append active evolved stage gimmick cards (e.g., 7-18 Anti-Personnel Mines)
+    stage_card_tpls = [tpl for tpl in templates if tpl.is_stage_card]
+    if stage_card_tpls:
+        from src.sim.battle_sim import make_stage_card_hint
+
+        occupied_main = {(h.row, h.col) for h in hints}
+        seen_mine_rcs: set[tuple[int, int]] = set()
+        for c_tpl in stage_card_tpls:
+            cg = genome.genes[c_tpl.slot_idx]
+            if cg.row < 0 or cg.col < 0:
+                continue
+            crc = (cg.row, cg.col)
+            if crc in occupied_main or crc in seen_mine_rcs:
+                continue
+            seen_mine_rcs.add(crc)
+            hints.append(
+                make_stage_card_hint(
+                    c_tpl.stage_card_id,
+                    cg.row,
+                    cg.col,
+                    token_name=c_tpl.token_name,
                 )
             )
 
@@ -868,6 +997,12 @@ def evolve_placements_with_simulator(
     schedule = extract_battle_schedule(stage, level_json)
     eff_roster = apply_predefined_roster_overlay(stage, roster)
     last_spawn_t = schedule.spawns[-1].spawn_time if schedule.spawns else 30.0
+    enemy_route_tiles: set[tuple[int, int]] = set()
+    for rt_obj in schedule.routes.values():
+        if getattr(rt_obj, "motion", "WALK") == "FLY":
+            continue
+        for step_pt in rt_obj.steps:
+            enemy_route_tiles.add((int(round(step_pt.row)), int(round(step_pt.col))))
 
     templates = _build_templates(
         stage,
@@ -875,6 +1010,7 @@ def evolve_placements_with_simulator(
         forbid_locations=schedule.runes.forbid_locations,
         seed_placements=seed_placements,
         locked_rcs=locked_rcs,
+        enemy_route_tiles=enemy_route_tiles,
     )
     if not templates:
         empty_sim = simulate_stage_battle(
@@ -945,13 +1081,18 @@ def evolve_placements_with_simulator(
     best_fit: tuple[Any, ...] | None = None
     best_res: BattleSimResult | None = None
     first_3star_gen: int | None = None
+    # Hall-of-fame of every distinct clearing genome discovered across all generations:
+    # sig -> (fitness, first_discovered_gen, genome, eval_sim_result)
+    clear_hall_of_fame: dict[
+        tuple[Any, ...], tuple[tuple[Any, ...], int, PlacementGenome, BattleSimResult]
+    ] = {}
 
     thr_ratio = max(0.10, min(1.0, float(target_clear_ratio)))
     threshold_count = max(1, int(round(pop_size * thr_ratio)))
     patience = max(1, int(plateau_patience))
     peak_3star_seen = -1
     peak_cleared_seen = -1
-    peak_kills_seen = -1
+    peak_progress_seen = -1.0
     stagnant_gens = 0
     stop_reason = "max_generations"
 
@@ -971,6 +1112,10 @@ def evolve_placements_with_simulator(
             else:
                 gen_evals += 1
             scored.append((fit, genome, res))
+            if res.cleared:
+                g_sig = genome.signature()
+                if g_sig not in clear_hall_of_fame:
+                    clear_hall_of_fame[g_sig] = (fit, gen, genome, res)
 
         scored.sort(key=lambda item: item[0], reverse=True)
 
@@ -1029,18 +1174,23 @@ def evolve_placements_with_simulator(
         if _is_clean_3star(top_res) and first_3star_gen is None:
             first_3star_gen = gen
 
-        # Track saturation / improvement across generations
+        # Track saturation / improvement across generations (including continuous boss/enemy HP damage progress)
+        top_progress = (
+            float(top_res.enemies_killed)
+            + float(top_res.unkilled_damage_progress)
+            + 3.0 * float(top_res.boss_damage_progress)
+        )
         improved_peak = (
             star3_cnt > peak_3star_seen
             or (peak_3star_seen <= 0 and cleared_cnt > peak_cleared_seen)
-            or (peak_cleared_seen <= 0 and int(top_res.enemies_killed) > peak_kills_seen)
+            or (peak_cleared_seen <= 0 and top_progress > peak_progress_seen + 0.05)
         )
         if star3_cnt > peak_3star_seen:
             peak_3star_seen = star3_cnt
         if cleared_cnt > peak_cleared_seen:
             peak_cleared_seen = cleared_cnt
-        if int(top_res.enemies_killed) > peak_kills_seen:
-            peak_kills_seen = int(top_res.enemies_killed)
+        if top_progress > peak_progress_seen:
+            peak_progress_seen = top_progress
 
         if improved_peak:
             stagnant_gens = 0
@@ -1084,21 +1234,138 @@ def evolve_placements_with_simulator(
                 next_pop.append(child)
         population = next_pop
 
-    # Final full-fidelity (dt=0.20 + playback snapshots) verification of the winning genome
-    final_hints, final_sk, final_ret = _decode_genome(stage, best_genome, templates, eff_roster)
-    final_sim = simulate_stage_battle(
-        stage,
-        final_hints,
-        level_json=level_json,
-        roster=eff_roster,
-        challenge_mode=challenge_mode,
-        respect_input_order=True,
-        retreat_policies=final_ret or None,
-        skill_timings=final_sk or None,
-        dt=0.20,
-        snapshot_interval=0.6,
-        _schedule=schedule,
-    )
+    # Verify top discovered clear variants with full playback snapshots so the user
+    # can immediately watch an authentic discovered clear without dt-mismatch regressions.
+    def _replay_genome_for_playback(
+        genome: PlacementGenome,
+        eval_res: BattleSimResult | None,
+    ) -> tuple[
+        list[TilePlacementHint],
+        dict[tuple[int, int], str],
+        dict[tuple[int, int], str],
+        BattleSimResult,
+        float,
+    ]:
+        c_hints, c_sk, c_ret = _decode_genome(stage, genome, templates, eff_roster)
+        sim_20 = simulate_stage_battle(
+            stage,
+            c_hints,
+            level_json=level_json,
+            roster=eff_roster,
+            challenge_mode=challenge_mode,
+            respect_input_order=True,
+            retreat_policies=c_ret or None,
+            skill_timings=c_sk or None,
+            dt=0.20,
+            snapshot_interval=0.6,
+            _schedule=schedule,
+        )
+        # If evaluation ran at a different dt (e.g. 0.25) and dt=0.20 lost the clear/3★,
+        # re-simulate at exact `eval_dt` so the discovered clear plays back faithfully.
+        needs_exact_dt = False
+        if abs(float(eval_dt) - 0.20) > 1e-6 and eval_res is not None:
+            if _is_clean_3star(eval_res) and not _is_clean_3star(sim_20):
+                needs_exact_dt = True
+            elif eval_res.cleared and not sim_20.cleared:
+                needs_exact_dt = True
+        if needs_exact_dt:
+            sim_exact = simulate_stage_battle(
+                stage,
+                c_hints,
+                level_json=level_json,
+                roster=eff_roster,
+                challenge_mode=challenge_mode,
+                respect_input_order=True,
+                retreat_policies=c_ret or None,
+                skill_timings=c_sk or None,
+                dt=float(eval_dt),
+                snapshot_interval=0.6,
+                _schedule=schedule,
+            )
+            if _evolution_fitness(sim_exact, last_spawn_t) > _evolution_fitness(sim_20, last_spawn_t):
+                return c_hints, c_sk, c_ret, sim_exact, float(eval_dt)
+        return c_hints, c_sk, c_ret, sim_20, 0.20
+
+    max_clear_variants = 5
+    discovered_clears: list[DiscoveredClearVariant] = []
+    if clear_hall_of_fame:
+        # Sort all unique discovered clears: clean 3★ first, then highest fitness, then earliest gen
+        hof_sorted = sorted(
+            clear_hall_of_fame.values(),
+            key=lambda item: (1 if _is_clean_3star(item[3]) else 0, item[0], -item[1]),
+            reverse=True,
+        )
+        # Pick up to `max_clear_variants` candidates, preferring spatially distinct layouts first
+        selected_hof: list[tuple[tuple[Any, ...], int, PlacementGenome, BattleSimResult]] = []
+        seen_pos_keys: set[tuple[tuple[int, int, int], ...]] = set()
+        for item in hof_sorted:
+            pos_key = tuple((g.row, g.col, g.direction) for g in item[2].genes)
+            if pos_key not in seen_pos_keys:
+                seen_pos_keys.add(pos_key)
+                selected_hof.append(item)
+                if len(selected_hof) >= max_clear_variants:
+                    break
+        if len(selected_hof) < max_clear_variants:
+            selected_sigs = {item[2].signature() for item in selected_hof}
+            for item in hof_sorted:
+                if item[2].signature() in selected_sigs:
+                    continue
+                selected_hof.append(item)
+                selected_sigs.add(item[2].signature())
+                if len(selected_hof) >= max_clear_variants:
+                    break
+
+        verified_rows: list[
+            tuple[
+                int,
+                float,
+                list[TilePlacementHint],
+                BattleSimResult,
+                dict[tuple[int, int], str],
+                dict[tuple[int, int], str],
+            ]
+        ] = []
+        for _fit_h, disc_gen, g_h, eval_r in selected_hof:
+            c_hints, c_sk, c_ret, c_sim, c_dt = _replay_genome_for_playback(g_h, eval_r)
+            if c_sim.cleared:
+                verified_rows.append((disc_gen, c_dt, c_hints, c_sim, c_ret, c_sk))
+
+        # Prefer clean 3★ clears, standard 0.20s dt when tied on stars/deaths, then highest score
+        verified_rows.sort(
+            key=lambda row: (
+                1 if _is_clean_3star(row[3]) else 0,
+                1 if row[3].cleared else 0,
+                int(row[3].stars),
+                -int(row[3].ally_deaths),
+                1 if abs(row[1] - 0.20) <= 1e-6 else 0,
+                compute_sim_total_score(row[3], last_spawn_t),
+            ),
+            reverse=True,
+        )
+        discovered_clears = [
+            DiscoveredClearVariant(
+                rank=idx + 1,
+                discovered_gen=row[0],
+                sim_dt=round(float(row[1]), 3),
+                placements=row[2],
+                sim_result=row[3],
+                retreat_policies=row[4],
+                skill_timings=row[5],
+            )
+            for idx, row in enumerate(verified_rows)
+        ]
+
+    if discovered_clears:
+        winner = discovered_clears[0]
+        final_hints = winner.placements
+        final_sim = winner.sim_result
+        final_ret = winner.retreat_policies
+        final_sk = winner.skill_timings
+        final_dt = winner.sim_dt
+    else:
+        final_hints, final_sk, final_ret, final_sim, final_dt = _replay_genome_for_playback(
+            best_genome, best_res
+        )
 
     elapsed_total = round(time.perf_counter() - t_start, 2)
     difficulty = assess_evolution_difficulty(
@@ -1113,6 +1380,7 @@ def evolve_placements_with_simulator(
         summary = (
             f"진화 탐색 {len(history)}세대 완료 · 난이도 [{difficulty.label_kr} {difficulty.difficulty_score:.1f}/100] "
             f"(최대 동시 3★ {difficulty.max_concurrent_3star}/{pop_size}개 · "
+            f"재생 가능 클리어 {len(discovered_clears)}종 · "
             f"{f'Gen {difficulty.threshold_gen} 임계치 도달' if difficulty.threshold_reached else '포화 수렴'} · "
             f"최종 3★ {final_sim.duration_sec:.1f}s · 시뮬 {total_evals}회, {elapsed_total:.1f}s)"
         )
@@ -1120,6 +1388,7 @@ def evolve_placements_with_simulator(
         summary = (
             f"진화 탐색 {len(history)}세대 완료 · 난이도 [{difficulty.label_kr} {difficulty.difficulty_score:.1f}/100] "
             f"(최대 동시 클리어 {difficulty.max_concurrent_cleared}/{pop_size}개 · "
+            f"재생 가능 클리어 {len(discovered_clears)}종 · "
             f"최고 {final_sim.stars}★ {final_sim.enemies_killed}/{final_sim.total_enemies} · 시뮬 {total_evals}회, {elapsed_total:.1f}s)"
         )
     else:
@@ -1134,6 +1403,8 @@ def evolve_placements_with_simulator(
         sim_result=final_sim,
         retreat_policies=final_ret,
         skill_timings=final_sk,
+        sim_dt=round(float(final_dt), 3),
+        discovered_clears=discovered_clears,
         generations_run=len(history),
         total_evals=total_evals,
         cache_hits=total_cache_hits,

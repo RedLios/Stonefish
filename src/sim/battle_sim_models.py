@@ -308,6 +308,9 @@ class BattleSimResult:
     frames: list[SimFrameSnapshot]
     retreats: int = 0
     deploy_order_labels: list[str] = field(default_factory=list)
+    # Continuous partial-damage progress for unkilled/leaked enemies (higher when surviving/leaked HP is lower)
+    unkilled_damage_progress: float = 0.0
+    boss_damage_progress: float = 0.0
 
 
 def _calc_damage(atk: float, dmg_type: str, target_def: float, target_res: float) -> float:
@@ -353,8 +356,10 @@ def compute_clear_speed_bonus(res: BattleSimResult, last_spawn_t: float) -> floa
 def compute_sim_total_score(res: BattleSimResult, last_spawn_t: float) -> float:
     """Unified simulation quality score combining clear star rating + clear speed bonus."""
     if not res.cleared:
-        kill_ratio = float(res.enemies_killed) / max(1, int(res.total_enemies))
-        return round(max(0.0, 40.0 * kill_ratio - 4.0 * res.leaked_count - 2.0 * res.ally_deaths), 2)
+        eff_kills = float(res.enemies_killed) + max(0.0, float(res.unkilled_damage_progress))
+        kill_ratio = min(1.0, eff_kills / max(1, int(res.total_enemies)))
+        boss_bonus = min(12.0, 5.0 * max(0.0, float(res.boss_damage_progress)))
+        return round(max(0.0, 40.0 * kill_ratio + boss_bonus - 4.0 * res.leaked_count - 2.0 * res.ally_deaths), 2)
     base_grade = {3: 100.0, 2: 78.0, 1: 60.0}.get(int(res.stars), 50.0)
     spd_bonus = compute_clear_speed_bonus(res, last_spawn_t)
     return round(base_grade + spd_bonus + 0.5 * res.life_points_left - 2.0 * res.ally_deaths, 2)
@@ -363,15 +368,18 @@ def compute_sim_total_score(res: BattleSimResult, last_spawn_t: float) -> float:
 def _sim_objective(
     res: BattleSimResult,
     last_spawn_t: float = 0.0,
-) -> tuple[int, int, int, int, int, int, float, float]:
-    """Lexicographic maximization objective: 3* clear -> 0 leaks -> LP -> kills -> 0 deaths -> speed bonus."""
+) -> tuple[int, int, int, int, float, float, int, float, float]:
+    """Lexicographic maximization objective: 3* clear -> 0 leaks -> LP -> boss/enemy HP damage progress -> 0 deaths -> speed."""
     spd = compute_clear_speed_bonus(res, last_spawn_t)
+    eff_kills = round(float(res.enemies_killed) + max(0.0, float(res.unkilled_damage_progress)), 4)
+    boss_prog = round(max(0.0, float(res.boss_damage_progress)), 4)
     return (
         1 if res.cleared else 0,
         int(res.stars),
         -int(res.leaked_count),
         int(res.life_points_left),
-        int(res.enemies_killed),
+        boss_prog,
+        eff_kills,
         -int(res.ally_deaths),
         spd,
         -float(res.duration_sec),

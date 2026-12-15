@@ -7,6 +7,8 @@ import {
   type ScannedRosterItemDto,
 } from "../api/client";
 
+const PAGE_SIZE = 60;
+
 function fileToDataUrl(file: File | Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -16,19 +18,23 @@ function fileToDataUrl(file: File | Blob): Promise<string> {
   });
 }
 
-export const RosterView: React.FC = () => {
+export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
   const [ops, setOps] = useState<OperatorItem[]>([]);
+  const [loadingOps, setLoadingOps] = useState(true);
   const [roster, setRoster] = useState<RosterResponse | null>(null);
   const [entries, setEntries] = useState<Record<string, RosterEntry>>({});
   const [restrictOwned, setRestrictOwned] = useState(false);
   const [defaultMax, setDefaultMax] = useState(true);
 
+  // View filters & pagination
   const [query, setQuery] = useState("");
   const [profession, setProfession] = useState("ALL");
   const [onlyOwned, setOnlyOwned] = useState(false);
+  const [page, setPage] = useState(0);
+  const [showAllPages, setShowAllPages] = useState(false);
+
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [syncingAvatars, setSyncingAvatars] = useState(false);
   const [banner, setBanner] = useState<{ kind: "ok" | "error" | "info"; text: string } | null>(
     null
   );
@@ -42,6 +48,7 @@ export const RosterView: React.FC = () => {
   const [scanExcludeOwned, setScanExcludeOwned] = useState(false);
 
   const loadAll = () => {
+    setLoadingOps(true);
     Promise.all([api.operators("", "ALL", 500), api.getRoster()])
       .then(([opRes, ros]) => {
         setOps(opRes.items);
@@ -50,7 +57,8 @@ export const RosterView: React.FC = () => {
         setRestrictOwned(ros.restrict_to_owned);
         setDefaultMax(ros.default_max_level);
       })
-      .catch((e) => setBanner({ kind: "error", text: String(e) }));
+      .catch((e) => setBanner({ kind: "error", text: String(e) }))
+      .finally(() => setLoadingOps(false));
   };
 
   useEffect(() => {
@@ -60,7 +68,10 @@ export const RosterView: React.FC = () => {
   const runImageScan = async (images: { name: string; data_url: string }[]) => {
     if (images.length === 0) return;
     setScanning(true);
-    setBanner({ kind: "info", text: `${images.length}장 이미지에서 오퍼레이터 카드 OCR 스캔 중...` });
+    setBanner({
+      kind: "info",
+      text: `${images.length}장 이미지에서 오퍼레이터 카드 OCR 스캔 중...`,
+    });
     try {
       const res = await api.scanRosterImages(images);
       setScanItems(res.items.map((it) => ({ ...it, selected: true })));
@@ -145,22 +156,6 @@ export const RosterView: React.FC = () => {
     }
   };
 
-  const handleSyncAvatars = async () => {
-    setSyncingAvatars(true);
-    setBanner({ kind: "info", text: "오퍼레이터 초상화 DB 동기화 중 (data/avatars)..." });
-    try {
-      const res = await api.syncAvatars();
-      setBanner({
-        kind: "ok",
-        text: `초상화 동기화 완료: 신규 ${res.downloaded} · 기존 ${res.skipped} · 실패 ${res.failed}`,
-      });
-    } catch (e) {
-      setBanner({ kind: "error", text: String(e) });
-    } finally {
-      setSyncingAvatars(false);
-    }
-  };
-
   const filteredOps = useMemo(() => {
     const q = query.trim().toLowerCase();
     return ops.filter((op) => {
@@ -174,6 +169,17 @@ export const RosterView: React.FC = () => {
       return true;
     });
   }, [ops, profession, onlyOwned, query, entries]);
+
+  useEffect(() => {
+    setPage(0);
+  }, [query, profession, onlyOwned]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredOps.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+  const displayedOps = useMemo(() => {
+    if (showAllPages) return filteredOps;
+    return filteredOps.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+  }, [filteredOps, showAllPages, safePage]);
 
   const ownedCount = useMemo(
     () => Object.values(entries).filter((e) => e.owned).length,
@@ -254,34 +260,29 @@ export const RosterView: React.FC = () => {
   });
 
   return (
-    <div className="crystal-panel scroll-col" style={{ height: "100%", gap: 10 }}>
+    <div className="sf-panel scroll-col" style={{ height: "100%", gap: 10 }}>
       <div className="panel-heading" style={{ marginBottom: 0, flexWrap: "wrap" }}>
         <div>
-          <h3 className="panel-title">내 오퍼레이터 로스터 (육성 스펙 · 스크린샷 스캔)</h3>
+          <h3 className="panel-title">내 오퍼레이터 로스터</h3>
           <div className="panel-sub">
-            보유 오퍼레이터와 정예화/레벨을 등록하거나 스크린샷/클립보드(`Ctrl+V`)로 자동 스캔할 수
-            있습니다.
+            보유 오퍼를 체크하거나 스크린샷/`Ctrl+V`로 일괄 등록하세요. 아래{" "}
+            <b>AI 추천을 보유 오퍼로 제한</b>을 켜고 저장하면 맵 추천에 내 로스터가 반영됩니다.
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-          <span className="crystal-pill">보유 {ownedCount}명</span>
+          <span className="sf-pill">
+            보유 {ownedCount} / {ops.length}명
+          </span>
           <button
-            className={`crystal-btn sm ${showScanner ? "primary" : ""}`}
+            className={`sf-btn sm ${showScanner ? "primary" : ""}`}
             onClick={() => setShowScanner((v) => !v)}
           >
-            📷 스크린샷·Ctrl+V 스캔
+            스크린샷·Ctrl+V 스캔
           </button>
-          <button
-            className="crystal-btn sm"
-            disabled={syncingAvatars}
-            onClick={handleSyncAvatars}
-          >
-            {syncingAvatars ? "동기화 중..." : "🖼 초상화 DB 동기화"}
-          </button>
-          <button className="crystal-btn sm" onClick={handleResetAllMax}>
+          <button className="sf-btn sm" onClick={handleResetAllMax}>
             보유 전원 만렙
           </button>
-          <button className="crystal-btn primary" disabled={saving} onClick={handleSave}>
+          <button className="sf-btn primary" disabled={saving} onClick={handleSave}>
             {saving ? "저장 중..." : dirty ? "변경 사항 저장 *" : "로스터 저장"}
           </button>
         </div>
@@ -304,7 +305,15 @@ export const RosterView: React.FC = () => {
             gap: 8,
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
             <div>
               <b style={{ color: "#fde047" }}>스크린샷 / 클립보드(Ctrl+V) 로스터 자동 스캐너</b>
               <div className="panel-sub">
@@ -313,8 +322,8 @@ export const RosterView: React.FC = () => {
               </div>
             </div>
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <label className="crystal-btn sm primary" style={{ cursor: "pointer" }}>
-                {scanning ? "스캔 중..." : "📁 스크린샷 선택 (다중)"}
+              <label className="sf-btn sm primary" style={{ cursor: "pointer" }}>
+                {scanning ? "스캔 중..." : "스크린샷 선택 (다중)"}
                 <input
                   type="file"
                   accept="image/*"
@@ -326,10 +335,10 @@ export const RosterView: React.FC = () => {
               </label>
               {scanItems.length > 0 && (
                 <>
-                  <button className="crystal-btn sm success" onClick={handleApplyScan}>
-                    ✓ 선택 항목 로스터 반영 ({scanItems.filter((x) => x.selected).length}명)
+                  <button className="sf-btn sm success" onClick={handleApplyScan}>
+                    선택 항목 반영 ({scanItems.filter((x) => x.selected).length}명)
                   </button>
-                  <button className="crystal-btn sm" onClick={() => setScanItems([])}>
+                  <button className="sf-btn sm" onClick={() => setScanItems([])}>
                     초기화
                   </button>
                 </>
@@ -340,7 +349,7 @@ export const RosterView: React.FC = () => {
           {scanItems.length > 0 && (
             <>
               <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-                <label className="crystal-check">
+                <label className="sf-check">
                   <input
                     type="checkbox"
                     checked={scanOnlyUncertain}
@@ -348,7 +357,7 @@ export const RosterView: React.FC = () => {
                   />
                   확인 필요 항목만 보기
                 </label>
-                <label className="crystal-check">
+                <label className="sf-check">
                   <input
                     type="checkbox"
                     checked={scanExcludeOwned}
@@ -372,7 +381,7 @@ export const RosterView: React.FC = () => {
                     className={`list-card ${it.selected ? "selected" : ""}`}
                     style={{ cursor: "default", padding: "6px 8px" }}
                   >
-                    <label className="crystal-check" style={{ flex: 1 }}>
+                    <label className="sf-check" style={{ flex: 1, minWidth: 0 }}>
                       <input
                         type="checkbox"
                         checked={it.selected}
@@ -384,17 +393,20 @@ export const RosterView: React.FC = () => {
                           )
                         }
                       />
-                      <div>
-                        <span className={`rarity-${it.rarity}`}>{it.rarity}★</span> <b>{it.name}</b>
-                        <div style={{ fontSize: 10, color: it.phase_uncertain ? "#fb923c" : "#a8a29e" }}>
+                      <div className="op-info-col">
+                        <div className="op-name-line">
+                          <span className={`rarity-${it.rarity}`}>{it.rarity}★</span>
+                          <b>{it.name}</b>
+                        </div>
+                        <div style={{ fontSize: 10, color: it.phase_uncertain ? "#fb923c" : "var(--text-muted)" }}>
                           신뢰도 {(it.confidence * 100).toFixed(0)}%
                           {it.phase_uncertain ? " · 정예화 확인필요" : ""}
                         </div>
                       </div>
                     </label>
-                    <div style={{ display: "flex", gap: 4 }}>
+                    <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
                       <select
-                        className="crystal-select"
+                        className="sf-select"
                         style={{ padding: "2px 4px", fontSize: 11 }}
                         value={it.phase}
                         onChange={(e) =>
@@ -410,7 +422,7 @@ export const RosterView: React.FC = () => {
                         <option value={2}>E2</option>
                       </select>
                       <input
-                        className="crystal-input"
+                        className="sf-input"
                         type="number"
                         min={1}
                         max={90}
@@ -435,152 +447,230 @@ export const RosterView: React.FC = () => {
         </div>
       )}
 
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: 10,
-          alignItems: "center",
-          padding: 9,
-          borderRadius: 0,
-          border: "1px solid rgba(250,204,21,0.18)",
-          background: "rgba(10,10,14,0.7)",
-        }}
-      >
-        <input
-          className="crystal-input"
-          placeholder="오퍼레이터 검색..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          style={{ width: 210 }}
-        />
-        <select
-          className="crystal-select"
-          value={profession}
-          onChange={(e) => setProfession(e.target.value)}
+      {/* Separated View Filters + Saved AI Preferences */}
+      <div className="toolbar-box" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <input
+            className="sf-input"
+            placeholder="오퍼레이터 검색..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            style={{ width: 200 }}
+          />
+          <select
+            className="sf-select"
+            value={profession}
+            onChange={(e) => setProfession(e.target.value)}
+          >
+            <option value="ALL">전체 직군</option>
+            <option value="PIONEER">뱅가드</option>
+            <option value="WARRIOR">가드</option>
+            <option value="TANK">디펜더</option>
+            <option value="SNIPER">스나이퍼</option>
+            <option value="CASTER">캐스터</option>
+            <option value="MEDIC">메딕</option>
+            <option value="SUPPORT">서포터</option>
+            <option value="SPECIAL">스페셜리스트</option>
+          </select>
+          <label className="sf-check">
+            <input
+              type="checkbox"
+              checked={onlyOwned}
+              onChange={(e) => setOnlyOwned(e.target.checked)}
+            />
+            보유 오퍼만 보기
+          </label>
+          <div style={{ marginLeft: "auto", display: "flex", gap: 6, alignItems: "center" }}>
+            <button className="sf-btn sm" onClick={() => handleMarkVisibleOwned(true)}>
+              필터 결과 보유
+            </button>
+            <button className="sf-btn sm" onClick={() => handleMarkVisibleOwned(false)}>
+              필터 결과 해제
+            </button>
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 12,
+            alignItems: "center",
+            paddingTop: 6,
+            borderTop: "1px solid rgba(255,255,255,0.08)",
+          }}
         >
-          <option value="ALL">전체 직군</option>
-          <option value="PIONEER">뱅가드</option>
-          <option value="WARRIOR">가드</option>
-          <option value="TANK">디펜더</option>
-          <option value="SNIPER">스나이퍼</option>
-          <option value="CASTER">캐스터</option>
-          <option value="MEDIC">메딕</option>
-          <option value="SUPPORT">서포터</option>
-          <option value="SPECIAL">스페셜리스트</option>
-        </select>
-        <label className="crystal-check">
-          <input
-            type="checkbox"
-            checked={onlyOwned}
-            onChange={(e) => setOnlyOwned(e.target.checked)}
-          />
-          보유 오퍼만 보기
-        </label>
-        <label className="crystal-check">
-          <input
-            type="checkbox"
-            checked={restrictOwned}
-            onChange={(e) => {
-              setRestrictOwned(e.target.checked);
-              setDirty(true);
-            }}
-          />
-          AI 추천을 보유 오퍼로 제한
-        </label>
-        <label className="crystal-check">
-          <input
-            type="checkbox"
-            checked={defaultMax}
-            onChange={(e) => {
-              setDefaultMax(e.target.checked);
-              setDirty(true);
-            }}
-          />
-          미등록 오퍼 만렙 간주
-        </label>
-        <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
-          <button className="crystal-btn sm" onClick={() => handleMarkVisibleOwned(true)}>
-            표시 목록 보유
-          </button>
-          <button className="crystal-btn sm" onClick={() => handleMarkVisibleOwned(false)}>
-            표시 목록 해제
-          </button>
+          <span className="stat-label" style={{ color: "var(--gold-primary)" }}>
+            AI 추천 반영 설정 (저장됨)
+          </span>
+          <label className="sf-check">
+            <input
+              type="checkbox"
+              checked={restrictOwned}
+              onChange={(e) => {
+                setRestrictOwned(e.target.checked);
+                setDirty(true);
+              }}
+            />
+            AI 추천을 보유 오퍼로 제한
+          </label>
+          <label className="sf-check">
+            <input
+              type="checkbox"
+              checked={defaultMax}
+              onChange={(e) => {
+                setDefaultMax(e.target.checked);
+                setDirty(true);
+              }}
+            />
+            미등록 오퍼 만렙 간주
+          </label>
+
+          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, fontSize: 11 }}>
+            <span className="panel-sub">표시 {filteredOps.length}명</span>
+            {!showAllPages && totalPages > 1 && (
+              <>
+                <button
+                  className="sf-btn sm"
+                  disabled={safePage <= 0}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                >
+                  이전
+                </button>
+                <span style={{ color: "var(--text-body)", fontFamily: "var(--font-mono)" }}>
+                  {safePage + 1}/{totalPages}
+                </span>
+                <button
+                  className="sf-btn sm"
+                  disabled={safePage + 1 >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                >
+                  다음
+                </button>
+              </>
+            )}
+            {filteredOps.length > PAGE_SIZE && (
+              <button
+                className="sf-btn sm"
+                onClick={() => setShowAllPages((v) => !v)}
+              >
+                {showAllPages ? `${PAGE_SIZE}명씩 보기` : "전체 보기"}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
       <div className="scroll-list">
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(290px, 1fr))",
-            gap: 8,
-          }}
-        >
-          {filteredOps.map((op) => {
-            const ent = entries[op.char_id] || {
-              char_id: op.char_id,
-              owned: false,
-              phase: Math.min(2, op.max_phase),
-              level: Math.min(60, op.max_level),
-            };
-            return (
-              <div
-                key={op.char_id}
-                className={`list-card ${ent.owned ? "selected" : ""}`}
-                style={{ cursor: "default", padding: "8px 10px" }}
-              >
-                <label className="crystal-check" style={{ flex: 1 }}>
-                  <input
-                    type="checkbox"
-                    checked={ent.owned}
-                    onChange={(e) => updateEntry(op, { owned: e.target.checked })}
-                  />
-                  {op.avatar_url && (
-                    <img
-                      src={api.assetUrl(op.avatar_url) || undefined}
-                      alt=""
-                      style={{ width: 28, height: 28, borderRadius: 0, objectFit: "cover", border: "1px solid rgba(250,204,21,0.35)" }}
+        {loadingOps ? (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 8 }}>
+            <div className="skeleton-card" style={{ height: 52 }} />
+            <div className="skeleton-card" style={{ height: 52 }} />
+            <div className="skeleton-card" style={{ height: 52 }} />
+            <div className="skeleton-card" style={{ height: 52 }} />
+          </div>
+        ) : (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(285px, 1fr))",
+              gap: 7,
+            }}
+          >
+            {displayedOps.map((op) => {
+              const ent = entries[op.char_id] || {
+                char_id: op.char_id,
+                owned: false,
+                phase: Math.min(2, op.max_phase),
+                level: Math.min(60, op.max_level),
+              };
+              return (
+                <div
+                  key={op.char_id}
+                  className={`list-card ${ent.owned ? "selected" : ""}`}
+                  style={{
+                    cursor: "pointer",
+                    padding: "7px 10px",
+                    opacity: ent.owned ? 1 : 0.72,
+                  }}
+                  onClick={(e) => {
+                    // Toggle ownership when clicking card body (ignore direct clicks on select/input/checkbox)
+                    const tag = (e.target as HTMLElement).tagName;
+                    if (tag === "SELECT" || tag === "INPUT" || tag === "OPTION") return;
+                    updateEntry(op, { owned: !ent.owned });
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={ent.owned}
+                      style={{ accentColor: "var(--gold-primary)", cursor: "pointer", flexShrink: 0 }}
+                      onChange={(e) => updateEntry(op, { owned: e.target.checked })}
                     />
-                  )}
-                  <div>
-                    <span className={`rarity-${op.rarity}`}>{op.rarity}★</span> <b>{op.name}</b>
-                    <div style={{ fontSize: 10, color: "#a8a29e" }}>{op.sub_profession_name}</div>
+                    {op.avatar_url && (
+                      <img
+                        src={api.assetUrl(op.avatar_url) || undefined}
+                        alt=""
+                        loading="lazy"
+                        style={{
+                          width: 28,
+                          height: 28,
+                          objectFit: "cover",
+                          border: "1px solid rgba(250,204,21,0.35)",
+                          flexShrink: 0,
+                        }}
+                      />
+                    )}
+                    <div className="op-info-col">
+                      <div className="op-name-line">
+                        <span className={`rarity-${op.rarity}`}>{op.rarity}★</span>
+                        <b title={op.name}>{op.name}</b>
+                      </div>
+                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                        {op.sub_profession_name}
+                      </div>
+                    </div>
                   </div>
-                </label>
 
-                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                  <select
-                    className="crystal-select"
-                    style={{ padding: "3px 5px", fontSize: 11 }}
-                    value={ent.phase}
-                    onChange={(e) =>
-                      updateEntry(op, { owned: true, phase: Number(e.target.value) })
-                    }
-                  >
-                    <option value={0}>E0</option>
-                    {op.max_phase >= 1 && <option value={1}>E1</option>}
-                    {op.max_phase >= 2 && <option value={2}>E2</option>}
-                  </select>
-                  <input
-                    className="crystal-input"
-                    type="number"
-                    min={1}
-                    max={op.max_level}
-                    value={ent.level}
-                    style={{ width: 52, padding: "3px 5px", fontSize: 11 }}
-                    onChange={(e) =>
-                      updateEntry(op, {
-                        owned: true,
-                        level: Math.max(1, Math.min(op.max_level, Number(e.target.value) || 1)),
-                      })
-                    }
-                  />
+                  {ent.owned ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                      <select
+                        className="sf-select"
+                        style={{ padding: "3px 5px", fontSize: 11 }}
+                        value={ent.phase}
+                        onChange={(e) =>
+                          updateEntry(op, { owned: true, phase: Number(e.target.value) })
+                        }
+                      >
+                        <option value={0}>E0</option>
+                        {op.max_phase >= 1 && <option value={1}>E1</option>}
+                        {op.max_phase >= 2 && <option value={2}>E2</option>}
+                      </select>
+                      <input
+                        className="sf-input"
+                        type="number"
+                        min={1}
+                        max={op.max_level}
+                        value={ent.level}
+                        style={{ width: 50, padding: "3px 5px", fontSize: 11 }}
+                        onChange={(e) =>
+                          updateEntry(op, {
+                            owned: true,
+                            level: Math.max(1, Math.min(op.max_level, Number(e.target.value) || 1)),
+                          })
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <span className="panel-sub" style={{ fontSize: 10, flexShrink: 0 }}>
+                      미보유
+                    </span>
+                  )}
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {roster && (

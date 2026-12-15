@@ -52,7 +52,7 @@ from src.core.config import ARTIFACTS_DIR, LOADOUT_GROUP_WEIGHTS, LOCK_FILE
 from src.legacy_qt.gui_search import OperatorSearchWidget
 from src.legacy_qt.gui_stage_map_tab import StageMapViewerTab
 from src.legacy_qt.gui_surface_tabs import PointSurfaceMatchTab, SurfaceCompareTab
-from src.legacy_qt.gui_theme import CRYSTAL_MAIN_STYLESHEET
+from src.legacy_qt.gui_theme import MAIN_STYLESHEET
 from src.operators.loadout import (
     LoadoutSimilarityEngine,
     LoadoutVectorMode,
@@ -243,7 +243,7 @@ QUICK_PICKS: tuple[str, ...] = (
     "텍사스",
 )
 
-DARK_STYLESHEET = CRYSTAL_MAIN_STYLESHEET
+DARK_STYLESHEET = MAIN_STYLESHEET
 
 
 class PipelineWorker(QThread):

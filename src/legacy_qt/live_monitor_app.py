@@ -62,7 +62,7 @@ from src.legacy_qt.app_icon import load_app_icon, set_windows_app_id
 from src.ml.clear_records import ClearRecord, ClearRecordStore
 from src.core.config import ARTIFACTS_DIR, CLEAR_RECORDS_FILE, USER_ROSTER_FILE
 from src.legacy_qt.gui_search import extract_chosung, is_chosung_query
-from src.legacy_qt.gui_theme import CRYSTAL_MONITOR_STYLESHEET
+from src.legacy_qt.gui_theme import MONITOR_STYLESHEET as _MONITOR_STYLESHEET
 from src.vision.live_monitor import (
     SCREEN_KIND_KR,
     LiveMonitorEvent,
@@ -89,7 +89,7 @@ from src.vision.roster_scanner import RosterScanResult, list_unscanned_operators
 from src.sim.stage import StageRepository
 from src.operators.vectorizer import load_artifacts
 
-MONITOR_STYLESHEET = CRYSTAL_MONITOR_STYLESHEET
+MONITOR_STYLESHEET = _MONITOR_STYLESHEET
 
 
 class LiveMonitorMainWindow(QMainWindow):

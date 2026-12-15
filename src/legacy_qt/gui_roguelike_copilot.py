@@ -34,7 +34,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.legacy_qt.gui_theme import CRYSTAL_DIALOG_STYLESHEET
+from src.legacy_qt.gui_theme import DIALOG_STYLESHEET
 from src.operators.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.roguelike.roguelike import (
     RoguelikeRelicInfo,
@@ -88,7 +88,7 @@ class RoguelikeDraftDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("통합전략 (록라) 모집 · 2정예화 코파일럿")
         self.resize(1120, 760)
-        self.setStyleSheet(CRYSTAL_DIALOG_STYLESHEET)
+        self.setStyleSheet(DIALOG_STYLESHEET)
 
         self.stage_repo = stage_repo
         self.loadout_engine = loadout_engine

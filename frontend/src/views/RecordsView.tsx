@@ -5,6 +5,7 @@ import {
   type RecordsResponse,
   type ScoreboardReport,
 } from "../api/client";
+import { getEnumUrlParam, updateUrlParams } from "../utils/urlState";
 
 const FAIL_REASON_OPTIONS = [
   "",
@@ -15,6 +16,40 @@ const FAIL_REASON_OPTIONS = [
   "기믹 대응 부족",
   "배치/화력 총량 부족",
 ];
+
+const MODEL_NAME_KR: Record<string, string> = {
+  base_rate: "기준선 (평균 클리어율)",
+  simplex: "Simplex 편성 예측",
+  popularity: "인기도 기준선",
+  stage_recommender: "스테이지 추천기",
+};
+
+const METRIC_LABEL_KR: Record<string, { label: string; pct?: boolean }> = {
+  brier: { label: "Brier" },
+  log_loss: { label: "Log-Loss" },
+  accuracy: { label: "정확도", pct: true },
+};
+
+function formatMetricPair(key: string, val: number): string {
+  const mapped = METRIC_LABEL_KR[key];
+  if (mapped) {
+    return `${mapped.label} ${mapped.pct ? `${(val * 100).toFixed(1)}%` : val.toFixed(4)}`;
+  }
+  if (key.startsWith("recall@")) {
+    return `Recall@${key.slice(7)} ${(val * 100).toFixed(1)}%`;
+  }
+  return `${key} ${val.toFixed(4)}`;
+}
+
+function formatTimestamp(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
 
 const PAGE_SIZE = 50;
 
@@ -32,10 +67,24 @@ interface EditDraft {
 export const RecordsView: React.FC<{
   health: HealthResponse | null;
   onRecordsChanged?: () => void;
-}> = ({ health, onRecordsChanged }) => {
+  advancedMode?: boolean;
+}> = ({ health, onRecordsChanged, advancedMode = false }) => {
   const [data, setData] = useState<RecordsResponse | null>(null);
+  const [loadingData, setLoadingData] = useState(true);
   const [scoreboard, setScoreboard] = useState<ScoreboardReport | null>(null);
-  const [rightTab, setRightTab] = useState<RightTab>("records");
+  const [rightTab, setRightTab] = useState<RightTab>(() =>
+    getEnumUrlParam("sub", ["records", "scoreboard", "batches"] as const, "records")
+  );
+
+  useEffect(() => {
+    if (!advancedMode && rightTab !== "records") {
+      setRightTab("records");
+    }
+  }, [advancedMode, rightTab]);
+
+  useEffect(() => {
+    updateUrlParams({ sub: rightTab });
+  }, [rightTab]);
   const [importMode, setImportMode] = useState<"copilot" | "bundle">("copilot");
   const [jsonInput, setJsonInput] = useState("");
   const [stageFilter, setStageFilter] = useState("");
@@ -47,6 +96,7 @@ export const RecordsView: React.FC<{
 
   const loadRecords = useCallback(
     (targetPage = page, st = stageFilter, contrib = contribFilter) => {
+      setLoadingData(true);
       api
         .records(PAGE_SIZE, {
           offset: targetPage * PAGE_SIZE,
@@ -54,7 +104,8 @@ export const RecordsView: React.FC<{
           contributor: contrib,
         })
         .then(setData)
-        .catch((e) => setBanner({ kind: "error", text: String(e) }));
+        .catch((e) => setBanner({ kind: "error", text: String(e) }))
+        .finally(() => setLoadingData(false));
     },
     [page, stageFilter, contribFilter]
   );
@@ -156,47 +207,16 @@ export const RecordsView: React.FC<{
     }
   };
 
-  const handleTrainSimplex = async () => {
-    setBusy(true);
-    setBanner(null);
-    try {
-      const res = await api.trainSimplex(25, { batch_size: 256, cached_only: true });
-      setBanner({
-        kind: "ok",
-        text: `Simplex 학습 완료: ${res.real_record_count}건 (${res.epochs}에폭) · 손실 ${res.final_loss.toFixed(
-          4
-        )} · 정확도 ${(res.real_accuracy * 100).toFixed(1)}%`,
-      });
-      onRecordsChanged?.();
-    } catch (e) {
-      setBanner({ kind: "error", text: `Simplex 학습 실패: ${String(e)}` });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleResetSimplex = async () => {
-    if (!window.confirm("Simplex 모델 체크포인트를 삭제하고 물리 사전분포로 초기화할까요?")) {
-      return;
-    }
-    setBusy(true);
-    setBanner(null);
-    try {
-      await api.resetSimplex();
-      setBanner({ kind: "ok", text: "Simplex 모델을 물리 사전분포로 초기화했습니다." });
-      onRecordsChanged?.();
-    } catch (e) {
-      setBanner({ kind: "error", text: String(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleRunScoreboard = async () => {
     setBusy(true);
     setBanner(null);
     try {
-      const res = await api.runScoreboard({ k: 10, epochs: 10, max_stages: 40, cached_only: true });
+      const res = await api.runScoreboard({
+        k: 10,
+        epochs: 10,
+        max_stages: 40,
+        cached_only: true,
+      });
       setScoreboard(res.report);
       setRightTab("scoreboard");
       setBanner({
@@ -207,22 +227,6 @@ export const RecordsView: React.FC<{
       });
     } catch (e) {
       setBanner({ kind: "error", text: `스코어보드 평가 실패: ${String(e)}` });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleBuildNames = async () => {
-    setBusy(true);
-    setBanner(null);
-    try {
-      const res = await api.buildOperatorNames();
-      setBanner({
-        kind: "ok",
-        text: `다국어 오퍼레이터 이름 맵 재생성 완료 (${res.operator_name_count}명)`,
-      });
-    } catch (e) {
-      setBanner({ kind: "error", text: String(e) });
     } finally {
       setBusy(false);
     }
@@ -300,149 +304,174 @@ export const RecordsView: React.FC<{
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 0, height: "100%", minHeight: 0 }}>
+      {/* Clean Read-Only KPI Summary Bar (Advanced Mode only) */}
+      {advancedMode && (
       <div className="stat-grid">
         <div className="stat-box">
-          <div className="stat-label">활성 서버 · 이름 맵</div>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-            <div className="stat-value" style={{ color: "#4ade80", fontSize: 14 }}>
-              {(health?.server || "kr").toUpperCase()} ({health?.operator_count ?? "-"}명)
-            </div>
-            <button className="crystal-btn sm" disabled={busy} onClick={handleBuildNames}>
-              이름맵 갱신
-            </button>
+          <div className="stat-label">활성 서버 · 오퍼레이터</div>
+          <div className="stat-value" style={{ color: "#4ade80", fontSize: 15 }}>
+            {(health?.server || "kr").toUpperCase()} · {health?.operator_count ?? "-"}명
+          </div>
+        </div>
+        <div
+          className="stat-box"
+          title="전체 누적 기록 중 캐시된 스테이지·유효 편성 조건을 충족해 Simplex 학습에 사용된 샘플 수입니다."
+        >
+          <div className="stat-label">Simplex 모델 (유효 학습 샘플)</div>
+          <div className="stat-value" style={{ fontSize: 14 }}>
+            {health
+              ? `${health.simplex_trained_samples.toLocaleString()}건 · 정확도 ${(
+                  (health.simplex_last_accuracy || 0) * 100
+                ).toFixed(1)}%`
+              : "-"}
           </div>
         </div>
         <div className="stat-box">
-          <div className="stat-label">Simplex 모델 (편성 예측)</div>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-            <div className="stat-value" style={{ fontSize: 13 }}>
-              {health
-                ? `${health.simplex_trained_samples}건 · Acc ${(
-                    (health.simplex_last_accuracy || 0) * 100
-                  ).toFixed(1)}%`
-                : "-"}
-            </div>
-            <div style={{ display: "flex", gap: 4 }}>
-              <button className="crystal-btn sm primary" disabled={busy} onClick={handleTrainSimplex}>
-                학습
-              </button>
-              <button className="crystal-btn sm danger" disabled={busy} onClick={handleResetSimplex}>
-                초기화
-              </button>
-            </div>
-          </div>
-        </div>
-        <div className="stat-box">
-          <div className="stat-label">패턴 코드북 · 시너지/배치 모델</div>
-          <div className="stat-value" style={{ fontSize: 13 }}>
+          <div className="stat-label">패턴 코드북 · 시너지/배치</div>
+          <div className="stat-value" style={{ fontSize: 14 }}>
             {health
               ? `3×3(${health.codebook_k_3x3})+4×3(${health.codebook_k_4x3}) · Syn ${health.synergy_trained_samples} / Plc ${health.placement_trained_samples ?? 0}`
               : "-"}
           </div>
         </div>
         <div className="stat-box">
-          <div className="stat-label">누적 클리어 기록 · 평가</div>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-            <div className="stat-value">{data ? `${data.total.toLocaleString()}건` : "-"}</div>
-            <button className="crystal-btn sm" disabled={busy} onClick={handleRunScoreboard}>
-              교차검증
-            </button>
+          <div className="stat-label">전체 누적 클리어 기록</div>
+          <div className="stat-value" style={{ fontSize: 15 }}>
+            {data ? `${data.total.toLocaleString()}건` : loadingData ? "로딩 중..." : "-"}
           </div>
         </div>
       </div>
+      )}
 
       {banner && <div className={`status-banner ${banner.kind}`}>{banner.text}</div>}
 
-      <div className="split-2" style={{ flex: 1, gridTemplateColumns: "360px 1fr" }}>
-        {/* Left: Contributor Trust & Copilot / Bundle Import-Export */}
-        <div className="crystal-panel scroll-col" style={{ gap: 10 }}>
+      <div className="split-2" style={{ flex: 1, gridTemplateColumns: "minmax(300px, 355px) minmax(0, 1fr)" }}>
+        {/* Left: Contributor Trust (Advanced) & Copilot / Bundle Import-Export */}
+        <div className="sf-panel scroll-col" style={{ gap: 10 }}>
           <div className="panel-heading" style={{ marginBottom: 0 }}>
-            <h3 className="panel-title">기여자 샤드 신뢰 관리</h3>
-            <button className="crystal-btn sm" disabled={busy} onClick={handleExportBundle}>
+            <h3 className="panel-title">
+              {advancedMode ? "기여자 샤드 신뢰 관리" : "공략 가져오기 · 내보내기"}
+            </h3>
+            <button className="sf-btn sm" disabled={busy} onClick={handleExportBundle}>
               번들 내보내기(.json)
             </button>
           </div>
-          <div className="scroll-list" style={{ maxHeight: "42%" }}>
-            {data?.contributors.map((c) => {
-              const isQ = c.status === "quarantined";
-              const isB = c.status === "blocked";
-              return (
-                <div
-                  key={c.contributor_id}
-                  className="list-card"
-                  style={{ cursor: "default", flexDirection: "column", alignItems: "stretch", gap: 5 }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                    <div>
-                      <b style={{ color: isQ || isB ? "#fb7185" : "#fde047" }}>{c.display_name}</b>
-                      <div style={{ fontSize: 10, color: "#a8a29e" }}>
-                        {c.contributor_id} · 클리어 {c.clear_count} / 실패 {c.fail_count}
-                        {c.trust_weight !== undefined ? ` · w=${c.trust_weight}` : ""}
+          {!advancedMode && (
+            <div className="panel-sub" style={{ lineHeight: 1.45 }}>
+              <b>MAA Copilot</b>(zoot.plus 등에서 받은 자동작전 JSON)이나 Stonefish 기록 번들을
+              붙여넣어 내 공략 목록에 추가할 수 있습니다.
+            </div>
+          )}
+          {advancedMode && (
+          <div className="scroll-list" style={{ flex: "0 1 auto", maxHeight: "42%" }}>
+            {loadingData && !data ? (
+              <>
+                <div className="skeleton-card" style={{ height: 52 }} />
+                <div className="skeleton-card" style={{ height: 52 }} />
+              </>
+            ) : !data?.contributors || data.contributors.length === 0 ? (
+              <div className="panel-sub" style={{ padding: 8 }}>
+                등록된 기여자 샤드가 없습니다.
+              </div>
+            ) : (
+              data.contributors.map((c) => {
+                const isQ = c.status === "quarantined";
+                const isB = c.status === "blocked";
+                return (
+                  <div
+                    key={c.contributor_id}
+                    className="list-card"
+                    style={{
+                      cursor: "default",
+                      flexDirection: "column",
+                      alignItems: "stretch",
+                      gap: 5,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <div className="op-info-col">
+                        <b style={{ color: isQ || isB ? "#fb7185" : "#fde047" }}>
+                          {c.display_name}
+                        </b>
+                        <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                          {c.contributor_id} · 클리어 {c.clear_count.toLocaleString()} / 실패{" "}
+                          {c.fail_count.toLocaleString()}
+                          {c.trust_weight !== undefined ? ` · 가중 ${c.trust_weight}` : ""}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+                        {isQ || isB ? (
+                          <button
+                            className="sf-btn sm success"
+                            disabled={busy}
+                            onClick={() => handleTrust(c.contributor_id, "restore")}
+                          >
+                            복원
+                          </button>
+                        ) : (
+                          <button
+                            className="sf-btn sm"
+                            disabled={busy}
+                            onClick={() => handleTrust(c.contributor_id, "quarantine")}
+                          >
+                            격리
+                          </button>
+                        )}
+                        {!isB && (
+                          <button
+                            className="sf-btn sm danger"
+                            disabled={busy}
+                            onClick={() => handleTrust(c.contributor_id, "block")}
+                          >
+                            차단
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <div style={{ display: "flex", gap: 4 }}>
-                      {isQ || isB ? (
-                        <button
-                          className="crystal-btn sm success"
-                          disabled={busy}
-                          onClick={() => handleTrust(c.contributor_id, "restore")}
-                        >
-                          복원
-                        </button>
-                      ) : (
-                        <button
-                          className="crystal-btn sm"
-                          disabled={busy}
-                          onClick={() => handleTrust(c.contributor_id, "quarantine")}
-                        >
-                          격리
-                        </button>
-                      )}
-                      {!isB && (
-                        <button
-                          className="crystal-btn sm danger"
-                          disabled={busy}
-                          onClick={() => handleTrust(c.contributor_id, "block")}
-                        >
-                          차단
-                        </button>
-                      )}
-                    </div>
+                    {c.suspect_label && c.suspect_label !== "정상" && (
+                      <span className="tag-chip scale-4x3">{c.suspect_label}</span>
+                    )}
                   </div>
-                  {c.suspect_label && c.suspect_label !== "정상" && (
-                    <span className="tag-chip scale-4x3">{c.suspect_label}</span>
-                  )}
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
+          )}
 
           <div
             style={{
-              borderTop: "1px solid rgba(250,204,21,0.2)",
-              paddingTop: 10,
+              borderTop: advancedMode ? "1px solid rgba(250,204,21,0.2)" : "none",
+              paddingTop: advancedMode ? 10 : 0,
               display: "flex",
               flexDirection: "column",
               gap: 6,
               flex: 1,
+              minHeight: 160,
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <div style={{ display: "flex", gap: 4 }}>
                 <button
-                  className={`crystal-btn sm ${importMode === "copilot" ? "primary" : ""}`}
+                  className={`sf-btn sm ${importMode === "copilot" ? "primary" : ""}`}
                   onClick={() => setImportMode("copilot")}
                 >
                   MAA Copilot
                 </button>
                 <button
-                  className={`crystal-btn sm ${importMode === "bundle" ? "primary" : ""}`}
+                  className={`sf-btn sm ${importMode === "bundle" ? "primary" : ""}`}
                   onClick={() => setImportMode("bundle")}
                 >
                   기록 번들
                 </button>
               </div>
-              <label className="crystal-btn sm" style={{ cursor: "pointer" }}>
+              <label className="sf-btn sm" style={{ cursor: "pointer" }}>
                 파일 열기
                 <input
                   type="file"
@@ -453,7 +482,7 @@ export const RecordsView: React.FC<{
               </label>
             </div>
             <textarea
-              className="crystal-textarea"
+              className="sf-textarea"
               style={{ flex: 1, minHeight: 90 }}
               placeholder={
                 importMode === "copilot"
@@ -464,7 +493,7 @@ export const RecordsView: React.FC<{
               onChange={(e) => setJsonInput(e.target.value)}
             />
             <button
-              className="crystal-btn primary"
+              className="sf-btn primary"
               disabled={busy || !jsonInput.trim()}
               onClick={handleImport}
             >
@@ -474,30 +503,36 @@ export const RecordsView: React.FC<{
         </div>
 
         {/* Right: Records / Scoreboard / Import Batches */}
-        <div className="crystal-panel scroll-col" style={{ gap: 8 }}>
+        <div className="sf-panel scroll-col" style={{ gap: 8 }}>
           <div className="panel-heading" style={{ marginBottom: 0 }}>
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <button
-                className={`crystal-btn sm ${rightTab === "records" ? "primary" : ""}`}
-                onClick={() => setRightTab("records")}
-              >
-                클리어 기록 ({filteredTotal.toLocaleString()})
-              </button>
-              <button
-                className={`crystal-btn sm ${rightTab === "scoreboard" ? "primary" : ""}`}
-                onClick={() => setRightTab("scoreboard")}
-              >
-                스코어보드 (교차검증)
-              </button>
-              <button
-                className={`crystal-btn sm ${rightTab === "batches" ? "primary" : ""}`}
-                onClick={() => setRightTab("batches")}
-              >
-                임포트 배치 ({data?.import_batches?.length ?? 0})
-              </button>
-            </div>
+            {advancedMode ? (
+              <div className="subtab-bar" style={{ borderBottom: "none" }}>
+                <button
+                  className={`subtab-btn ${rightTab === "records" ? "active" : ""}`}
+                  onClick={() => setRightTab("records")}
+                >
+                  클리어 기록 ({filteredTotal.toLocaleString()})
+                </button>
+                <button
+                  className={`subtab-btn ${rightTab === "scoreboard" ? "active" : ""}`}
+                  onClick={() => setRightTab("scoreboard")}
+                >
+                  스코어보드 (교차검증)
+                </button>
+                <button
+                  className={`subtab-btn ${rightTab === "batches" ? "active" : ""}`}
+                  onClick={() => setRightTab("batches")}
+                >
+                  임포트 배치 ({data?.import_batches?.length ?? 0})
+                </button>
+              </div>
+            ) : (
+              <h3 className="panel-title">
+                클리어 기록 ({filteredTotal.toLocaleString()}건)
+              </h3>
+            )}
             <button
-              className="crystal-btn sm"
+              className="sf-btn sm"
               disabled={busy}
               onClick={() => {
                 loadRecords();
@@ -512,7 +547,7 @@ export const RecordsView: React.FC<{
             <>
               <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <input
-                  className="crystal-input"
+                  className="sf-input"
                   style={{ width: 170 }}
                   placeholder="스테이지 필터 (예: 1-7)"
                   value={stageFilter}
@@ -522,8 +557,8 @@ export const RecordsView: React.FC<{
                   }}
                 />
                 <select
-                  className="crystal-input"
-                  style={{ width: 170 }}
+                  className="sf-select"
+                  style={{ width: 180 }}
                   value={contribFilter}
                   onChange={(e) => {
                     setContribFilter(e.target.value);
@@ -533,23 +568,31 @@ export const RecordsView: React.FC<{
                   <option value="">전체 기여자</option>
                   {data?.contributors.map((c) => (
                     <option key={c.contributor_id} value={c.contributor_id}>
-                      {c.display_name} ({c.record_count})
+                      {c.display_name} ({c.record_count.toLocaleString()})
                     </option>
                   ))}
                 </select>
-                <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, fontSize: 11 }}>
+                <div
+                  style={{
+                    marginLeft: "auto",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: 11,
+                  }}
+                >
                   <button
-                    className="crystal-btn sm"
+                    className="sf-btn sm"
                     disabled={page <= 0}
                     onClick={() => setPage((p) => Math.max(0, p - 1))}
                   >
                     이전
                   </button>
-                  <span style={{ color: "#d6d3d1" }}>
+                  <span style={{ color: "#d6d3d1", fontFamily: "var(--font-mono)" }}>
                     {page + 1} / {totalPages}
                   </span>
                   <button
-                    className="crystal-btn sm"
+                    className="sf-btn sm"
                     disabled={page + 1 >= totalPages}
                     onClick={() => setPage((p) => p + 1)}
                   >
@@ -559,175 +602,218 @@ export const RecordsView: React.FC<{
               </div>
 
               <div className="scroll-list">
-                {(!data?.items || data.items.length === 0) && (
-                  <div style={{ fontSize: 12, color: "#a8a29e", padding: 12 }}>
-                    표시할 클리어 기록이 없습니다.
+                {loadingData && !data ? (
+                  <>
+                    <div className="skeleton-card" style={{ height: 56 }} />
+                    <div className="skeleton-card" style={{ height: 56 }} />
+                    <div className="skeleton-card" style={{ height: 56 }} />
+                  </>
+                ) : !data?.items || data.items.length === 0 ? (
+                  <div className="empty-state-box">
+                    <div className="empty-state-title">표시할 클리어 기록이 없습니다</div>
+                    <div className="empty-state-desc">
+                      필터 조건을 완화하거나 좌측에서 MAA Copilot / 번들 JSON을 가져오세요.
+                    </div>
                   </div>
-                )}
-                {data?.items.map((r) => {
-                  const sev = r.audit?.severity || "ok";
-                  const badgeColor =
-                    sev === "error" ? "#fecdd3" : sev === "warn" ? "#fed7aa" : "#bbf7d0";
-                  const badgeBorder =
-                    sev === "error"
-                      ? "rgba(251,113,133,0.5)"
-                      : sev === "warn"
-                      ? "rgba(251,146,60,0.5)"
-                      : "rgba(74,222,128,0.35)";
-                  const isEditingThis = editing?.record_id === r.record_id;
-                  return (
-                    <div
-                      key={r.record_id}
-                      className="list-card"
-                      style={{ cursor: "default", flexDirection: "column", alignItems: "stretch", gap: 6 }}
-                    >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                        <div>
-                          <b style={{ color: "#fde047" }}>{r.stage_code}</b>{" "}
-                          <span
-                            className="tag-chip"
-                            style={{
-                              color: r.cleared ? "#bbf7d0" : "#fecdd3",
-                              borderColor: r.cleared
-                                ? "rgba(74,222,128,0.4)"
-                                : "rgba(251,113,133,0.4)",
-                            }}
-                          >
-                            {r.cleared ? `클리어 ${r.stars}★` : `실패${r.fail_reason ? ` · ${r.fail_reason}` : ""}`}
-                          </span>{" "}
-                          {r.audit && (
-                            <span
-                              className="tag-chip"
-                              title={r.audit.reasons.join(" / ") || "정상 데이터"}
-                              style={{ color: badgeColor, borderColor: badgeBorder }}
-                            >
-                              {r.audit.badge}
-                            </span>
-                          )}{" "}
-                          {r.challenge_mode && <span className="tag-chip scale-4x3">강습</span>}{" "}
-                          <span style={{ fontSize: 11.5, color: "#d6d3d1" }}>
-                            편성 {r.squad.length}명 · 배치 {r.placement_count}개 · {r.source}
-                          </span>
-                          {r.notes && (
-                            <div style={{ fontSize: 10.5, color: "#a8a29e", marginTop: 2 }}>{r.notes}</div>
-                          )}
-                          {r.audit && r.audit.reasons.length > 0 && (
-                            <div style={{ fontSize: 10, color: "#fdba74", marginTop: 2 }}>
-                              감사 사유: {r.audit.reasons.join(" · ")}
-                            </div>
-                          )}
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                          <div style={{ textAlign: "right", fontSize: 10.5, color: "#78716c" }}>
-                            <div>{r.contributor_id}</div>
-                            <div>{r.created_at}</div>
-                          </div>
-                          <button
-                            className="crystal-btn sm"
-                            disabled={busy}
-                            onClick={() =>
-                              setEditing(
-                                isEditingThis
-                                  ? null
-                                  : {
-                                      record_id: r.record_id,
-                                      cleared: r.cleared,
-                                      stars: r.stars,
-                                      challenge_mode: r.challenge_mode,
-                                      fail_reason: r.fail_reason || "",
-                                      notes: r.notes || "",
-                                    }
-                              )
-                            }
-                          >
-                            {isEditingThis ? "닫기" : "편집"}
-                          </button>
-                          <button
-                            className="crystal-btn sm danger"
-                            disabled={busy}
-                            onClick={() => handleDelete(r.record_id)}
-                          >
-                            삭제
-                          </button>
-                        </div>
-                      </div>
-
-                      {isEditingThis && editing && (
+                ) : (
+                  data.items.map((r) => {
+                    const sev = r.audit?.severity || "ok";
+                    const badgeColor =
+                      sev === "error" ? "#fecdd3" : sev === "warn" ? "#fed7aa" : "#bbf7d0";
+                    const badgeBorder =
+                      sev === "error"
+                        ? "rgba(251,113,133,0.5)"
+                        : sev === "warn"
+                        ? "rgba(251,146,60,0.5)"
+                        : "rgba(74,222,128,0.35)";
+                    const isEditingThis = editing?.record_id === r.record_id;
+                    const showSource = r.source && r.source !== r.contributor_id;
+                    return (
+                      <div
+                        key={r.record_id}
+                        className="list-card"
+                        style={{
+                          cursor: "default",
+                          flexDirection: "column",
+                          alignItems: "stretch",
+                          gap: 6,
+                        }}
+                      >
                         <div
                           style={{
-                            borderTop: "1px solid rgba(250,204,21,0.2)",
-                            paddingTop: 8,
                             display: "flex",
-                            flexWrap: "wrap",
-                            gap: 8,
+                            justifyContent: "space-between",
                             alignItems: "center",
-                            fontSize: 11.5,
+                            gap: 8,
                           }}
                         >
-                          <label style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-                            <input
-                              type="checkbox"
-                              checked={editing.cleared}
-                              onChange={(e) =>
-                                setEditing({
-                                  ...editing,
-                                  cleared: e.target.checked,
-                                  stars: e.target.checked ? Math.max(1, editing.stars) : 0,
-                                })
-                              }
-                            />
-                            클리어
-                          </label>
-                          {editing.cleared ? (
-                            <select
-                              className="crystal-input"
-                              style={{ width: 80 }}
-                              value={editing.stars}
-                              onChange={(e) => setEditing({ ...editing, stars: Number(e.target.value) })}
+                          <div className="op-info-col">
+                            <b style={{ color: "#fde047" }}>{r.stage_code}</b>{" "}
+                            <span
+                              className="tag-chip"
+                              style={{
+                                color: r.cleared ? "#bbf7d0" : "#fecdd3",
+                                borderColor: r.cleared
+                                  ? "rgba(74,222,128,0.4)"
+                                  : "rgba(251,113,133,0.4)",
+                              }}
                             >
-                              <option value={3}>3★</option>
-                              <option value={2}>2★</option>
-                              <option value={1}>1★</option>
-                            </select>
-                          ) : (
-                            <select
-                              className="crystal-input"
-                              style={{ width: 165 }}
-                              value={editing.fail_reason}
-                              onChange={(e) => setEditing({ ...editing, fail_reason: e.target.value })}
+                              {r.cleared
+                                ? `클리어 ${r.stars}★`
+                                : `실패${r.fail_reason ? ` · ${r.fail_reason}` : ""}`}
+                            </span>{" "}
+                            {r.audit && (
+                              <span
+                                className="tag-chip"
+                                title={r.audit.reasons.join(" / ") || "정상 데이터"}
+                                style={{ color: badgeColor, borderColor: badgeBorder }}
+                              >
+                                {r.audit.badge}
+                              </span>
+                            )}{" "}
+                            {r.challenge_mode && <span className="tag-chip scale-4x3">강습</span>}{" "}
+                            <span style={{ fontSize: 11.5, color: "#d6d3d1" }}>
+                              편성 {r.squad.length}명 · 배치 {r.placement_count}개
+                              {showSource ? ` · ${r.source}` : ""}
+                            </span>
+                            {r.notes && (
+                              <div style={{ fontSize: 10.5, color: "var(--text-muted)", marginTop: 2 }}>
+                                {r.notes}
+                              </div>
+                            )}
+                            {r.audit && r.audit.reasons.length > 0 && (
+                              <div style={{ fontSize: 10, color: "#fdba74", marginTop: 2 }}>
+                                감사 사유: {r.audit.reasons.join(" · ")}
+                              </div>
+                            )}
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                            <div
+                              style={{
+                                textAlign: "right",
+                                fontSize: 10.5,
+                                color: "var(--text-dim)",
+                                fontFamily: "var(--font-mono)",
+                              }}
                             >
-                              {FAIL_REASON_OPTIONS.map((opt) => (
-                                <option key={opt} value={opt}>
-                                  {opt || "(실패 사유 없음)"}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                          <label style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-                            <input
-                              type="checkbox"
-                              checked={editing.challenge_mode}
-                              onChange={(e) =>
-                                setEditing({ ...editing, challenge_mode: e.target.checked })
+                              <div>{r.contributor_id}</div>
+                              <div title={r.created_at}>{formatTimestamp(r.created_at)}</div>
+                            </div>
+                            <button
+                              className="sf-btn sm"
+                              disabled={busy}
+                              onClick={() =>
+                                setEditing(
+                                  isEditingThis
+                                    ? null
+                                    : {
+                                        record_id: r.record_id,
+                                        cleared: r.cleared,
+                                        stars: r.stars,
+                                        challenge_mode: r.challenge_mode,
+                                        fail_reason: r.fail_reason || "",
+                                        notes: r.notes || "",
+                                      }
+                                )
                               }
-                            />
-                            강습
-                          </label>
-                          <input
-                            className="crystal-input"
-                            style={{ flex: 1, minWidth: 160 }}
-                            placeholder="메모"
-                            value={editing.notes}
-                            onChange={(e) => setEditing({ ...editing, notes: e.target.value })}
-                          />
-                          <button className="crystal-btn sm primary" disabled={busy} onClick={handleSaveEdit}>
-                            저장
-                          </button>
+                            >
+                              {isEditingThis ? "닫기" : "편집"}
+                            </button>
+                            <button
+                              className="sf-btn sm danger"
+                              disabled={busy}
+                              onClick={() => handleDelete(r.record_id)}
+                            >
+                              삭제
+                            </button>
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
+
+                        {isEditingThis && editing && (
+                          <div
+                            style={{
+                              borderTop: "1px solid rgba(250,204,21,0.2)",
+                              paddingTop: 8,
+                              display: "flex",
+                              flexWrap: "wrap",
+                              gap: 8,
+                              alignItems: "center",
+                              fontSize: 11.5,
+                            }}
+                          >
+                            <label className="sf-check">
+                              <input
+                                type="checkbox"
+                                checked={editing.cleared}
+                                onChange={(e) =>
+                                  setEditing({
+                                    ...editing,
+                                    cleared: e.target.checked,
+                                    stars: e.target.checked ? Math.max(1, editing.stars) : 0,
+                                  })
+                                }
+                              />
+                              클리어
+                            </label>
+                            {editing.cleared ? (
+                              <select
+                                className="sf-select"
+                                style={{ width: 80 }}
+                                value={editing.stars}
+                                onChange={(e) =>
+                                  setEditing({ ...editing, stars: Number(e.target.value) })
+                                }
+                              >
+                                <option value={3}>3★</option>
+                                <option value={2}>2★</option>
+                                <option value={1}>1★</option>
+                              </select>
+                            ) : (
+                              <select
+                                className="sf-select"
+                                style={{ width: 165 }}
+                                value={editing.fail_reason}
+                                onChange={(e) =>
+                                  setEditing({ ...editing, fail_reason: e.target.value })
+                                }
+                              >
+                                {FAIL_REASON_OPTIONS.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt || "(실패 사유 없음)"}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <label className="sf-check">
+                              <input
+                                type="checkbox"
+                                checked={editing.challenge_mode}
+                                onChange={(e) =>
+                                  setEditing({ ...editing, challenge_mode: e.target.checked })
+                                }
+                              />
+                              강습
+                            </label>
+                            <input
+                              className="sf-input"
+                              style={{ flex: 1, minWidth: 160 }}
+                              placeholder="메모"
+                              value={editing.notes}
+                              onChange={(e) => setEditing({ ...editing, notes: e.target.value })}
+                            />
+                            <button
+                              className="sf-btn sm primary"
+                              disabled={busy}
+                              onClick={handleSaveEdit}
+                            >
+                              저장
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </>
           )}
@@ -737,11 +823,15 @@ export const RecordsView: React.FC<{
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <div style={{ fontSize: 12, color: "#d6d3d1" }}>
                   {scoreboard
-                    ? `최근 평가: 기록 ${scoreboard.n_records}건 · 스테이지 ${scoreboard.n_stages}개 · ${scoreboard.n_folds}-fold · k=${scoreboard.k}`
+                    ? `최근 평가: 기록 ${scoreboard.n_records.toLocaleString()}건 · 스테이지 ${scoreboard.n_stages}개 · ${scoreboard.n_folds}-fold · Top-${scoreboard.k}`
                     : "아직 저장된 스코어보드가 없습니다."}
                 </div>
-                <button className="crystal-btn sm primary" disabled={busy} onClick={handleRunScoreboard}>
-                  스테이지 교차검증 실행
+                <button
+                  className="sf-btn sm primary"
+                  disabled={busy}
+                  onClick={handleRunScoreboard}
+                >
+                  {busy ? "평가 중..." : "스테이지 교차검증 실행"}
                 </button>
               </div>
               {scoreboard && !scoreboard.insufficient_data && (
@@ -750,10 +840,19 @@ export const RecordsView: React.FC<{
                     const rows = scoreboard.results.filter((r) => r.task === task);
                     if (!rows.length) return null;
                     return (
-                      <div key={task} className="list-card" style={{ cursor: "default", flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+                      <div
+                        key={task}
+                        className="list-card"
+                        style={{
+                          cursor: "default",
+                          flexDirection: "column",
+                          alignItems: "stretch",
+                          gap: 6,
+                        }}
+                      >
                         <b style={{ color: "#fde047", fontSize: 12.5 }}>
                           {task === "outcome"
-                            ? "클리어 확률 예측 (Brier · Log-Loss 낮을수록, Accuracy 높을수록 우수)"
+                            ? "클리어 확률 예측 (Brier · Log-Loss 낮을수록, 정확도 높을수록 우수)"
                             : `오퍼레이터 추천 순위 (Recall@${scoreboard.k} 높을수록 우수)`}
                         </b>
                         {rows.map((row) => (
@@ -763,20 +862,22 @@ export const RecordsView: React.FC<{
                               display: "flex",
                               justifyContent: "space-between",
                               alignItems: "center",
+                              gap: 8,
                               fontSize: 12,
-                              padding: "4px 6px",
-                              borderRadius: 4,
+                              padding: "6px 8px",
                               background: "rgba(15, 23, 42, 0.55)",
                             }}
                           >
-                            <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{row.name}</span>
+                            <span style={{ fontWeight: 700 }} title={row.name}>
+                              {MODEL_NAME_KR[row.name] || row.name}
+                            </span>
                             {row.error ? (
                               <span style={{ color: "#fb7185" }}>{row.error}</span>
                             ) : (
                               <span style={{ fontFamily: "var(--font-mono)", color: "#bbf7d0" }}>
                                 n={row.n} ·{" "}
                                 {Object.entries(row.metrics)
-                                  .map(([k, v]) => `${k}=${v.toFixed(4)}`)
+                                  .map(([k, v]) => formatMetricPair(k, v))
                                   .join(" · ")}
                               </span>
                             )}
@@ -795,32 +896,40 @@ export const RecordsView: React.FC<{
 
           {rightTab === "batches" && (
             <div className="scroll-list">
-              {(!data?.import_batches || data.import_batches.length === 0) && (
-                <div style={{ fontSize: 12, color: "#a8a29e", padding: 12 }}>
-                  임포트 배치 이력이 없습니다.
-                </div>
-              )}
-              {data?.import_batches?.map((b) => (
-                <div key={b.batch_id} className="list-card" style={{ cursor: "default" }}>
-                  <div>
-                    <b style={{ color: b.rolled_back ? "#78716c" : "#fde047" }}>{b.batch_id}</b>{" "}
-                    <span className="tag-chip">{b.rolled_back ? "롤백됨" : `신규 ${b.imported_count}건`}</span>{" "}
-                    <span style={{ fontSize: 11, color: "#a8a29e" }}>
-                      중복 {b.skipped_duplicates}건 · 기여자 {b.contributor_ids.join(", ")}
-                    </span>
-                    <div style={{ fontSize: 10, color: "#78716c", marginTop: 2 }}>{b.imported_at}</div>
+              {!data?.import_batches || data.import_batches.length === 0 ? (
+                <div className="empty-state-box">
+                  <div className="empty-state-title">임포트 배치 이력이 없습니다</div>
+                  <div className="empty-state-desc">
+                    번들 JSON을 가져오면 롤백 가능한 배치 단위로 여기에 기록됩니다.
                   </div>
-                  {!b.rolled_back && (
-                    <button
-                      className="crystal-btn sm danger"
-                      disabled={busy}
-                      onClick={() => handleRollbackBatch(b.batch_id)}
-                    >
-                      배치 롤백
-                    </button>
-                  )}
                 </div>
-              ))}
+              ) : (
+                data.import_batches.map((b) => (
+                  <div key={b.batch_id} className="list-card" style={{ cursor: "default" }}>
+                    <div className="op-info-col">
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <b style={{ color: "#fde047", fontFamily: "var(--font-mono)" }}>
+                          {b.batch_id}
+                        </b>
+                        {b.rolled_back && <span className="tag-chip scale-4x3">롤백됨</span>}
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        {b.source_file || "직접 입력"} · 신규 {b.imported_count}건 (중복{" "}
+                        {b.skipped_duplicates}건) · {formatTimestamp(b.imported_at)}
+                      </div>
+                    </div>
+                    {!b.rolled_back && (
+                      <button
+                        className="sf-btn sm danger"
+                        disabled={busy}
+                        onClick={() => handleRollbackBatch(b.batch_id)}
+                      >
+                        롤백
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
             </div>
           )}
         </div>

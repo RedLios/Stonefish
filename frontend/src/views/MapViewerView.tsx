@@ -5,6 +5,7 @@ import {
   type BattleEvolutionResponse,
   type BattleSimResult,
   type CustomSquadEvalResponse,
+  type DiscoveredClearVariant,
   type MinSpecResponse,
   type MotifShare,
   type OperatorItem,
@@ -17,7 +18,8 @@ import {
   type StageListItem,
   type TileCell,
 } from "../api/client";
-import { CrystalMapCanvas, type RangeDisplayMode } from "../components/CrystalMapCanvas";
+import { TacticalMapCanvas, type RangeDisplayMode } from "../components/TacticalMapCanvas";
+import { getEnumUrlParam, getUrlParam, updateUrlParams } from "../utils/urlState";
 
 const STAGE_TYPES = [
   { id: "ALL", label: "전체" },
@@ -83,6 +85,7 @@ interface Props {
   incomingSquad?: string[];
   incomingIsContext?: IncomingIsContext;
   onConsumeIncoming?: () => void;
+  advancedMode?: boolean;
 }
 
 export const MapViewerView: React.FC<Props> = ({
@@ -90,8 +93,14 @@ export const MapViewerView: React.FC<Props> = ({
   incomingSquad,
   incomingIsContext,
   onConsumeIncoming,
+  advancedMode = false,
 }) => {
-  const [viewMode, setViewMode] = useState<"detail" | "gallery">("detail");
+  const [stageListOpen, setStageListOpen] = useState(true);
+  const [restrictOwned, setRestrictOwned] = useState(false);
+  const [ownedCount, setOwnedCount] = useState(0);
+  const [viewMode, setViewMode] = useState<"detail" | "gallery">(() =>
+    getEnumUrlParam("view", ["detail", "gallery"] as const, "detail")
+  );
   const [query, setQuery] = useState("");
   const [stageType, setStageType] = useState("ALL");
   const [stages, setStages] = useState<StageListItem[]>([]);
@@ -100,7 +109,9 @@ export const MapViewerView: React.FC<Props> = ({
   const [galleryPage, setGalleryPage] = useState(1);
   const [galleryData, setGalleryData] = useState<StageGalleryResponse | null>(null);
 
-  const [selectedStageId, setSelectedStageId] = useState(initialStageId || "main_01-07");
+  const [selectedStageId, setSelectedStageId] = useState(
+    () => initialStageId || getUrlParam("stage") || "main_01-07"
+  );
   const [isGrade, setIsGrade] = useState<number>(incomingIsContext?.grade || 0);
   const [isRelicIds, setIsRelicIds] = useState<string[]>(incomingIsContext?.relicIds || []);
   const [isIngots, setIsIngots] = useState<number>(incomingIsContext?.ingots || 0);
@@ -108,7 +119,9 @@ export const MapViewerView: React.FC<Props> = ({
   const [detail, setDetail] = useState<StageDetailResponse | null>(null);
   const [loadingStage, setLoadingStage] = useState(false);
 
-  const [rightTab, setRightTab] = useState<RightTab>("ai");
+  const [rightTab, setRightTab] = useState<RightTab>(() =>
+    getEnumUrlParam("sub", ["ai", "patterns", "active", "enemies"] as const, "ai")
+  );
   const [showDanger, setShowDanger] = useState(false);
   const [showRoutes, setShowRoutes] = useState(true);
   const [showCoords, setShowCoords] = useState(false);
@@ -131,8 +144,9 @@ export const MapViewerView: React.FC<Props> = ({
   const [opSearch, setOpSearch] = useState("");
   const [opSearchRes, setOpSearchRes] = useState<OperatorItem[]>([]);
 
-  // Squad recommendation constraints (max squad size + required operators)
+  // Squad recommendation constraints (max squad size + required operators + exploration temperature)
   const [maxSquadSize, setMaxSquadSize] = useState<number>(12);
+  const [recTemperature, setRecTemperature] = useState<number>(0.35);
   const [requiredOps, setRequiredOps] = useState<
     { char_id: string; name: string; skill_slot: number; skill_slots: number[] }[]
   >([]);
@@ -149,6 +163,10 @@ export const MapViewerView: React.FC<Props> = ({
   const [challengeMode, setChallengeMode] = useState(false);
   const [simResult, setSimResult] = useState<BattleSimResult | null>(null);
   const [evoResult, setEvoResult] = useState<BattleEvolutionResponse | null>(null);
+  const [activeEvoClearIdx, setActiveEvoClearIdx] = useState(0);
+  const [simSkillTimings, setSimSkillTimings] = useState<Record<string, string>>({});
+  const [simRetreatPolicies, setSimRetreatPolicies] = useState<Record<string, string>>({});
+  const [simDt, setSimDt] = useState<number | undefined>(undefined);
   const [simFrameIdx, setSimFrameIdx] = useState(0);
   const [simPlaying, setSimPlaying] = useState(false);
   const [simSpeed, setSimSpeed] = useState(1);
@@ -185,11 +203,75 @@ export const MapViewerView: React.FC<Props> = ({
   }, [incomingIsContext]);
 
   useEffect(() => {
+    api
+      .getRoster()
+      .then((ros) => {
+        setRestrictOwned(Boolean(ros.restrict_to_owned));
+        setOwnedCount(ros.owned_count || 0);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!advancedMode && rightTab === "active") {
+      setRightTab("ai");
+    }
+  }, [advancedMode, rightTab]);
+
+  const handleToggleRestrictOwned = async (next: boolean) => {
+    setRestrictOwned(next);
+    try {
+      const saved = await api.saveRoster({ restrict_to_owned: next });
+      setRestrictOwned(saved.restrict_to_owned);
+      setOwnedCount(saved.owned_count);
+      setBanner({
+        kind: "info",
+        text: next
+          ? `보유 오퍼레이터(${saved.owned_count}명)만 AI 추천에 사용합니다.`
+          : "전체 오퍼레이터를 대상으로 AI 추천합니다.",
+      });
+    } catch (e) {
+      setBanner({ kind: "error", text: String(e) });
+    }
+  };
+
+  const togglePinSquadUnit = (u: CustomSquadUnit) => {
+    const exists = requiredOps.some((r) => r.char_id === u.char_id);
+    if (exists) {
+      setRequiredOps((prev) => prev.filter((r) => r.char_id !== u.char_id));
+      return;
+    }
+    if (requiredOps.length >= 12) return;
+    const slots = u.skill_slot > 0 ? [1, 2, 3].filter((s) => s <= Math.max(3, u.skill_slot)) : [0];
+    const next = [
+      ...requiredOps,
+      { char_id: u.char_id, name: u.name, skill_slot: u.skill_slot, skill_slots: slots },
+    ];
+    setRequiredOps(next);
+    if (next.length > maxSquadSize) {
+      setMaxSquadSize(Math.min(12, next.length));
+    }
+  };
+
+  const formatMapCoord = (row: number, col: number): string => {
+    if (!detail) return `(${col}, ${row})`;
+    return `(${col}, ${detail.rows - 1 - row})`;
+  };
+
+  useEffect(() => {
     if (initialStageId && initialStageId !== selectedStageId) {
       setSelectedStageId(initialStageId);
       setViewMode("detail");
     }
   }, [initialStageId]);
+
+  useEffect(() => {
+    updateUrlParams({
+      sub: rightTab,
+      stage: selectedStageId || null,
+      view: viewMode === "gallery" ? "gallery" : null,
+    });
+  }, [rightTab, selectedStageId, viewMode]);
 
   useEffect(() => {
     if (!incomingSquad || incomingSquad.length === 0 || !detail) return;
@@ -290,6 +372,11 @@ export const MapViewerView: React.FC<Props> = ({
     setPatternRec(null);
     setPlacements([]);
     setSimResult(null);
+    setEvoResult(null);
+    setActiveEvoClearIdx(0);
+    setSimSkillTimings({});
+    setSimRetreatPolicies({});
+    setSimDt(undefined);
     setSimPlaying(false);
     setSelectedTile(null);
     setSelectedEnemy(null);
@@ -433,9 +520,12 @@ export const MapViewerView: React.FC<Props> = ({
       hint,
     ]);
     setSimResult(null);
+    setSimSkillTimings({});
+    setSimRetreatPolicies({});
+    setSimDt(undefined);
     setBanner({
       kind: "ok",
-      text: `${unit.name} → (${row}, ${col}) ${DIR_LABELS[direction % 4]} 배치 완료`,
+      text: `${unit.name} → ${formatMapCoord(row, col)} ${DIR_LABELS[direction % 4]} 배치 완료`,
     });
   };
 
@@ -449,13 +539,69 @@ export const MapViewerView: React.FC<Props> = ({
       cell.buildable_type === "RANGED" ||
       cell.buildable_type === "ALL";
     if (!buildable) {
-      setBanner({ kind: "error", text: `(${cell.row}, ${cell.col}) 타일은 배치 불가입니다.` });
+      setBanner({
+        kind: "error",
+        text: `${formatMapCoord(cell.row, cell.col)} 타일은 배치 불가입니다.`,
+      });
       return;
     }
     void deployUnitWithExactRange(unit, cell.row, cell.col, manualDir);
   };
 
   const handleDropDeploy = (charId: string, row: number, col: number, direction: number) => {
+    const stageCard = detail?.token_cards?.find((tc) => tc.device_id === charId);
+    if (stageCard) {
+      const placedCount = placements.filter((p) => p.char_id === charId).length;
+      const alreadyAtTile = placements.some((p) => p.row === row && p.col === col);
+      if (!alreadyAtTile && placedCount >= stageCard.initial_cnt) {
+        setBanner({
+          kind: "error",
+          text: `${stageCard.name} 잔여 수량(${stageCard.initial_cnt}개)을 모두 사용했습니다.`,
+        });
+        return;
+      }
+      const blastCells: [number, number][] = [];
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const nr = row + dr;
+          const nc = col + dc;
+          if (detail && nr >= 0 && nr < detail.rows && nc >= 0 && nc < detail.cols) {
+            blastCells.push([nr, nc]);
+          }
+        }
+      }
+      const mineHint: PlacementHint = {
+        char_id: stageCard.device_id,
+        name: stageCard.name,
+        skill_slot: 0,
+        row,
+        col,
+        direction: 0,
+        role_tag: stageCard.name,
+        is_token: true,
+        token_name: stageCard.name,
+        uses_deploy_limit: false,
+        reason: stageCard.description,
+        base_range_cells: [[row, col]],
+        skill_range_cells: blastCells,
+      };
+      setPlacements((prev) => [
+        ...prev.filter((p) => !(p.row === row && p.col === col)),
+        mineHint,
+      ]);
+      setSimResult(null);
+      setSimSkillTimings({});
+      setSimRetreatPolicies({});
+      setSimDt(undefined);
+      setBanner({
+        kind: "ok",
+        text: `${stageCard.name} → ${formatMapCoord(row, col)} 설치 완료 (잔여 ${Math.max(
+          0,
+          stageCard.initial_cnt - (alreadyAtTile ? placedCount : placedCount + 1)
+        )}/${stageCard.initial_cnt})`,
+      });
+      return;
+    }
     const unit = squad.find((u) => u.char_id === charId);
     if (!unit) return;
     void deployUnitWithExactRange(unit, row, col, direction);
@@ -478,6 +624,9 @@ export const MapViewerView: React.FC<Props> = ({
       prev.filter((x) => !(x.char_id === p.char_id && x.row === p.row && x.col === p.col))
     );
     setSimResult(null);
+    setSimSkillTimings({});
+    setSimRetreatPolicies({});
+    setSimDt(undefined);
     setBanner({ kind: "info", text: `${p.name} 퇴각됨` });
   };
 
@@ -531,6 +680,7 @@ export const MapViewerView: React.FC<Props> = ({
         maxSquadSize: effMax,
         requiredOperators: reqPayload,
         fillDeployLimit: true,
+        temperature: recTemperature,
       });
       setMinSpec(res);
       setSquadEval(null);
@@ -547,6 +697,10 @@ export const MapViewerView: React.FC<Props> = ({
         }))
       );
       setSimResult(null);
+      setEvoResult(null);
+      setSimSkillTimings({});
+      setSimRetreatPolicies({});
+      setSimDt(undefined);
       const simTag =
         res.sim_verified_stars >= 0
           ? ` · 시뮬 ${res.sim_verified_stars > 0 ? `${res.sim_verified_stars}★ 검증` : "미달"}`
@@ -608,7 +762,7 @@ export const MapViewerView: React.FC<Props> = ({
     setBusyMsg(`3×3·4×3 패턴 전용 편성 추론 중 (최대 ${effMax}명)...`);
     setBanner(null);
     try {
-      const res = await api.patternOnlyRecommend(detail.stage_id, effMax, reqPayload);
+      const res = await api.patternOnlyRecommend(detail.stage_id, effMax, reqPayload, recTemperature);
       setPatternRec(res);
       setMinSpec(null);
       setSquadEval(null);
@@ -624,6 +778,10 @@ export const MapViewerView: React.FC<Props> = ({
         }))
       );
       setSimResult(null);
+      setEvoResult(null);
+      setSimSkillTimings({});
+      setSimRetreatPolicies({});
+      setSimDt(undefined);
       setBanner({ kind: "ok", text: res.summary_kr || "패턴 기반 편성 추론 완료" });
     } catch (e) {
       setBanner({ kind: "error", text: String(e) });
@@ -641,6 +799,10 @@ export const MapViewerView: React.FC<Props> = ({
       const res = await api.recommendCustomPlacements(detail.stage_id, specs);
       setPlacements(res.placements);
       setSimResult(null);
+      setEvoResult(null);
+      setSimSkillTimings({});
+      setSimRetreatPolicies({});
+      setSimDt(undefined);
       setBanner({ kind: "ok", text: `${res.placements.length}개 배치 자동 추천 완료` });
     } catch (e) {
       setBanner({ kind: "error", text: String(e) });
@@ -673,7 +835,11 @@ export const MapViewerView: React.FC<Props> = ({
         base_range_cells: p.base_range_cells,
         skill_range_cells: p.skill_range_cells,
       }));
-      const res = await api.runBattleSim(detail.stage_id, payload, challengeMode, isOpts, true);
+      const res = await api.runBattleSim(detail.stage_id, payload, challengeMode, isOpts, true, {
+        skill_timings: Object.keys(simSkillTimings).length > 0 ? simSkillTimings : undefined,
+        retreat_policies: Object.keys(simRetreatPolicies).length > 0 ? simRetreatPolicies : undefined,
+        dt: simDt,
+      });
       setSimResult(res);
       setSimFrameIdx(0);
       setSimPlaying(true);
@@ -711,6 +877,10 @@ export const MapViewerView: React.FC<Props> = ({
       }));
       const res = await api.optimizeBattlePlacements(detail.stage_id, payload, 20, isOpts);
       setPlacements(res.placements);
+      setEvoResult(null);
+      setSimSkillTimings({});
+      setSimRetreatPolicies({});
+      setSimDt(undefined);
       setSimResult(res.sim);
       setSimFrameIdx(0);
       setSimPlaying(true);
@@ -723,6 +893,23 @@ export const MapViewerView: React.FC<Props> = ({
     } finally {
       setBusyMsg("");
     }
+  };
+
+  const applyDiscoveredClear = (variant: DiscoveredClearVariant, idx: number, summaryOverride?: string) => {
+    setActiveEvoClearIdx(idx);
+    setPlacements(variant.placements);
+    setSimSkillTimings(variant.skill_timings || {});
+    setSimRetreatPolicies(variant.retreat_policies || {});
+    setSimDt(variant.sim_dt);
+    setSimResult(variant.sim);
+    setSimFrameIdx(0);
+    setSimPlaying(true);
+    setBanner({
+      kind: variant.sim.cleared && variant.sim.stars >= 3 ? "ok" : variant.sim.cleared ? "info" : "error",
+      text:
+        summaryOverride ||
+        `발견된 클리어 방식 #${variant.rank} (${variant.sim.stars}★ · ${variant.sim.duration_sec}s · Gen ${variant.discovered_gen}) 시뮬레이션 재생 중`,
+    });
   };
 
   const handleEvolveSim = async () => {
@@ -753,14 +940,23 @@ export const MapViewerView: React.FC<Props> = ({
         ...isOpts,
       });
       setEvoResult(res);
-      setPlacements(res.placements);
-      setSimResult(res.sim);
-      setSimFrameIdx(0);
-      setSimPlaying(true);
-      setBanner({
-        kind: res.sim.cleared && res.sim.stars >= 3 ? "ok" : res.sim.cleared ? "info" : "error",
-        text: res.summary_kr,
-      });
+      const discovered = res.discovered_clears || [];
+      if (discovered.length > 0) {
+        applyDiscoveredClear(discovered[0], 0, res.summary_kr);
+      } else {
+        setActiveEvoClearIdx(0);
+        setPlacements(res.placements);
+        setSimSkillTimings(res.skill_timings || {});
+        setSimRetreatPolicies(res.retreat_policies || {});
+        setSimDt(res.sim_dt);
+        setSimResult(res.sim);
+        setSimFrameIdx(0);
+        setSimPlaying(true);
+        setBanner({
+          kind: res.sim.cleared && res.sim.stars >= 3 ? "ok" : res.sim.cleared ? "info" : "error",
+          text: res.summary_kr,
+        });
+      }
     } catch (e) {
       setBanner({ kind: "error", text: String(e) });
     } finally {
@@ -906,15 +1102,15 @@ export const MapViewerView: React.FC<Props> = ({
   // Full-Screen Visual Stage Gallery Mode (MapGalleryPage parity)
   if (viewMode === "gallery") {
     return (
-      <div className="crystal-panel scroll-col" style={{ height: "100%", gap: 10 }}>
+      <div className="sf-panel scroll-col" style={{ height: "100%", gap: 10 }}>
         <div className="panel-heading" style={{ marginBottom: 0, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <h3 className="panel-title">스테이지 썸네일 갤러리</h3>
-            <span className="crystal-pill">{galleryData?.total || 0}개 맵</span>
+            <span className="sf-pill">{galleryData?.total || 0}개 맵</span>
           </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
             <input
-              className="crystal-input"
+              className="sf-input"
               placeholder="스테이지 검색..."
               value={query}
               onChange={(e) => {
@@ -926,7 +1122,7 @@ export const MapViewerView: React.FC<Props> = ({
             {STAGE_TYPES.map((t) => (
               <button
                 key={t.id}
-                className={`crystal-btn sm ${stageType === t.id ? "primary" : ""}`}
+                className={`sf-btn sm ${stageType === t.id ? "primary" : ""}`}
                 onClick={() => {
                   setStageType(t.id);
                   setGalleryPage(1);
@@ -935,7 +1131,7 @@ export const MapViewerView: React.FC<Props> = ({
                 {t.label}
               </button>
             ))}
-            <button className="crystal-btn sm" onClick={() => setViewMode("detail")}>
+            <button className="sf-btn sm" onClick={() => setViewMode("detail")}>
               ← 3D 맵 상세로 복귀
             </button>
           </div>
@@ -1011,31 +1207,31 @@ export const MapViewerView: React.FC<Props> = ({
         {galleryData && (
           <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 8 }}>
             <button
-              className="crystal-btn sm"
+              className="sf-btn sm"
               disabled={galleryPage <= 1}
               onClick={() => setGalleryPage(1)}
             >
               ⏮ 처음
             </button>
             <button
-              className="crystal-btn sm"
+              className="sf-btn sm"
               disabled={galleryPage <= 1}
               onClick={() => setGalleryPage((p) => Math.max(1, p - 1))}
             >
               ◀ 이전
             </button>
-            <span className="crystal-pill">
+            <span className="sf-pill">
               {galleryData.page} / {galleryData.total_pages}
             </span>
             <button
-              className="crystal-btn sm"
+              className="sf-btn sm"
               disabled={galleryPage >= galleryData.total_pages}
               onClick={() => setGalleryPage((p) => Math.min(galleryData.total_pages, p + 1))}
             >
               다음 ▶
             </button>
             <button
-              className="crystal-btn sm"
+              className="sf-btn sm"
               disabled={galleryPage >= galleryData.total_pages}
               onClick={() => setGalleryPage(galleryData.total_pages)}
             >
@@ -1050,18 +1246,32 @@ export const MapViewerView: React.FC<Props> = ({
   return (
     <div
       className="split-3"
-      style={{ gridTemplateColumns: "minmax(195px, 225px) minmax(420px, 1fr) minmax(310px, 355px)" }}
+      style={{
+        gridTemplateColumns: stageListOpen
+          ? "minmax(195px, 225px) minmax(420px, 1fr) minmax(305px, 345px)"
+          : "minmax(460px, 1fr) minmax(315px, 360px)",
+      }}
     >
-      {/* Left: Stage List */}
-      <div className="crystal-panel scroll-col">
+      {/* Left: Stage List (Collapsible) */}
+      {stageListOpen && (
+      <div className="sf-panel scroll-col">
         <div className="panel-heading">
           <h3 className="panel-title">스테이지 탐색</h3>
-          <button className="crystal-btn sm" onClick={() => setViewMode("gallery")}>
-            갤러리
-          </button>
+          <div style={{ display: "flex", gap: 4 }}>
+            <button className="sf-btn sm" onClick={() => setViewMode("gallery")}>
+              갤러리
+            </button>
+            <button
+              className="sf-btn sm"
+              onClick={() => setStageListOpen(false)}
+              title="스테이지 목록 접기 (맵 화면 넓히기)"
+            >
+              ◀
+            </button>
+          </div>
         </div>
         <input
-          className="crystal-input"
+          className="sf-input"
           placeholder="코드·이름 검색 (1-7, 7-18)..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -1071,24 +1281,34 @@ export const MapViewerView: React.FC<Props> = ({
           {STAGE_TYPES.map((t) => (
             <button
               key={t.id}
-              className={`crystal-btn sm ${stageType === t.id ? "primary" : ""}`}
+              className={`sf-btn sm ${stageType === t.id ? "primary" : ""}`}
               onClick={() => setStageType(t.id)}
             >
               {t.label}
             </button>
           ))}
         </div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "#a8a29e", marginBottom: 6 }}>
-          <span>
-            표시 {stages.length.toLocaleString()} / 전체 {stageTotal.toLocaleString()}개
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 4,
+            fontSize: 11,
+            color: "#a8a29e",
+            marginBottom: 6,
+          }}
+        >
+          <span style={{ whiteSpace: "nowrap" }}>
+            {stages.length.toLocaleString()} / {stageTotal.toLocaleString()}개
           </span>
           {stages.length < stageTotal && (
             <button
-              className="crystal-btn sm"
+              className="sf-btn sm"
               disabled={loadingMoreStages}
               onClick={() => handleLoadMoreStages(true)}
             >
-              {loadingMoreStages ? "로딩 중..." : "전체 불러오기"}
+              {loadingMoreStages ? "로딩 중..." : "전체 로드"}
             </button>
           )}
         </div>
@@ -1112,7 +1332,7 @@ export const MapViewerView: React.FC<Props> = ({
           ))}
           {stages.length < stageTotal && (
             <button
-              className="crystal-btn sm primary"
+              className="sf-btn sm primary"
               style={{ width: "100%", marginTop: 6 }}
               disabled={loadingMoreStages}
               onClick={() => handleLoadMoreStages(false)}
@@ -1124,49 +1344,63 @@ export const MapViewerView: React.FC<Props> = ({
           )}
         </div>
       </div>
+      )}
 
-      {/* Center: Interactive 3D Crystal Map + Squad Deployment Dock + Sim Deck */}
-      <div className="crystal-panel scroll-col" style={{ gap: 8 }}>
+      {/* Center: Interactive 3D Tactical Map + Squad Deployment Dock + Sim Deck */}
+      <div className="sf-panel scroll-col" style={{ gap: 8 }}>
         <div className="panel-heading" style={{ marginBottom: 0, flexWrap: "wrap" }}>
-          <div>
-            <h3 className="panel-title">
-              {detail ? `[${detail.code}] ${detail.name}` : "스테이지 로딩 중..."}
-            </h3>
-            {detail && (
-              <div className="panel-sub">
-                {detail.rows}×{detail.cols} · 배치상한 {detail.character_limit} · LP{" "}
-                {detail.max_life_point} · 적 {detail.enemy_summary.total_enemies}기 (DEF{" "}
-                {detail.enemy_summary.max_def} / RES {detail.enemy_summary.max_res})
-              </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {!stageListOpen && (
+              <button
+                className="sf-btn sm"
+                onClick={() => setStageListOpen(true)}
+                title="스테이지 탐색 목록 펼치기"
+              >
+                ▶ 스테이지
+              </button>
             )}
+            <div>
+              <h3 className="panel-title">
+                {detail ? `[${detail.code}] ${detail.name}` : "스테이지 로딩 중..."}
+              </h3>
+              {detail && (
+                <div className="panel-sub">
+                  {detail.rows}×{detail.cols} · 배치상한 {detail.character_limit} · LP{" "}
+                  {detail.max_life_point} · 적 {detail.enemy_summary.total_enemies}기 (DEF{" "}
+                  {detail.enemy_summary.max_def} / RES {detail.enemy_summary.max_res})
+                </div>
+              )}
+            </div>
           </div>
           <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
             <button
-              className={`crystal-btn sm ${isometric3D ? "primary" : ""}`}
+              className={`sf-btn sm ${isometric3D ? "primary" : ""}`}
               onClick={() => setIsometric3D((v) => !v)}
             >
-              {isometric3D ? "3D(60°)" : "탑다운"}
+              {isometric3D ? "3D" : "2D"}
             </button>
             <button
-              className={`crystal-btn sm ${showRoutes ? "primary" : ""}`}
+              className={`sf-btn sm ${showRoutes ? "primary" : ""}`}
               onClick={() => setShowRoutes((v) => !v)}
             >
               경로
             </button>
+            {advancedMode && (
+              <button
+                className={`sf-btn sm ${showCoords ? "primary" : ""}`}
+                onClick={() => setShowCoords((v) => !v)}
+              >
+                좌표
+              </button>
+            )}
             <button
-              className={`crystal-btn sm ${showCoords ? "primary" : ""}`}
-              onClick={() => setShowCoords((v) => !v)}
-            >
-              좌표
-            </button>
-            <button
-              className={`crystal-btn sm ${showDanger ? "danger" : ""}`}
+              className={`sf-btn sm ${showDanger ? "danger" : ""}`}
               onClick={() => setShowDanger((v) => !v)}
             >
               위험도
             </button>
             <select
-              className="crystal-select"
+              className="sf-select"
               style={{ padding: "3px 6px", fontSize: 11 }}
               value={rangeMode}
               onChange={(e) => setRangeMode(e.target.value as RangeDisplayMode)}
@@ -1177,40 +1411,56 @@ export const MapViewerView: React.FC<Props> = ({
               <option value="skill">사거리: 스킬</option>
               <option value="none">사거리: 숨김</option>
             </select>
+            <label
+              className="sf-check"
+              style={{
+                padding: "3px 7px",
+                border: challengeMode
+                  ? "1px solid rgba(251,146,60,0.65)"
+                  : "1px solid rgba(255,255,255,0.16)",
+                background: challengeMode ? "rgba(154,52,18,0.3)" : "#171920",
+                fontSize: 11,
+              }}
+              title="강습 작전(Challenge Mode) 스펙으로 시뮬레이션"
+            >
+              <input
+                type="checkbox"
+                checked={challengeMode}
+                onChange={(e) => setChallengeMode(e.target.checked)}
+              />
+              강습
+            </label>
             {activeMotif && (
-              <button className="crystal-btn sm" onClick={() => setActiveMotif(null)}>
+              <button className="sf-btn sm" onClick={() => setActiveMotif(null)}>
                 패턴 해제
               </button>
             )}
+            {advancedMode && (
+              <button
+                className="sf-btn sm"
+                disabled={!detail || Boolean(busyMsg)}
+                onClick={handlePatternOnly}
+              >
+                패턴 추론
+              </button>
+            )}
             <button
-              className="crystal-btn sm primary"
-              disabled={!detail || Boolean(busyMsg)}
-              onClick={handleMinSpec}
-            >
-              최소 스펙
-            </button>
-            <button
-              className="crystal-btn sm"
-              disabled={!detail || Boolean(busyMsg)}
-              onClick={handlePatternOnly}
-            >
-              패턴 추론
-            </button>
-            <button
-              className="crystal-btn sm success"
+              className="sf-btn sm success"
               disabled={!detail || placements.length === 0 || Boolean(busyMsg)}
               onClick={handleRunSim}
             >
-              ▶ 시뮬
+              ▶ 모의전투
             </button>
-            <button
-              className="crystal-btn sm primary"
-              disabled={!detail || (squad.length === 0 && placements.length === 0) || Boolean(busyMsg)}
-              onClick={handleEvolveSim}
-              title="무작위 100개 배치에서 상위 10개 선별 후 각 9개 돌연변이(10+90)로 진화 탐색"
-            >
-              🧬 진화 탐색
-            </button>
+            {advancedMode && (
+              <button
+                className="sf-btn sm primary"
+                disabled={!detail || (squad.length === 0 && placements.length === 0) || Boolean(busyMsg)}
+                onClick={handleEvolveSim}
+                title="무작위 100개 배치에서 상위 10개 선별 후 각 9개 돌연변이(10+90)로 진화 탐색"
+              >
+                🧬 진화 탐색
+              </button>
+            )}
           </div>
         </div>
 
@@ -1238,7 +1488,7 @@ export const MapViewerView: React.FC<Props> = ({
               <span>승천:</span>
               <input
                 type="number"
-                className="crystal-input"
+                className="sf-input"
                 min={0}
                 max={18}
                 value={isGrade}
@@ -1276,10 +1526,10 @@ export const MapViewerView: React.FC<Props> = ({
         <div style={{ flex: 1, minHeight: 0 }}>
           {loadingStage || !detail ? (
             <div style={{ padding: 30, textAlign: "center", color: "#a8a29e" }}>
-              크리스탈 3D 타일 격자 로딩 중...
+              3D 타일 격자 로딩 중...
             </div>
           ) : (
-            <CrystalMapCanvas
+            <TacticalMapCanvas
               stage={detail}
               highlightCells={activeMotif ? activeMotif.matched_cells : []}
               placements={placements}
@@ -1301,8 +1551,8 @@ export const MapViewerView: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Squad Deployment Dock (Drag card onto 3D tile -> Aim direction -> Release!) */}
-        {squad.length > 0 && !simResult && (
+        {/* Squad & Stage Card Deployment Dock (Drag card onto 3D tile -> Aim direction -> Release!) */}
+        {(squad.length > 0 || (detail?.token_cards && detail.token_cards.length > 0)) && !simResult && (
           <div
             style={{
               padding: "6px 8px",
@@ -1318,6 +1568,44 @@ export const MapViewerView: React.FC<Props> = ({
             <span style={{ fontSize: 10.5, color: "#a8a29e", whiteSpace: "nowrap" }}>
               드래그 배치 독:
             </span>
+            {detail?.token_cards?.map((tc) => {
+              const used = placements.filter((p) => p.char_id === tc.device_id).length;
+              const rem = Math.max(0, tc.initial_cnt - used);
+              return (
+                <div
+                  key={tc.device_id}
+                  draggable={rem > 0}
+                  onDragStart={(e) => {
+                    if (rem <= 0) return;
+                    e.dataTransfer.setData(
+                      "application/x-stonefish-op",
+                      JSON.stringify({ char_id: tc.device_id, name: tc.name, isStageCard: true })
+                    );
+                  }}
+                  title={tc.description}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    padding: "4px 8px",
+                    border:
+                      rem > 0
+                        ? "1px solid rgba(251,146,60,0.7)"
+                        : "1px solid rgba(255,255,255,0.16)",
+                    background: rem > 0 ? "rgba(154,52,18,0.34)" : "rgba(24,24,30,0.6)",
+                    opacity: rem > 0 ? 1 : 0.5,
+                    cursor: rem > 0 ? "grab" : "not-allowed",
+                    whiteSpace: "nowrap",
+                    fontSize: 11,
+                  }}
+                >
+                  <b style={{ color: "#fed7aa" }}>💣 {tc.name}</b>
+                  <span style={{ color: "#fde047", fontSize: 10 }}>
+                    ×{rem} (DP {tc.cost})
+                  </span>
+                </div>
+              );
+            })}
             {squad.map((u) => {
               const placed = placements.find((p) => !p.is_token && p.char_id === u.char_id);
               return (
@@ -1358,7 +1646,7 @@ export const MapViewerView: React.FC<Props> = ({
                   <span style={{ color: "#fde047", fontSize: 10 }}>S{u.skill_slot}</span>
                   {placed && (
                     <span style={{ color: "#4ade80", fontSize: 10 }}>
-                      ({placed.row},{placed.col})
+                      {formatMapCoord(placed.row, placed.col)}
                     </span>
                   )}
                 </div>
@@ -1391,7 +1679,7 @@ export const MapViewerView: React.FC<Props> = ({
             >
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span
-                  className="crystal-pill"
+                  className="sf-pill"
                   style={{
                     color: simResult.cleared ? "#bbf7d0" : "#fecdd3",
                     borderColor: simResult.cleared
@@ -1409,40 +1697,42 @@ export const MapViewerView: React.FC<Props> = ({
               </div>
               <div style={{ display: "flex", gap: 5 }}>
                 <button
-                  className="crystal-btn sm primary"
+                  className="sf-btn sm primary"
                   onClick={() => setSimPlaying((p) => !p)}
                 >
                   {simPlaying ? "⏸ 일시정지" : "▶ 재생"}
                 </button>
                 <button
-                  className="crystal-btn sm"
+                  className="sf-btn sm"
                   onClick={() => setSimSpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : 1))}
                 >
                   {simSpeed}x
                 </button>
                 <button
-                  className={`crystal-btn sm ${showSimEvents ? "primary" : ""}`}
+                  className={`sf-btn sm ${showSimEvents ? "primary" : ""}`}
                   onClick={() => setShowSimEvents((v) => !v)}
                 >
                   이벤트 ({simResult.events.length})
                 </button>
                 <button
-                  className="crystal-btn sm"
+                  className="sf-btn sm"
                   disabled={Boolean(busyMsg)}
                   onClick={handleOptimizeSim}
                 >
-                  AI 배치 최적화
+                  {advancedMode ? "AI 배치 최적화" : "배치 자동 조정"}
                 </button>
+                {advancedMode && (
+                  <button
+                    className="sf-btn sm primary"
+                    disabled={Boolean(busyMsg)}
+                    onClick={handleEvolveSim}
+                    title="초기 100개 무작위 배치 → 상위 10개 × 9개 돌연변이(10+90) 진화"
+                  >
+                    🧬 진화 (100→10×9)
+                  </button>
+                )}
                 <button
-                  className="crystal-btn sm primary"
-                  disabled={Boolean(busyMsg)}
-                  onClick={handleEvolveSim}
-                  title="초기 100개 무작위 배치 → 상위 10개 × 9개 돌연변이(10+90) 진화"
-                >
-                  🧬 진화 (100→10×9)
-                </button>
-                <button
-                  className="crystal-btn sm"
+                  className="sf-btn sm"
                   onClick={() => {
                     setSimPlaying(false);
                     setSimResult(null);
@@ -1453,7 +1743,7 @@ export const MapViewerView: React.FC<Props> = ({
               </div>
             </div>
             <input
-              className="crystal-range"
+              className="sf-range"
               type="range"
               min={0}
               max={Math.max(0, simResult.frames.length - 1)}
@@ -1464,11 +1754,121 @@ export const MapViewerView: React.FC<Props> = ({
               }}
               style={{ width: "100%" }}
             />
-            <div style={{ fontSize: 11, color: "#a8a29e" }}>
-              진단: {simResult.bottleneck_summary_kr} (소요 {simResult.duration_sec}s · 아군 퇴각{" "}
-              {simResult.ally_deaths}회)
+            <div style={{ fontSize: 11, color: "#a8a29e", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+              <span>
+                진단: {simResult.bottleneck_summary_kr} (소요 {simResult.duration_sec}s · 아군 퇴각{" "}
+                {simResult.ally_deaths}회)
+              </span>
+              <span style={{ fontSize: 10, color: "var(--text-dim)" }}>
+                ※ 특수 기믹·수동 스킬 타이밍은 일부 근사 계산됩니다
+              </span>
             </div>
-            {evoResult && evoResult.history.length > 0 && (
+            {evoResult && (evoResult.discovered_clears?.length ?? 0) > 0 && (
+              <div
+                style={{
+                  marginTop: 4,
+                  padding: "7px 10px",
+                  border: "1px solid rgba(74,222,128,0.45)",
+                  background: "rgba(12,28,18,0.82)",
+                  fontSize: 11,
+                  color: "#e7e5e4",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                  <b style={{ color: "#86efac" }}>
+                    ▶ 발견된 클리어 방식 ({evoResult.discovered_clears!.length}종) — 클릭하여 바로 시뮬레이션 재생
+                  </b>
+                  <button
+                    className="sf-btn sm"
+                    onClick={() => {
+                      const cur = evoResult.discovered_clears![activeEvoClearIdx] || evoResult.discovered_clears![0];
+                      if (cur) applyDiscoveredClear(cur, activeEvoClearIdx);
+                    }}
+                  >
+                    ↻ 처음부터 다시 보기
+                  </button>
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                  {evoResult.discovered_clears!.map((v, idx) => {
+                    const isActive = idx === activeEvoClearIdx;
+                    const mineCnt = v.placements.filter(
+                      (p) => p.char_id === "trap_012_mine" || p.char_id === "trap_018_bomb"
+                    ).length;
+                    return (
+                      <button
+                        key={`evo-clear-${v.rank}`}
+                        type="button"
+                        className={`sf-btn sm ${isActive ? "success" : ""}`}
+                        onClick={() => applyDiscoveredClear(v, idx)}
+                        style={{
+                          fontSize: 11,
+                          padding: "3px 8px",
+                          borderColor: isActive ? "#4ade80" : "rgba(255,255,255,0.2)",
+                        }}
+                      >
+                        #{v.rank} {v.sim.stars}★ · {v.sim.duration_sec.toFixed(1)}s (Gen {v.discovered_gen})
+                        {mineCnt > 0 ? ` · 💣${mineCnt}` : ""}
+                        {isActive ? " ● 재생중" : ""}
+                      </button>
+                    );
+                  })}
+                </div>
+                {(Object.keys(simSkillTimings).length > 0 || Object.keys(simRetreatPolicies).length > 0) && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 5, fontSize: 10.5, color: "#d6d3d1" }}>
+                    <span style={{ color: "#a8a29e" }}>적용된 전술:</span>
+                    {Object.entries(simSkillTimings).map(([rc, policy]) => {
+                      const [rStr, cStr] = rc.split(",");
+                      const op = placements.find(
+                        (p) => !p.is_token && p.row === Number(rStr) && p.col === Number(cStr)
+                      );
+                      const pLabel =
+                        policy === "HOLD_FOR_BOSS"
+                          ? "보스 대기"
+                          : policy === "HOLD_FOR_WAVE"
+                          ? "웨이브 대기"
+                          : policy;
+                      return (
+                        <span
+                          key={`sk-${rc}`}
+                          style={{
+                            padding: "1px 6px",
+                            background: "rgba(56,189,248,0.14)",
+                            border: "1px solid rgba(56,189,248,0.4)",
+                            color: "#7dd3fc",
+                          }}
+                        >
+                          {op ? op.name : `(${cStr},${rStr})`} 스킬: {pLabel}
+                        </span>
+                      );
+                    })}
+                    {Object.entries(simRetreatPolicies).map(([rc, policy]) => {
+                      const [rStr, cStr] = rc.split(",");
+                      const op = placements.find(
+                        (p) => !p.is_token && p.row === Number(rStr) && p.col === Number(cStr)
+                      );
+                      const pLabel = policy === "RETREAT_AFTER_SKILL" ? "스킬 후 퇴각" : policy;
+                      return (
+                        <span
+                          key={`ret-${rc}`}
+                          style={{
+                            padding: "1px 6px",
+                            background: "rgba(251,146,60,0.14)",
+                            border: "1px solid rgba(251,146,60,0.4)",
+                            color: "#fdba74",
+                          }}
+                        >
+                          {op ? op.name : `(${cStr},${rStr})`} {pLabel}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+            {advancedMode && evoResult && evoResult.history.length > 0 && (
               <div
                 style={{
                   marginTop: 4,
@@ -1641,50 +2041,57 @@ export const MapViewerView: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Right: 4-Tab Full Tactical Panel */}
-      <div className="crystal-panel scroll-col" style={{ gap: 10 }}>
+      {/* Right: Tactical Inspector Panel (3 tabs in normal mode, 4 in advanced mode) */}
+      <div className="sf-panel scroll-col" style={{ gap: 10 }}>
         <div className="subtab-bar">
           <button
             className={`subtab-btn ${rightTab === "ai" ? "active" : ""}`}
             onClick={() => setRightTab("ai")}
           >
-            편성·배치·평가
+            {advancedMode ? "편성·배치·평가" : "편성 · 배치"}
           </button>
           <button
             className={`subtab-btn ${rightTab === "patterns" ? "active" : ""}`}
             onClick={() => setRightTab("patterns")}
           >
-            3×3·4×3 패턴
+            {advancedMode ? "3×3·4×3 패턴" : "지형 · 유사 맵"}
           </button>
-          <button
-            className={`subtab-btn ${rightTab === "active" ? "active" : ""}`}
-            onClick={() => setRightTab("active")}
-          >
-            능동학습·모델
-          </button>
+          {advancedMode && (
+            <button
+              className={`subtab-btn ${rightTab === "active" ? "active" : ""}`}
+              onClick={() => setRightTab("active")}
+            >
+              능동학습·모델
+            </button>
+          )}
           <button
             className={`subtab-btn ${rightTab === "enemies" ? "active" : ""}`}
             onClick={() => setRightTab("enemies")}
           >
-            적도감·타일
+            적 도감 · 타일
           </button>
         </div>
 
-        {/* SUBTAB 1: AI Squad, 10-Gate Simplex Breakdown, Manual Placement & Record Save */}
+        {/* SUBTAB 1: AI Squad, Diagnostics, Placement & Record Save */}
         {rightTab === "ai" && (
           <div className="scroll-list" style={{ gap: 10 }}>
             {(minSpec || squadEval) && (
               <div className="stat-box" style={{ display: "flex", flexDirection: "column", gap: 5 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <span className="stat-label">
-                    {squadEval ? "사용자 편성 10-게이트 평가" : "Simplex 최소 스펙 추론"}
+                    {advancedMode
+                      ? squadEval
+                        ? "사용자 편성 10-게이트 평가"
+                        : "Simplex 최소 스펙 추론"
+                      : "편성 클리어 진단"}
                   </span>
                   <b style={{ color: "#fde047" }}>
-                    클리어율 {(((squadEval?.clear_prob ?? minSpec?.clear_prob) || 0) * 100).toFixed(1)}%
+                    예상 클리어율 {(((squadEval?.clear_prob ?? minSpec?.clear_prob) || 0) * 100).toFixed(1)}%
                   </b>
                 </div>
                 <div style={{ fontSize: 11, color: "#fb923c" }}>
-                  최약 병목: {squadEval?.bottleneck_gate_name || minSpec?.bottleneck_gate_name || "-"}
+                  {advancedMode ? "최약 병목" : "가장 취약한 항목"}:{" "}
+                  {squadEval?.bottleneck_gate_name || minSpec?.bottleneck_gate_name || "없음"}
                 </div>
                 {activeGates.length > 0 && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 2 }}>
@@ -1696,8 +2103,11 @@ export const MapViewerView: React.FC<Props> = ({
                           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10 }}>
                             <span style={{ color: "#d6d3d1" }}>{g.gate_name}</span>
                             <span style={{ color: ok ? "#4ade80" : "#fb7185", fontWeight: 700 }}>
-                              {g.ratio.toFixed(2)}x ({g.margin >= 0 ? "+" : ""}
-                              {g.margin.toFixed(2)})
+                              {advancedMode
+                                ? `${g.ratio.toFixed(2)}x (${g.margin >= 0 ? "+" : ""}${g.margin.toFixed(2)})`
+                                : ok
+                                ? `충분 (${Math.round(g.ratio * 100)}%)`
+                                : `부족 (${Math.round(g.ratio * 100)}%)`}
                             </span>
                           </div>
                           <div className="bar-track" style={{ height: 5, marginTop: 1 }}>
@@ -1721,42 +2131,53 @@ export const MapViewerView: React.FC<Props> = ({
 
             {patternRec && (
               <div className="stat-box">
-                <div className="stat-label">패턴 전용 추론</div>
+                <div className="stat-label">지형 패턴 기반 추천</div>
                 <div style={{ fontSize: 11.5, marginTop: 3 }}>{patternRec.summary_kr}</div>
               </div>
             )}
 
-            {/* Recommendation Constraints: Max Squad Size + Required Operators */}
+            {/* Recommendation Settings: Max Squad Size + Owned Roster Toggle */}
             <div className="stat-box" style={{ display: "flex", flexDirection: "column", gap: 7 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <b style={{ color: "#fde047", fontSize: 12 }}>AI 편성 추천 설정</b>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <b style={{ color: "#fde047", fontSize: 12 }}>편성 추천 조건</b>
                   <label
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      fontSize: 10.5,
-                      color: verifyWithSim ? "#4ade80" : "#a8a29e",
-                      cursor: "pointer",
-                    }}
-                    title="추천 결과를 전투 시뮬레이터로 직접 검증하고 미달 시 대체 조합·배치를 탐색합니다"
+                    className="sf-check"
+                    style={{ fontSize: 10.5, color: restrictOwned ? "#fde047" : "var(--text-muted)" }}
+                    title="내 로스터에 등록한 보유 오퍼레이터만으로 편성을 추천합니다"
                   >
                     <input
                       type="checkbox"
-                      checked={verifyWithSim}
-                      onChange={(e) => setVerifyWithSim(e.target.checked)}
+                      checked={restrictOwned}
+                      onChange={(e) => handleToggleRestrictOwned(e.target.checked)}
                     />
-                    시뮬 검증
+                    보유 오퍼만{ownedCount > 0 ? ` (${ownedCount})` : ""}
                   </label>
+                  {advancedMode && (
+                    <label
+                      className="sf-check"
+                      style={{ fontSize: 10.5, color: verifyWithSim ? "#4ade80" : "var(--text-muted)" }}
+                      title="추천 결과를 전투 시뮬레이터로 직접 검증하고 미달 시 대체 조합·배치를 탐색합니다"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={verifyWithSim}
+                        onChange={(e) => setVerifyWithSim(e.target.checked)}
+                      />
+                      시뮬 검증
+                    </label>
+                  )}
                 </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>최대 인원</span>
                 <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                  <span style={{ fontSize: 11, color: "#a8a29e" }}>최대 인원:</span>
                   {[2, 4, 6, 8, 12].map((preset) => (
                     <button
                       key={preset}
                       type="button"
-                      className={`crystal-btn sm ${maxSquadSize === preset ? "primary" : ""}`}
+                      className={`sf-btn sm ${maxSquadSize === preset ? "primary" : ""}`}
                       style={{ padding: "2px 6px", fontSize: 10.5 }}
                       onClick={() => setMaxSquadSize(preset)}
                     >
@@ -1766,11 +2187,11 @@ export const MapViewerView: React.FC<Props> = ({
                   <input
                     aria-label="최대 편성 인원"
                     type="number"
-                    className="crystal-input"
+                    className="sf-input"
                     min={1}
                     max={12}
                     value={maxSquadSize}
-                    style={{ width: 46, padding: "2px 5px", fontSize: 11, textAlign: "center" }}
+                    style={{ width: 44, padding: "2px 5px", fontSize: 11, textAlign: "center" }}
                     onChange={(e) => {
                       const v = Math.max(1, Math.min(12, Number(e.target.value) || 1));
                       setMaxSquadSize(v);
@@ -1779,173 +2200,181 @@ export const MapViewerView: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 4 }}>
-                <span style={{ fontSize: 11, color: "#d6d3d1" }}>
-                  필수 포함 오퍼레이터 ({requiredOps.length}/{maxSquadSize})
-                </span>
-                <div style={{ display: "flex", gap: 4 }}>
-                  {squad.length > 0 && (
+              {requiredOps.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontSize: 10.5, color: "var(--gold-light)" }}>
+                      📌 필수 포함 오퍼 ({requiredOps.length}/{maxSquadSize})
+                    </span>
                     <button
                       type="button"
-                      className="crystal-btn sm"
-                      style={{ fontSize: 10 }}
-                      title="현재 편성된 오퍼레이터를 필수 포함 목록으로 고정"
-                      onClick={() => {
-                        const pinned = squad.slice(0, maxSquadSize).map((u) => ({
-                          char_id: u.char_id,
-                          name: u.name,
-                          skill_slot: u.skill_slot,
-                          skill_slots: u.skill_slot > 0 ? [1, 2, 3].filter((s) => s <= Math.max(3, u.skill_slot)) : [0],
-                        }));
-                        setRequiredOps(pinned);
-                      }}
-                    >
-                      현재 편성 고정
-                    </button>
-                  )}
-                  {requiredOps.length > 0 && (
-                    <button
-                      type="button"
-                      className="crystal-btn sm"
-                      style={{ fontSize: 10 }}
+                      className="sf-btn sm"
+                      style={{ fontSize: 10, padding: "2px 6px" }}
                       onClick={() => setRequiredOps([])}
                     >
-                      초기화
+                      고정 해제
                     </button>
-                  )}
-                </div>
-              </div>
-
-              <input
-                aria-label="필수 포함 오퍼레이터 검색"
-                className="crystal-input"
-                placeholder="필수 포함 오퍼 검색 (한글·초성, 예: 실버애쉬, ㅅㅂㅇㅅ)..."
-                value={reqOpSearch}
-                onChange={(e) => setReqOpSearch(e.target.value)}
-              />
-              {reqOpSearchRes.length > 0 && (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                  {reqOpSearchRes.slice(0, 6).map((op) => {
-                    const topSk = op.skills.length ? op.skills[op.skills.length - 1].slot : 0;
-                    return (
-                      <button
-                        key={op.char_id}
-                        type="button"
-                        className="crystal-btn sm"
-                        onClick={() => handleAddRequiredOp(op)}
-                      >
-                        📌 {op.name} S{topSk}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {requiredOps.length > 0 && (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                  {requiredOps.map((r, rIdx) => {
-                    const overCap = rIdx >= maxSquadSize;
-                    return (
-                      <span
-                        key={r.char_id}
-                        className="tag-chip"
-                        style={{
-                          borderColor: overCap ? "rgba(251,113,133,0.65)" : "rgba(250,204,21,0.7)",
-                          background: overCap
-                            ? "rgba(159,18,57,0.22)"
-                            : "rgba(250,204,21,0.16)",
-                          color: overCap ? "#fda4af" : "#fef08a",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                        }}
-                        title={
-                          overCap
-                            ? `최대 인원(${maxSquadSize}명) 초과로 추천에서 제외됩니다`
-                            : "스킬 클릭 시 S1/S2/S3 전환"
-                        }
-                      >
-                        <span>📌 {r.name}</span>
-                        <button
-                          type="button"
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                    {requiredOps.map((r, rIdx) => {
+                      const overCap = rIdx >= maxSquadSize;
+                      return (
+                        <span
+                          key={r.char_id}
+                          className="tag-chip"
                           style={{
-                            background: "transparent",
-                            border: "none",
-                            color: "inherit",
-                            cursor: "pointer",
-                            padding: 0,
-                            fontWeight: 700,
-                            fontSize: 10.5,
+                            borderColor: overCap ? "rgba(251,113,133,0.65)" : "rgba(250,204,21,0.7)",
+                            background: overCap
+                              ? "rgba(159,18,57,0.22)"
+                              : "rgba(250,204,21,0.16)",
+                            color: overCap ? "#fda4af" : "#fef08a",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 4,
                           }}
-                          onClick={() => handleCycleRequiredSkill(r.char_id)}
-                        >
-                          S{r.skill_slot}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`${r.name} 필수 포함 제거`}
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            color: "inherit",
-                            cursor: "pointer",
-                            padding: "0 2px",
-                            fontSize: 11,
-                          }}
-                          onClick={() =>
-                            setRequiredOps((prev) => prev.filter((x) => x.char_id !== r.char_id))
+                          title={
+                            overCap
+                              ? `최대 인원(${maxSquadSize}명) 초과로 추천에서 제외됩니다`
+                              : "스킬 클릭 시 S1/S2/S3 전환"
                           }
                         >
-                          ×
-                        </button>
-                      </span>
-                    );
-                  })}
+                          <span>📌 {r.name}</span>
+                          <button
+                            type="button"
+                            style={{
+                              background: "transparent",
+                              border: "none",
+                              color: "inherit",
+                              cursor: "pointer",
+                              padding: 0,
+                              fontWeight: 700,
+                              fontSize: 10.5,
+                            }}
+                            onClick={() => handleCycleRequiredSkill(r.char_id)}
+                          >
+                            S{r.skill_slot}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${r.name} 필수 포함 제거`}
+                            style={{
+                              background: "transparent",
+                              border: "none",
+                              color: "inherit",
+                              cursor: "pointer",
+                              padding: "0 2px",
+                              fontSize: 11,
+                            }}
+                            onClick={() =>
+                              setRequiredOps((prev) => prev.filter((x) => x.char_id !== r.char_id))
+                            }
+                          >
+                            ×
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
+
+              {advancedMode && (
+                <>
+                  <input
+                    aria-label="필수 포함 오퍼레이터 검색"
+                    className="sf-input"
+                    placeholder="필수 포함 오퍼 바로 검색 (한글·초성)..."
+                    value={reqOpSearch}
+                    onChange={(e) => setReqOpSearch(e.target.value)}
+                  />
+                  {reqOpSearchRes.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                      {reqOpSearchRes.slice(0, 6).map((op) => {
+                        const topSk = op.skills.length ? op.skills[op.skills.length - 1].slot : 0;
+                        return (
+                          <button
+                            key={op.char_id}
+                            type="button"
+                            className="sf-btn sm"
+                            onClick={() => handleAddRequiredOp(op)}
+                          >
+                            📌 {op.name} S{topSk}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 11, color: "#a8a29e" }}>추천 다양성 (Temperature)</span>
+                <div style={{ display: "flex", gap: 4 }}>
+                  {[
+                    { label: "고정", val: 0 },
+                    { label: "균형", val: 0.35 },
+                    { label: "다양", val: 0.75 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      className={`sf-btn sm ${Math.abs(recTemperature - opt.val) < 0.01 ? "primary" : ""}`}
+                      style={{ padding: "2px 7px", fontSize: 10.5 }}
+                      onClick={() => setRecTemperature(opt.val)}
+                      title={`Temperature ${opt.val} — 값이 높을수록 매번 새로운 편성 조합을 탐색합니다`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <div style={{ display: "flex", gap: 6 }}>
                 <button
                   type="button"
-                  className="crystal-btn sm primary"
+                  className="sf-btn sm primary"
                   style={{ flex: 1 }}
                   disabled={!detail || Boolean(busyMsg)}
                   onClick={handleMinSpec}
                 >
-                  맞춤 편성 추천 (최대 {maxSquadSize}명)
+                  AI 편성 추천 (최대 {maxSquadSize}명)
                 </button>
-                <button
-                  type="button"
-                  className="crystal-btn sm"
-                  disabled={!detail || Boolean(busyMsg)}
-                  onClick={handlePatternOnly}
-                >
-                  패턴 추론 ({maxSquadSize}명)
-                </button>
+                {advancedMode && (
+                  <button
+                    type="button"
+                    className="sf-btn sm"
+                    disabled={!detail || Boolean(busyMsg)}
+                    onClick={handlePatternOnly}
+                  >
+                    패턴 추론 ({maxSquadSize}명)
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Custom Squad Editor */}
+            {/* Unified Custom Squad Editor (with inline pin toggle!) */}
             <div className="stat-box" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
                 <b style={{ color: "#fde047", fontSize: 12 }}>현재 편성 ({squad.length}/{maxSquadSize})</b>
                 <div style={{ display: "flex", gap: 4 }}>
                   <button
-                    className="crystal-btn sm primary"
+                    className="sf-btn sm primary"
                     disabled={squad.length === 0 || Boolean(busyMsg)}
                     onClick={handleEvaluateSquad}
+                    title="현재 편성의 예상 클리어율과 약점을 진단합니다"
                   >
-                    10게이트 평가
+                    {advancedMode ? "10게이트 평가" : "편성 진단"}
                   </button>
                   <button
-                    className="crystal-btn sm"
+                    className="sf-btn sm"
                     disabled={squad.length === 0 || Boolean(busyMsg)}
                     onClick={handleRecommendCustomPlacements}
+                    title="현재 편성된 오퍼들의 최적 배치 위치·방향을 자동 계산합니다"
                   >
                     자동 배치
                   </button>
                   <button
-                    className="crystal-btn sm"
+                    className="sf-btn sm"
                     onClick={() => {
                       setSquad([]);
                       setPlacements([]);
@@ -1958,8 +2387,8 @@ export const MapViewerView: React.FC<Props> = ({
               </div>
 
               <input
-                className="crystal-input"
-                placeholder="오퍼레이터 추가 검색 (한글·초성)..."
+                className="sf-input"
+                placeholder="오퍼레이터 검색 후 추가 (한글·초성, 예: ㅅㅂㅇㅅ)..."
                 value={opSearch}
                 onChange={(e) => setOpSearch(e.target.value)}
               />
@@ -1970,7 +2399,7 @@ export const MapViewerView: React.FC<Props> = ({
                     return (
                       <button
                         key={op.char_id}
-                        className="crystal-btn sm"
+                        className="sf-btn sm"
                         onClick={() => {
                           if (!squad.some((u) => u.char_id === op.char_id) && squad.length < 12) {
                             setSquad([
@@ -1996,113 +2425,154 @@ export const MapViewerView: React.FC<Props> = ({
                 </div>
               )}
 
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                {squad.map((u, idx) => {
-                  const isPinned = requiredOps.some((r) => r.char_id === u.char_id);
-                  return (
-                    <span
-                      key={u.char_id}
-                      className="tag-chip"
-                      style={{
-                        cursor: "pointer",
-                        borderColor:
-                          manualMode && manualUnitIdx === idx
-                            ? "#fde047"
-                            : isPinned
-                              ? "rgba(250,204,21,0.65)"
-                              : undefined,
-                        background:
-                          manualMode && manualUnitIdx === idx
-                            ? "rgba(250,204,21,0.28)"
-                            : isPinned
-                              ? "rgba(250,204,21,0.12)"
-                              : undefined,
-                      }}
-                      title={manualMode ? "수동 배치 대상으로 선택" : "클릭 시 편성에서 제거"}
-                      onClick={() => {
-                        if (manualMode) {
-                          setManualUnitIdx(idx);
-                        } else {
-                          setSquad(squad.filter((x) => x.char_id !== u.char_id));
-                          setPlacements(placements.filter((p) => p.char_id !== u.char_id));
-                        }
-                      }}
-                    >
-                      {isPinned ? "📌 " : ""}
-                      {u.name} S{u.skill_slot} {!manualMode ? "×" : ""}
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Manual Placement Controls */}
-            <div className="stat-box" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <label className="crystal-check">
-                  <input
-                    type="checkbox"
-                    checked={manualMode}
-                    onChange={(e) => setManualMode(e.target.checked)}
-                  />
-                  <b>클릭 배치 모드</b>
-                </label>
-                <label className="crystal-check">
-                  <input
-                    type="checkbox"
-                    checked={challengeMode}
-                    onChange={(e) => setChallengeMode(e.target.checked)}
-                  />
-                  강습(CM)
-                </label>
-              </div>
-              <div className="panel-sub" style={{ fontSize: 10.5 }}>
-                팁: 하단 독 카드를 3D 타일로 드래그해 에임 배치하거나, 배치된 오퍼를 클릭해 회전/퇴각할 수 있습니다.
-              </div>
-              {manualMode && (
-                <div style={{ display: "flex", gap: 4 }}>
-                  {DIR_LABELS.map((dl, dIdx) => (
-                    <button
-                      key={dl}
-                      className={`crystal-btn sm ${manualDir === dIdx ? "primary" : ""}`}
-                      style={{ flex: 1 }}
-                      onClick={() => setManualDir(dIdx)}
-                    >
-                      {dl}
-                    </button>
-                  ))}
+              {squad.length === 0 ? (
+                <div className="panel-sub" style={{ fontSize: 11 }}>
+                  위에서 <b>AI 편성 추천</b>을 누르거나 오퍼레이터를 직접 추가하세요. 하단 독 카드를
+                  맵으로 드래그해 배치할 수 있습니다.
                 </div>
+              ) : (
+                <>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                    {squad.map((u, idx) => {
+                      const isPinned = requiredOps.some((r) => r.char_id === u.char_id);
+                      return (
+                        <span
+                          key={u.char_id}
+                          className="tag-chip"
+                          style={{
+                            gap: 4,
+                            borderColor:
+                              advancedMode && manualMode && manualUnitIdx === idx
+                                ? "#fde047"
+                                : isPinned
+                                ? "rgba(250,204,21,0.75)"
+                                : undefined,
+                            background:
+                              advancedMode && manualMode && manualUnitIdx === idx
+                                ? "rgba(250,204,21,0.28)"
+                                : isPinned
+                                ? "rgba(250,204,21,0.16)"
+                                : undefined,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            title={isPinned ? "필수 포함 고정 해제" : "AI 추천 시 필수 포함으로 고정"}
+                            style={{
+                              background: "none",
+                              border: "none",
+                              padding: 0,
+                              cursor: "pointer",
+                              opacity: isPinned ? 1 : 0.4,
+                              fontSize: 10,
+                            }}
+                            onClick={() => togglePinSquadUnit(u)}
+                          >
+                            📌
+                          </button>
+                          <span
+                            style={{ cursor: advancedMode && manualMode ? "pointer" : "default" }}
+                            onClick={() => {
+                              if (advancedMode && manualMode) setManualUnitIdx(idx);
+                            }}
+                          >
+                            {u.name} S{u.skill_slot}
+                          </span>
+                          {!(advancedMode && manualMode) && (
+                            <button
+                              type="button"
+                              title="편성에서 제거"
+                              style={{
+                                background: "none",
+                                border: "none",
+                                color: "#fda4af",
+                                padding: 0,
+                                cursor: "pointer",
+                                fontSize: 11,
+                              }}
+                              onClick={() => {
+                                setSquad(squad.filter((x) => x.char_id !== u.char_id));
+                                setPlacements(placements.filter((p) => p.char_id !== u.char_id));
+                              }}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  <div className="panel-sub" style={{ fontSize: 10 }}>
+                    팁: 칩의 📌을 누르면 다음 AI 추천 시 필수 포함됩니다 · 하단 독에서 맵으로 드래그 배치
+                  </div>
+                </>
               )}
             </div>
 
+            {/* Manual Click-Placement Controls (Advanced Mode only; drag-aim dock handles normal use) */}
+            {advancedMode && (
+              <div className="stat-box" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <label className="sf-check">
+                    <input
+                      type="checkbox"
+                      checked={manualMode}
+                      onChange={(e) => setManualMode(e.target.checked)}
+                    />
+                    <b>클릭 배치 모드</b>
+                  </label>
+                  <span className="panel-sub" style={{ fontSize: 10 }}>
+                    오퍼 클릭 → 방향 선택 → 타일 클릭
+                  </span>
+                </div>
+                {manualMode && (
+                  <div style={{ display: "flex", gap: 4 }}>
+                    {DIR_LABELS.map((dl, dIdx) => (
+                      <button
+                        key={dl}
+                        className={`sf-btn sm ${manualDir === dIdx ? "primary" : ""}`}
+                        style={{ flex: 1 }}
+                        onClick={() => setManualDir(dIdx)}
+                      >
+                        {dl}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Clear Record Save & MAA Copilot Export */}
             <div className="stat-box" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <b style={{ color: "#fde047", fontSize: 12 }}>클리어 기록 저장 · Copilot 내보내기</b>
+              <b style={{ color: "#fde047", fontSize: 12 }}>공략 기록 저장 · MAA 내보내기</b>
               <input
-                className="crystal-input"
+                className="sf-input"
                 placeholder="전술 메모 (예: 2웨이브 보스 시점 스킬)..."
                 value={recordNote}
                 onChange={(e) => setRecordNote(e.target.value)}
               />
               <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
                 <button
-                  className="crystal-btn sm success"
+                  className="sf-btn sm success"
                   style={{ flex: 1 }}
                   disabled={squad.length === 0 || Boolean(busyMsg)}
                   onClick={() => handleSaveRecord(true, 3)}
                 >
                   3★ 클리어 저장
                 </button>
+                {advancedMode && (
+                  <button
+                    className="sf-btn sm danger"
+                    style={{ flex: 1 }}
+                    disabled={squad.length === 0 || Boolean(busyMsg)}
+                    onClick={() => handleSaveRecord(false, 0)}
+                    title="AI 학습용 실패 경계 데이터로 저장"
+                  >
+                    실패(경계) 저장
+                  </button>
+                )}
                 <button
-                  className="crystal-btn sm danger"
-                  style={{ flex: 1 }}
-                  disabled={squad.length === 0 || Boolean(busyMsg)}
-                  onClick={() => handleSaveRecord(false, 0)}
-                >
-                  실패(경계) 저장
-                </button>
-                <button
-                  className="crystal-btn sm"
+                  className="sf-btn sm"
                   disabled={squad.length === 0 || Boolean(busyMsg)}
                   onClick={handleExportCopilot}
                 >
@@ -2110,29 +2580,35 @@ export const MapViewerView: React.FC<Props> = ({
                 </button>
               </div>
               {copilotJsonText && (
-                <textarea className="crystal-textarea" rows={6} readOnly value={copilotJsonText} />
+                <textarea className="sf-textarea" rows={6} readOnly value={copilotJsonText} />
               )}
             </div>
           </div>
         )}
 
-        {/* SUBTAB 2: 3x3 + 4x3 Multi-Scale Patterns & Similar Stages */}
+        {/* SUBTAB 2: Terrain Patterns & Similar Stages */}
         {rightTab === "patterns" && (
           <div className="scroll-list" style={{ gap: 8 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div className="panel-sub">
-                {detail
-                  ? `재현율 ${(detail.patterns.fidelity * 100).toFixed(1)}% · 3×3(${detail.patterns.total_patches_3x3}) + 4×3(${detail.patterns.total_patches_4x3})`
-                  : "-"}
+            {advancedMode ? (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div className="panel-sub">
+                  {detail
+                    ? `재현율 ${(detail.patterns.fidelity * 100).toFixed(1)}% · 3×3(${detail.patterns.total_patches_3x3}) + 4×3(${detail.patterns.total_patches_4x3})`
+                    : "-"}
+                </div>
+                <button
+                  className="sf-btn sm"
+                  disabled={Boolean(busyMsg)}
+                  onClick={handleRebuildCodebook}
+                >
+                  코드북 재학습
+                </button>
               </div>
-              <button
-                className="crystal-btn sm"
-                disabled={Boolean(busyMsg)}
-                onClick={handleRebuildCodebook}
-              >
-                코드북 재학습
-              </button>
-            </div>
+            ) : (
+              <div className="panel-sub">
+                지형 카드를 클릭하면 맵 위에서 해당 위치가 하이라이트됩니다.
+              </div>
+            )}
 
             {detail?.patterns.dominant_motifs.map((m) => {
               const isSel = activeMotif?.motif_id === m.motif_id;
@@ -2213,7 +2689,7 @@ export const MapViewerView: React.FC<Props> = ({
               </div>
               <div style={{ display: "flex", gap: 6 }}>
                 <button
-                  className="crystal-btn sm primary"
+                  className="sf-btn sm primary"
                   style={{ flex: 1 }}
                   disabled={Boolean(busyMsg)}
                   onClick={handleTrainSimplex}
@@ -2221,7 +2697,7 @@ export const MapViewerView: React.FC<Props> = ({
                   모델 재학습
                 </button>
                 <button
-                  className="crystal-btn sm danger"
+                  className="sf-btn sm danger"
                   disabled={Boolean(busyMsg)}
                   onClick={handleResetSimplex}
                 >
@@ -2233,7 +2709,7 @@ export const MapViewerView: React.FC<Props> = ({
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <b style={{ color: "#fde047", fontSize: 12 }}>능동 학습 실험 질의</b>
               <button
-                className="crystal-btn sm primary"
+                className="sf-btn sm primary"
                 disabled={Boolean(busyMsg)}
                 onClick={handleLoadActiveLearning}
               >
@@ -2269,7 +2745,7 @@ export const MapViewerView: React.FC<Props> = ({
                     ))}
                   </div>
                   <button
-                    className="crystal-btn sm"
+                    className="sf-btn sm"
                     onClick={() => {
                       if (q.stage_id !== selectedStageId) {
                         setSelectedStageId(q.stage_id);
@@ -2296,59 +2772,52 @@ export const MapViewerView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* SUBTAB 4: Rich Enemy Handbook & Tile Info/Comments */}
+        {/* SUBTAB 4: Rich Enemy Handbook (compact 2-line cards) & Unified Coord Tile Info */}
         {rightTab === "enemies" && (
           <div className="scroll-list" style={{ gap: 10 }}>
             <div>
               <div style={{ fontWeight: 800, color: "#fde047", fontSize: 12, marginBottom: 6 }}>
                 등장 적 도감 ({detail?.enemies.length || 0}종 · 클릭 시 상세 기믹)
               </div>
-              <table className="crystal-table">
-                <thead>
-                  <tr>
-                    <th>적 이름</th>
-                    <th>수</th>
-                    <th>HP / ATK</th>
-                    <th>DEF / RES</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {detail?.enemies.map((e) => {
-                    const isSel = selectedEnemy?.enemy_id === e.enemy_id;
-                    return (
-                      <tr
-                        key={e.enemy_id}
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                {detail?.enemies.map((e) => {
+                  const isSel = selectedEnemy?.enemy_id === e.enemy_id;
+                  return (
+                    <div
+                      key={e.enemy_id}
+                      className={`list-card ${isSel ? "selected" : ""}`}
+                      style={{ flexDirection: "column", alignItems: "stretch", gap: 3, padding: "6px 9px" }}
+                      onClick={() => setSelectedEnemy(isSel ? null : e)}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <div className="op-info-col" style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                          {e.level_type === "BOSS" && <span className="tag-chip scale-4x3">BOSS</span>}
+                          {e.level_type === "ELITE" && <span className="tag-chip">정예</span>}
+                          <b style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {e.name}
+                          </b>
+                        </div>
+                        <span className="tag-chip">×{e.count}</span>
+                      </div>
+                      <div
                         style={{
-                          cursor: "pointer",
-                          background: isSel ? "rgba(250,204,21,0.16)" : undefined,
+                          display: "flex",
+                          gap: 8,
+                          flexWrap: "wrap",
+                          fontSize: 10.5,
+                          color: "var(--text-muted)",
+                          fontFamily: "var(--font-mono)",
                         }}
-                        onClick={() => setSelectedEnemy(isSel ? null : e)}
                       >
-                        <td>
-                          {e.level_type === "BOSS" && (
-                            <span className="tag-chip scale-4x3" style={{ marginRight: 4 }}>
-                              BOSS
-                            </span>
-                          )}
-                          {e.level_type === "ELITE" && (
-                            <span className="tag-chip" style={{ marginRight: 4 }}>
-                              정예
-                            </span>
-                          )}
-                          {e.name}
-                        </td>
-                        <td>{e.count}</td>
-                        <td>
-                          {Math.round(e.max_hp)} / {Math.round(e.atk)}
-                        </td>
-                        <td>
-                          {Math.round(e.defense)} / {Math.round(e.magic_resistance)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        <span>HP {Math.round(e.max_hp).toLocaleString()}</span>
+                        <span>ATK {Math.round(e.atk).toLocaleString()}</span>
+                        <span>DEF {Math.round(e.defense)}</span>
+                        <span>RES {Math.round(e.magic_resistance)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Rich Enemy Handbook Detail Card (format_enemy_detail_html parity) */}
@@ -2439,9 +2908,14 @@ export const MapViewerView: React.FC<Props> = ({
             <div style={{ borderTop: "1px solid rgba(250,204,21,0.2)", paddingTop: 8 }}>
               <div className="panel-heading" style={{ marginBottom: 6 }}>
                 <h3 className="panel-title" style={{ fontSize: 13 }}>
-                  타일 정보 · 코멘트 {selectedTile ? `(${selectedTile.row}, ${selectedTile.col})` : ""}
+                  타일 정보 · 코멘트{" "}
+                  {selectedTile ? formatMapCoord(selectedTile.row, selectedTile.col) : ""}
                 </h3>
-                <span className="panel-sub">로컬 저장</span>
+                <span className="panel-sub">
+                  {advancedMode && selectedTile
+                    ? `행 ${selectedTile.row}, 열 ${selectedTile.col}`
+                    : "로컬 저장"}
+                </span>
               </div>
               {!selectedTile ? (
                 <div className="panel-sub">맵 타일을 클릭하면 상세 위험도와 코멘트를 확인합니다.</div>
@@ -2459,7 +2933,7 @@ export const MapViewerView: React.FC<Props> = ({
                   </div>
                   <div style={{ display: "flex", gap: 4 }}>
                     <select
-                      className="crystal-select"
+                      className="sf-select"
                       value={noteTag}
                       onChange={(e) => setNoteTag(e.target.value)}
                       style={{ width: 88, padding: "5px 6px" }}
@@ -2470,14 +2944,14 @@ export const MapViewerView: React.FC<Props> = ({
                       <option value="😂드립">😂드립</option>
                     </select>
                     <input
-                      className="crystal-input"
+                      className="sf-input"
                       style={{ flex: 1 }}
                       placeholder="이 타일의 팁/메모..."
                       value={noteInput}
                       onChange={(e) => setNoteInput(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && handleAddNote()}
                     />
-                    <button className="crystal-btn sm primary" onClick={handleAddNote}>
+                    <button className="sf-btn sm primary" onClick={handleAddNote}>
                       등록
                     </button>
                   </div>

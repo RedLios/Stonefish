@@ -73,6 +73,16 @@ def serialize_sim_result(res: Any, *, max_frames: int = 160) -> dict[str, Any]:
                     }
                     for a in fr.allies
                 ],
+                "blasts": [
+                    {
+                        "col": round(float(b.col), 2),
+                        "row": round(float(b.row), 2),
+                        "radius": round(float(b.radius), 2),
+                        "is_arts": bool(b.is_arts),
+                        "actor": b.actor,
+                    }
+                    for b in fr.blasts
+                ],
             }
             for fr in sampled
         ],

@@ -42,7 +42,11 @@ from src.ml.active_learner import (
     infer_squad_from_patterns,
     recommend_tile_placements,
 )
-from src.sim.battle_sim import optimize_placements_with_simulator, simulate_stage_battle
+from src.sim.battle_sim import (
+    make_stage_card_hint,
+    optimize_placements_with_simulator,
+    simulate_stage_battle,
+)
 from src.sim.tactic_evolution import evolve_placements_with_simulator
 from src.ml.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
 from src.operators.combat import evaluate_loadout_cycle, evaluate_operator_with_skill
@@ -925,6 +929,25 @@ class StonefishApiService:
             for d in stage.predefined_devices
             if not d.hidden and not d.is_card and 0 <= d.row < rows and 0 <= d.col < cols
         ]
+        token_cards_payload: list[dict[str, Any]] = []
+        for d in stage.predefined_devices:
+            if d.is_card and (not d.hidden) and int(d.initial_cnt) > 0 and d.device_id in ("trap_012_mine", "trap_018_bomb"):
+                is_mine = d.device_id == "trap_012_mine"
+                token_cards_payload.append(
+                    {
+                        "device_id": d.device_id,
+                        "alias": d.alias,
+                        "name": "방해지뢰" if is_mine else "폭탄",
+                        "cost": 5,
+                        "initial_cnt": int(d.initial_cnt),
+                        "arm_sec": 25 if is_mine else 0,
+                        "description": (
+                            "지상 타일에 배치 (DP 5 · 배치 수 미소모). 25초 기동 후 적 접촉 시 2000 트루딜 + 15초간 받는 대미지 +50%"
+                            if is_mine
+                            else "지상 타일에 배치 (DP 5 · 배치 수 미소모). 적 접촉 시 2000 트루딜"
+                        ),
+                    }
+                )
         raw_tile_info = self._stage_repo.get_tile_info()
         present_keys = {cell.tile_key for row_cells in stage.tile_grid for cell in row_cells if cell.tile_key}
         tile_info_payload = {
@@ -961,6 +984,7 @@ class StonefishApiService:
             "tile_grid": grid_payload,
             "routes_preview": routes_payload,
             "devices": devices_payload,
+            "token_cards": token_cards_payload,
             "tile_info": tile_info_payload,
             "enemies": enemies_payload,
             "enemy_summary": {
@@ -1060,6 +1084,10 @@ class StonefishApiService:
         req_loadouts = self._resolve_required_loadouts(raw_req)
         req_cids = {lo.operator.char_id for lo in req_loadouts}
         roster = self._roster_store.load()
+        raw_temp = payload.get("temperature")
+        temperature = 0.35 if raw_temp is None else max(0.0, min(1.5, float(raw_temp)))
+        raw_seed = payload.get("seed")
+        seed = int(raw_seed) if raw_seed is not None and str(raw_seed) != "" else None
 
         rec = self.advisor.find_min_spec_squad(
             stage,
@@ -1070,11 +1098,14 @@ class StonefishApiService:
             mc_samples=6,
             verify_with_sim=verify_sim,
             required_loadouts=req_loadouts or None,
+            temperature=temperature,
+            seed=seed,
         )
         return {
             "stage_id": rec.stage_id,
             "stage_code": rec.stage_code,
             "stage_name": rec.stage_name,
+            "temperature": round(temperature, 2),
             "clear_prob": round(float(rec.evaluation.clear_prob), 4),
             "bottleneck_gate_name": str(rec.evaluation.bottleneck_gate_name),
             "bottleneck_margin": round(float(rec.evaluation.bottleneck_margin), 3),
@@ -1177,6 +1208,10 @@ class StonefishApiService:
         req_cids = {lo.operator.char_id for lo in req_loadouts}
         records, _ = self._record_store.load_for_training()
         roster = self._roster_store.load()
+        raw_temp = payload.get("temperature")
+        temperature = 0.35 if raw_temp is None else max(0.0, min(1.5, float(raw_temp)))
+        raw_seed = payload.get("seed")
+        seed = int(raw_seed) if raw_seed is not None and str(raw_seed) != "" else None
         res = infer_squad_from_patterns(
             stage,
             self.codebook,
@@ -1185,11 +1220,14 @@ class StonefishApiService:
             roster=roster,
             squad_size=squad_size,
             required_loadouts=req_loadouts or None,
+            temperature=temperature,
+            seed=seed,
         )
         return {
             "stage_id": stage.stage_id,
             "stage_code": stage.code,
             "stage_name": stage.name,
+            "temperature": round(temperature, 2),
             "summary_kr": res.summary_kr,
             "transferred_count": res.transferred_count,
             "top_inferred_axes": [[ax, val] for ax, val in res.top_inferred_axes],
@@ -1253,11 +1291,21 @@ class StonefishApiService:
             cid = str(item.get("char_id") or item.get("name") or "").strip()
             if not cid:
                 continue
-            sk = item.get("skill_slot")
-            lo = self._resolve_loadout_spec(f"{cid}#S{int(sk)}" if sk is not None else cid)
             r = int(item["row"])
             c = int(item["col"])
             d = int(item.get("direction", 0)) % 4
+            if cid in ("trap_012_mine", "trap_018_bomb"):
+                hints.append(
+                    make_stage_card_hint(
+                        cid,
+                        r,
+                        c,
+                        token_name=str(item.get("token_name") or ""),
+                    )
+                )
+                continue
+            sk = item.get("skill_slot")
+            lo = self._resolve_loadout_spec(f"{cid}#S{int(sk)}" if sk is not None else cid)
             if bool(item.get("is_token", False)):
                 raw_base = item.get("base_range_cells") or ()
                 raw_skill = item.get("skill_range_cells") or ()
@@ -1307,6 +1355,33 @@ class StonefishApiService:
         roster = self._roster_store.load()
         challenge = bool(payload.get("challenge_mode", False))
         respect_order = bool(payload.get("respect_input_order", False))
+        raw_sk = payload.get("skill_timings") or {}
+        raw_ret = payload.get("retreat_policies") or {}
+        skill_timings: dict[tuple[int, int], str] = {}
+        if isinstance(raw_sk, dict):
+            for k, v in raw_sk.items():
+                parts = str(k).split(",")
+                if len(parts) == 2 and str(v).strip():
+                    try:
+                        skill_timings[(int(parts[0]), int(parts[1]))] = str(v).strip()
+                    except ValueError:
+                        pass
+        retreat_policies: dict[tuple[int, int], str] = {}
+        if isinstance(raw_ret, dict):
+            for k, v in raw_ret.items():
+                parts = str(k).split(",")
+                if len(parts) == 2 and str(v).strip():
+                    try:
+                        retreat_policies[(int(parts[0]), int(parts[1]))] = str(v).strip()
+                    except ValueError:
+                        pass
+        raw_dt = payload.get("dt")
+        sim_dt = 0.20
+        if raw_dt is not None:
+            try:
+                sim_dt = max(0.10, min(0.50, float(raw_dt)))
+            except (TypeError, ValueError):
+                sim_dt = 0.20
         res = simulate_stage_battle(
             stage,
             hints,
@@ -1314,6 +1389,9 @@ class StonefishApiService:
             roster=roster,
             challenge_mode=challenge,
             respect_input_order=respect_order,
+            skill_timings=skill_timings or None,
+            retreat_policies=retreat_policies or None,
+            dt=sim_dt,
         )
         return _serialize_sim_result(res)
 
@@ -1456,6 +1534,19 @@ class StonefishApiService:
             ),
             "skill_timings": {f"{r},{c}": v for (r, c), v in evo.skill_timings.items()},
             "retreat_policies": {f"{r},{c}": v for (r, c), v in evo.retreat_policies.items()},
+            "sim_dt": evo.sim_dt,
+            "discovered_clears": [
+                {
+                    "rank": dc.rank,
+                    "discovered_gen": dc.discovered_gen,
+                    "sim_dt": dc.sim_dt,
+                    "skill_timings": {f"{r},{c}": v for (r, c), v in dc.skill_timings.items()},
+                    "retreat_policies": {f"{r},{c}": v for (r, c), v in dc.retreat_policies.items()},
+                    "placements": [_serialize_placement_hint(p) for p in dc.placements],
+                    "sim": _serialize_sim_result(dc.sim_result),
+                }
+                for dc in evo.discovered_clears
+            ],
             "history": [
                 {
                     "generation": g.generation,

@@ -197,17 +197,184 @@ class TokenDeploySpec:
     role_tag: str  # "소환수" | "함정" | "전술포인트" | "지원장치"
 
 
-def resolve_token_deploy_spec(lo: OperatorLoadout) -> TokenDeploySpec | None:
-    """Return deployment rules & exact range grid for `lo`'s active token, or None if not placeable."""
+@dataclass(frozen=True)
+class AutoSpawnTokenSpec:
+    """Rules for non-player-deployable tokens spawned automatically at runtime by skills/attacks/kills."""
+
+    token: TokenSummary
+    trigger: str  # "RETURN_MARKER" | "ON_SKILL_CAST" | "ON_SKILL_ATTACK" | "ON_KILL_IN_RANGE"
+    spawn_count: int = 1
+    max_active: int = 1
+    in_owner_range: bool = True
+    adjacent_only: bool = False
+    prefer_adjacent: bool = False
+    persist_after_skill: bool = False
+    duration_sec: float = 0.0
+    is_trap: bool = False
+    spawn_aoe_atk_scale: float = 0.0
+    spawn_aoe_dmg_type: str = "PHYSICAL"
+    spawn_stun_sec: float = 0.0
+    trap_atk_scale: float = 0.0
+    trap_dmg_type: str = "PHYSICAL"
+    trap_stun_sec: float = 0.0
+    trap_sluggish_sec: float = 0.0
+    role_tag: str = "소환수"
+
+
+# Tokens that are 0-cost in game tables but are STILL manually deployed by the player during skill
+_MANUAL_ZERO_COST_TOKEN_IDS: frozenset[str] = frozenset(
+    {
+        "token_10029_slent2_protrb",  # 사일런스 더 패러디그매틱 S2: 보조 드론 1개 사용 가능
+        "token_10056_angel2_target",  # 엑시아 더 뉴 커버넌트 S3: 배달 좌표 배치
+    }
+)
+
+
+def resolve_auto_spawn_token_spec(lo: OperatorLoadout) -> AutoSpawnTokenSpec | None:
+    """Return dynamic runtime auto-spawn rules if `lo`'s token is NOT manually placed by the player."""
     op = lo.operator
     tok = op.token_for_skill(lo.skill_slot)
     if tok is None:
         return None
 
     low_name = tok.name.lower()
-    if tok.kind == "SUPPORT_DEVICE" and not tok.can_attack and tok.block_cnt == 0 and tok.max_hp <= 100:
-        if any(k in low_name for k in _NON_DEPLOYABLE_TOKEN_KEYWORDS) or "지정 위치" in tok.description:
-            return None
+    tdesc = tok.description or ""
+    sdesc = lo.skill.description if lo.skill else ""
+    sbb = (lo.skill.blackboard if lo.skill else None) or {}
+    sub = op.sub_profession_id or ""
+
+    # 1) Return-position markers (Ulpianus S3 `헷갈리지 않는 방향`, Bellone S3 `결속`, etc.):
+    #    NEVER manually deployed — left behind automatically at origin when operator dashes!
+    if (
+        tok.token_id in ("token_10039_ulpia_block", "token_10065_demetr_dmtpos")
+        or ("복귀" in tdesc and "배치 불가" in tdesc)
+        or (
+            tok.kind == "SUPPORT_DEVICE"
+            and not tok.can_attack
+            and tok.block_cnt == 0
+            and tok.max_hp <= 100
+            and (any(k in low_name for k in _NON_DEPLOYABLE_TOKEN_KEYWORDS) or "지정 위치" in tdesc)
+        )
+    ):
+        return AutoSpawnTokenSpec(
+            token=tok,
+            trigger="RETURN_MARKER",
+            spawn_count=1,
+            max_active=1,
+            in_owner_range=False,
+            persist_after_skill=False,
+            role_tag="복귀 위치",
+        )
+
+    # Tactician Vanguard reinforcement points & player-deployable positive-cost tokens are manual!
+    if sub == "tactician" or tok.cost > 0 or tok.token_id in _MANUAL_ZERO_COST_TOKEN_IDS:
+        return None
+
+    # 2) Soulcaster (Necrass, Tecno): summons spawn automatically at killed enemy's tile!
+    if sub == "soulcaster":
+        return AutoSpawnTokenSpec(
+            token=tok,
+            trigger="ON_KILL_IN_RANGE",
+            spawn_count=1,
+            max_active=2,
+            in_owner_range=True,
+            persist_after_skill=True,
+            role_tag="소환수",
+        )
+
+    # 3) Dusk S3 ('작은 즈자이'): spawns 1 summon at attacked enemy's tile on every S3 attack (25s)!
+    if tok.token_id == "token_10015_dusk_drgn" or ("공격할 때마다" in sdesc and "소환" in sdesc):
+        return AutoSpawnTokenSpec(
+            token=tok,
+            trigger="ON_SKILL_ATTACK",
+            spawn_count=1,
+            max_active=3,
+            in_owner_range=True,
+            persist_after_skill=True,
+            duration_sec=float(sbb.get("token_duration", 25.0) or 25.0),
+            role_tag="소환수",
+        )
+
+    # 4) Wis'adel S3 (레버넌트의 그림자): spawns 2 on S3 cast (max 3), persists after skill, prefers adjacent!
+    if op.char_id == "char_1035_wisdel" or tok.token_id == "token_10035_wisdel_wward":
+        return AutoSpawnTokenSpec(
+            token=tok,
+            trigger="ON_SKILL_CAST",
+            spawn_count=2 if lo.skill_slot == 3 else 1,
+            max_active=3,
+            in_owner_range=True,
+            prefer_adjacent=True,
+            persist_after_skill=True,
+            role_tag="소환수",
+        )
+
+    # 5) Auto-planted skill traps/mines (W S2, Swire Alter S2, Ebenholz S2)
+    if tok.kind == "TRAP" or tok.token_id in ("token_10008_cqbw_box", "token_10031_swire2_gdtrap", "token_10024_ebnhlz_rcube"):
+        t_dmg_type = "ARTS" if "마법 대미지" in sdesc else "PHYSICAL"
+        t_scale = max(
+            1.5,
+            float(
+                sbb.get("atk_scale")
+                or sbb.get("attack@atk_scale")
+                or sbb.get("trap.atk_scale")
+                or 2.0
+            ),
+        )
+        t_stun = float(sbb.get("stun") or sbb.get("duration") or 0.0) if "기절" in sdesc else 0.0
+        t_slug = float(sbb.get("sluggish") or sbb.get("duration") or 2.0) if "정지" in sdesc else 0.0
+        t_dur = 120.0 if tok.token_id == "token_10008_cqbw_box" else (30.0 if tok.token_id == "token_10024_ebnhlz_rcube" else 40.0)
+        cnt = 2 if tok.token_id == "token_10024_ebnhlz_rcube" else 1
+        return AutoSpawnTokenSpec(
+            token=tok,
+            trigger="ON_SKILL_CAST",
+            spawn_count=cnt,
+            max_active=3,
+            in_owner_range=True,
+            persist_after_skill=True,
+            duration_sec=t_dur,
+            is_trap=True,
+            trap_atk_scale=t_scale,
+            trap_dmg_type=t_dmg_type,
+            trap_stun_sec=min(5.0, t_stun),
+            trap_sluggish_sec=min(4.0, t_slug),
+            role_tag="함정",
+        )
+
+    # 6) Skill-cast auto-spawned combat summons (Nearl2 S3, Rosmontis S3, Vina S3, Beeswax S2, Kazemaru S2, Pramanix2 S2)
+    adj_only = ("주변 4칸" in sdesc) or ("주변의 배치 가능한" in sdesc)
+    cnt = 2 if ("2개 배치" in sdesc or "2개 소환" in sdesc or tok.token_id == "token_10012_rosmon_shield") else 1
+    sp_dmg_type = "TRUE" if "트루 대미지" in sdesc else ("ARTS" if "마법 대미지" in sdesc else "PHYSICAL")
+    sp_aoe = 0.0
+    if "소환하여 주변 적에게" in sdesc or "출현 시 주변 적에게" in sdesc:
+        sp_aoe = float(sbb.get("atk_scale") or sbb.get("summon.atk_scale") or 1.1)
+    sp_stun = float(sbb.get("stun") or 3.0) if ("기절" in sdesc and ("소환" in sdesc or "배치" in sdesc or "출현" in sdesc)) else 0.0
+    return AutoSpawnTokenSpec(
+        token=tok,
+        trigger="ON_SKILL_CAST",
+        spawn_count=cnt,
+        max_active=max(cnt, 2 if cnt >= 2 else 1),
+        in_owner_range=not adj_only,
+        adjacent_only=adj_only,
+        persist_after_skill=False,
+        spawn_aoe_atk_scale=sp_aoe,
+        spawn_aoe_dmg_type=sp_dmg_type,
+        spawn_stun_sec=min(5.0, sp_stun),
+        role_tag="소환수",
+    )
+
+
+def resolve_token_deploy_spec(lo: OperatorLoadout) -> TokenDeploySpec | None:
+    """Return deployment rules & exact range grid for `lo`'s player-deployable token, or None if auto-spawned/not placeable."""
+    op = lo.operator
+    tok = op.token_for_skill(lo.skill_slot)
+    if tok is None:
+        return None
+
+    # Return-position markers & runtime auto-spawned skill summons/traps are NEVER pre-placed by the player!
+    if resolve_auto_spawn_token_spec(lo) is not None:
+        return None
+
+    low_name = tok.name.lower()
 
     tal_text = " ".join(f"{t.name} {t.description}" for t in op.talents)
     sk_text = lo.skill.description if lo.skill else ""

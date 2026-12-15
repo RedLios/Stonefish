@@ -1,42 +1,70 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, type HealthResponse } from "./api/client";
+import { SystemManagerModal } from "./components/SystemManagerModal";
+import { getEnumUrlParam, updateUrlParams } from "./utils/urlState";
 import { LiveMonitorView } from "./views/LiveMonitorView";
 import { MapViewerView, type IncomingIsContext } from "./views/MapViewerView";
 import { OperatorLabView } from "./views/OperatorLabView";
 import { RecordsView } from "./views/RecordsView";
 import { RoguelikeView } from "./views/RoguelikeView";
 import { RosterView } from "./views/RosterView";
-import { SurfaceLabView } from "./views/SurfaceLabView";
 import { SynergyLabView } from "./views/SynergyLabView";
 
 type TabId =
   | "map"
   | "synergy"
   | "operator"
-  | "surface"
   | "roguelike"
   | "monitor"
   | "roster"
   | "records";
 
+const VALID_TABS: readonly TabId[] = [
+  "map",
+  "synergy",
+  "operator",
+  "roguelike",
+  "monitor",
+  "roster",
+  "records",
+];
+
 const NAV_ITEMS: { id: TabId; title: string; desc: string }[] = [
-  { id: "map", title: "3D/전술 맵 · 시뮬", desc: "패턴 · 위험도 · 전투시뮬" },
-  { id: "synergy", title: "시너지 편성 랩", desc: "방향·거리·재능 연쇄 추론" },
-  { id: "operator", title: "오퍼 · 전투 계산기", desc: "5축 유사도 · 1:1 · DPS" },
-  { id: "surface", title: "육성 면/점 매칭", desc: "정예화·레벨·신뢰도 곡면" },
-  { id: "roguelike", title: "통합전략 (IS2~6)", desc: "분대·유물·모집 코파일럿" },
-  { id: "monitor", title: "라이브 모니터", desc: "Safe 읽기 전용 창 캡처" },
-  { id: "roster", title: "내 로스터 관리", desc: "보유 오퍼·정예화·레벨" },
-  { id: "records", title: "클리어 기록 · Copilot", desc: "샤드 신뢰 · JSON 가져오기" },
+  { id: "map", title: "맵 뷰어 / 시뮬레이터", desc: "편성 추천 · 3D 배치 · 모의전투" },
+  { id: "synergy", title: "시너지 편성 랩", desc: "핵심 오퍼 기준 조합 추천" },
+  { id: "operator", title: "오퍼 · 전투 · 육성", desc: "대체 오퍼 · 1:1 · DPS 비교" },
+  { id: "roguelike", title: "통합전략", desc: "록라 분대 · 유물 · 모집 추천" },
+  { id: "monitor", title: "라이브 모니터", desc: "게임 창 자동 로스터 · 전투 기록" },
+  { id: "roster", title: "내 로스터 관리", desc: "보유 오퍼 · 정예화 · 레벨 등록" },
+  { id: "records", title: "클리어 기록 · Copilot", desc: "공략 기록 · MAA 작업 가져오기" },
 ];
 
 export const App: React.FC = () => {
-  const [tab, setTab] = useState<TabId>("map");
+  const [tab, setTab] = useState<TabId>(() => getEnumUrlParam("tab", VALID_TABS, "map"));
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [offline, setOffline] = useState(false);
   const [switchingServer, setSwitchingServer] = useState(false);
   const [serverMsg, setServerMsg] = useState<string | null>(null);
   const [serverRev, setServerRev] = useState(0);
+
+  // Shell UX state: collapsible sidebar, global advanced mode, telemetry popover & system manager modal
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("stonefish_sidebar_collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [advancedMode, setAdvancedMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("stonefish_advanced_mode") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [showStatusPopover, setShowStatusPopover] = useState(false);
+  const [showSystemModal, setShowSystemModal] = useState(false);
+  const statusWrapRef = useRef<HTMLDivElement | null>(null);
 
   // Cross-view handoff state
   const [jumpStageId, setJumpStageId] = useState<string | undefined>(undefined);
@@ -59,15 +87,77 @@ export const App: React.FC = () => {
     refreshHealth();
   }, [refreshHealth]);
 
+  // Keep URL hash in sync on initial load and respond to browser Back/Forward navigation
+  useEffect(() => {
+    updateUrlParams({ tab });
+    const onUrlNav = () => {
+      const next = getEnumUrlParam("tab", VALID_TABS, "map");
+      setTab(next);
+    };
+    window.addEventListener("hashchange", onUrlNav);
+    window.addEventListener("popstate", onUrlNav);
+    return () => {
+      window.removeEventListener("hashchange", onUrlNav);
+      window.removeEventListener("popstate", onUrlNav);
+    };
+  }, []);
+
+  const selectTab = useCallback(
+    (nextTab: TabId, extraParams?: Record<string, string | null | undefined>) => {
+      if (!extraParams?.stage) {
+        setJumpStageId(undefined);
+      }
+      setTab(nextTab);
+      updateUrlParams(
+        { tab: nextTab, ...(extraParams || {}) },
+        { push: nextTab !== tab, clearOthers: true }
+      );
+    },
+    [tab]
+  );
+
+  useEffect(() => {
+    if (!showStatusPopover) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (statusWrapRef.current && !statusWrapRef.current.contains(e.target as Node)) {
+        setShowStatusPopover(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [showStatusPopover]);
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("stonefish_sidebar_collapsed", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const toggleAdvancedMode = () => {
+    setAdvancedMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("stonefish_advanced_mode", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
   const handleSwitchServer = async (nextServer: string) => {
     if (!nextServer || nextServer === health?.server || switchingServer) return;
     setSwitchingServer(true);
     setServerMsg(`서버 전환 중 (${nextServer.toUpperCase()})...`);
     try {
       const res = await api.switchServer(nextServer, true);
-      setServerMsg(
-        `${res.server.toUpperCase()} 전환 완료 (${res.operator_count}명)`
-      );
+      setServerMsg(`${res.server.toUpperCase()} 전환 완료 (${res.operator_count}명)`);
       setServerRev((r) => r + 1);
       refreshHealth();
       setTimeout(() => setServerMsg(null), 4000);
@@ -81,7 +171,7 @@ export const App: React.FC = () => {
   const handleOpenStageInMap = (stageId: string, isCtx?: IncomingIsContext) => {
     setJumpStageId(stageId);
     setIncomingIsContext(isCtx);
-    setTab("map");
+    selectTab("map", { stage: stageId });
   };
 
   const handleSendSynergyToMap = (
@@ -92,12 +182,21 @@ export const App: React.FC = () => {
     setJumpStageId(stageId);
     setIncomingSquad(squadSpecs);
     if (isCtx) setIncomingIsContext(isCtx);
-    setTab("map");
+    selectTab("map", { stage: stageId });
   };
 
+  const isElectron =
+    typeof window !== "undefined" && Boolean(window.stonefishDesktop?.isElectron);
+  const isMacElectron =
+    isElectron && window.stonefishDesktop?.platform === "darwin";
+
   return (
-    <div className="crystal-app">
-      <header className="crystal-topbar">
+    <div
+      className={`sf-app${isElectron ? " is-electron" : ""}${
+        isMacElectron ? " is-mac" : ""
+      }`}
+    >
+      <header className="sf-topbar">
         <div className="brand-cluster">
           <img
             src="./stonefish-logo.svg"
@@ -105,13 +204,12 @@ export const App: React.FC = () => {
             className="brand-logo"
           />
           <span className="brand-title">Stonefish GUI</span>
-          <span className="brand-sub">BETA Ver261210.0</span>
+          <span className="brand-sub">BETA</span>
         </div>
         <div className="topbar-badges">
-          <span className="crystal-pill safe">SAFE READ-ONLY</span>
           {health && (
             <label
-              className="crystal-pill"
+              className="sf-pill"
               style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}
               title="게임 데이터 서버/언어 전환 (미캐시 서버는 자동 동기화 후 아티팩트 재빌드)"
             >
@@ -125,7 +223,7 @@ export const App: React.FC = () => {
                   background: "rgba(15, 23, 42, 0.85)",
                   color: "#f8fafc",
                   border: "1px solid rgba(250, 204, 21, 0.35)",
-                  borderRadius: 4,
+                  borderRadius: 0,
                   padding: "1px 6px",
                   fontSize: 11,
                   fontFamily: "var(--font-mono)",
@@ -144,34 +242,122 @@ export const App: React.FC = () => {
             </label>
           )}
           {serverMsg && (
-            <span className="crystal-pill" style={{ color: "#fde047", borderColor: "rgba(250,204,21,0.5)" }}>
+            <span
+              className="sf-pill"
+              style={{ color: "#fde047", borderColor: "rgba(250,204,21,0.5)" }}
+            >
               {serverMsg}
             </span>
           )}
-          {health ? (
-            <span className="crystal-pill">
-              SYS.ONLINE · {health.operator_count} OPS · 3×3({health.codebook_k_3x3})+4×3({health.codebook_k_4x3}) · REC {health.clear_record_count}
-            </span>
-          ) : offline ? (
-            <span className="crystal-pill offline">API OFFLINE (python -m src.main api)</span>
-          ) : (
-            <span className="crystal-pill">PRTS CONNECTING...</span>
+
+          <div className="topbar-status-wrap" ref={statusWrapRef}>
+            {health ? (
+              <button
+                type="button"
+                className="sf-pill"
+                style={{ cursor: "pointer" }}
+                onClick={() => setShowStatusPopover((v) => !v)}
+                title="클릭하여 엔진·데이터 상세 현황 보기"
+              >
+                <span style={{ color: "#4ade80" }}>●</span> ONLINE · {health.operator_count} OPS ▾
+              </button>
+            ) : offline ? (
+              <span className="sf-pill offline">API OFFLINE (python -m src.main api)</span>
+            ) : (
+              <span className="sf-pill">
+                <span className="spinner-inline" /> connecting...
+              </span>
+            )}
+
+            {showStatusPopover && health && (
+              <div className="topbar-popover">
+                <div style={{ fontWeight: 800, color: "var(--gold-primary)", fontFamily: "var(--font-mono)" }}>
+                </div>
+                <div className="topbar-popover-row">
+                  <span style={{ color: "var(--text-muted)" }}>오퍼레이터 / 로드아웃</span>
+                  <b>
+                    {health.operator_count}명 / {health.loadout_count}개
+                  </b>
+                </div>
+                <div className="topbar-popover-row">
+                  <span style={{ color: "var(--text-muted)" }}>누적 클리어 기록</span>
+                  <b>{health.clear_record_count.toLocaleString()}건</b>
+                </div>
+                {advancedMode && (
+                  <>
+                    <div className="topbar-popover-row">
+                      <span style={{ color: "var(--text-muted)" }}>맵 패턴 코드북</span>
+                      <b>
+                        3×3({health.codebook_k_3x3}) + 4×3({health.codebook_k_4x3})
+                      </b>
+                    </div>
+                    <div className="topbar-popover-row">
+                      <span style={{ color: "var(--text-muted)" }}>학습 샘플 (Simplex/Syn/Plc)</span>
+                      <b>
+                        {health.simplex_trained_samples} / {health.synergy_trained_samples} /{" "}
+                        {health.placement_trained_samples ?? 0}
+                      </b>
+                    </div>
+                    <div className="topbar-popover-row">
+                      <span style={{ color: "var(--text-muted)" }}>스키마 버전</span>
+                      <b>v{health.schema_version}</b>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`sf-btn sm ${advancedMode ? "advanced-on" : ""}`}
+            onClick={toggleAdvancedMode}
+            title={
+              advancedMode
+                ? "고급 분석 모드 켜짐 (클릭하여 일반 모드로 전환)"
+                : "고급 분석 모드 켜기 (진화 탐색, 패턴 추론, 능동학습, 스코어보드, 모델 관리 등 전체 기능 표시)"
+            }
+          >
+            {advancedMode ? "★ 고급 모드 ON" : "고급 모드"}
+          </button>
+
+          {advancedMode && (
+            <button
+              type="button"
+              className="sf-btn sm"
+              onClick={() => setShowSystemModal(true)}
+              title="게임 데이터 동기화, 아티팩트 빌드, AI 모델 학습 관리"
+            >
+              ⚙ 데이터·모델
+            </button>
           )}
         </div>
       </header>
 
-      <div className="crystal-body">
-        <aside className="crystal-sidebar">
+      <div className="sf-body">
+        <aside className={`sf-sidebar ${sidebarCollapsed ? "collapsed" : ""}`}>
           <div className="nav-section-label">
-            <span>TACTICAL MODULES</span>
-            <span>08</span>
+            {!sidebarCollapsed && <span>MODULES</span>}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              {!sidebarCollapsed && <span>{String(NAV_ITEMS.length).padStart(2, "0")}</span>}
+              <button
+                type="button"
+                className="sidebar-toggle-btn"
+                onClick={toggleSidebar}
+                title={sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기"}
+                aria-label={sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기"}
+              >
+                {sidebarCollapsed ? "▶" : "◀"}
+              </button>
+            </div>
           </div>
           <div className="scroll-list" style={{ gap: 0, paddingRight: 0 }}>
             {NAV_ITEMS.map((item, idx) => (
               <button
                 key={item.id}
                 className={`nav-btn ${tab === item.id ? "active" : ""}`}
-                onClick={() => setTab(item.id)}
+                onClick={() => selectTab(item.id)}
+                title={sidebarCollapsed ? `${item.title} — ${item.desc}` : undefined}
               >
                 <span className="nav-btn-index">{String(idx + 1).padStart(2, "0")}</span>
                 <span className="nav-btn-content">
@@ -183,38 +369,64 @@ export const App: React.FC = () => {
           </div>
 
           <div className="sidebar-footer">
-            <div style={{ color: "#facc15", fontWeight: 800, fontFamily: "var(--font-mono)", marginBottom: 4 }}>
-              PRTS // SAFE-CORE v{health?.schema_version || "4.7"}
+            <div
+              style={{
+                color: "#facc15",
+                fontWeight: 800,
+                fontFamily: "var(--font-mono)",
+                marginBottom: 3,
+              }}
+            >
+              beta v{health?.schema_version || "4.7"}
             </div>
-            읽기 전용 분석 · 3D 전술 시뮬 · 시너지 추론 통합 터미널
+            <div style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            전술 · 시너지 분석
+            </div>
           </div>
         </aside>
 
-        <main className="crystal-main" key={`srv-${serverRev}`}>
+        <main className="sf-main" key={`srv-${serverRev}`}>
           {tab === "map" && (
             <MapViewerView
               initialStageId={jumpStageId}
               incomingSquad={incomingSquad}
               incomingIsContext={incomingIsContext}
               onConsumeIncoming={() => setIncomingSquad(undefined)}
+              advancedMode={advancedMode}
             />
           )}
-          {tab === "synergy" && <SynergyLabView onSendToMap={handleSendSynergyToMap} />}
-          {tab === "operator" && <OperatorLabView onDataRebuilt={refreshHealth} />}
-          {tab === "surface" && <SurfaceLabView />}
+          {tab === "synergy" && (
+            <SynergyLabView onSendToMap={handleSendSynergyToMap} advancedMode={advancedMode} />
+          )}
+          {tab === "operator" && <OperatorLabView advancedMode={advancedMode} />}
           {tab === "roguelike" && (
             <RoguelikeView
               onOpenStageInMap={handleOpenStageInMap}
               onSendSquadToMap={handleSendSynergyToMap}
+              advancedMode={advancedMode}
             />
           )}
-          {tab === "monitor" && <LiveMonitorView />}
-          {tab === "roster" && <RosterView />}
+          {tab === "monitor" && <LiveMonitorView advancedMode={advancedMode} />}
+          {tab === "roster" && <RosterView advancedMode={advancedMode} />}
           {tab === "records" && (
-            <RecordsView health={health} onRecordsChanged={refreshHealth} />
+            <RecordsView
+              health={health}
+              onRecordsChanged={refreshHealth}
+              advancedMode={advancedMode}
+            />
           )}
         </main>
       </div>
+
+      <SystemManagerModal
+        open={showSystemModal}
+        health={health}
+        onClose={() => setShowSystemModal(false)}
+        onUpdated={(bumpRev) => {
+          refreshHealth();
+          if (bumpRev) setServerRev((r) => r + 1);
+        }}
+      />
     </div>
   );
 };

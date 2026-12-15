@@ -2,6 +2,7 @@ declare global {
   interface Window {
     stonefishDesktop?: {
       isElectron: boolean;
+      platform?: string;
       apiBaseUrl: string;
     };
   }
@@ -406,6 +407,16 @@ export interface StageGalleryResponse {
   items: StageGalleryCard[];
 }
 
+export interface StageTokenCard {
+  device_id: string;
+  alias: string;
+  name: string;
+  cost: number;
+  initial_cnt: number;
+  arm_sec: number;
+  description: string;
+}
+
 export interface StageDetailResponse {
   stage_id: string;
   code: string;
@@ -420,6 +431,7 @@ export interface StageDetailResponse {
   tile_grid: TileCell[][];
   routes_preview: { motion_mode: string; points: [number, number][] }[];
   devices: StageDevice[];
+  token_cards?: StageTokenCard[];
   tile_info: Record<string, { name: string; description: string }>;
   enemies: StageEnemyDetail[];
   enemy_summary: {
@@ -554,6 +566,14 @@ export interface SimFrameAlly {
   direction: number;
 }
 
+export interface SimFrameBlast {
+  col: number;
+  row: number;
+  radius: number;
+  is_arts: boolean;
+  actor: string;
+}
+
 export interface SimFrame {
   time_sec: number;
   dp: number;
@@ -564,6 +584,7 @@ export interface SimFrame {
   deploy_limit: number;
   enemies: SimFrameEnemy[];
   allies: SimFrameAlly[];
+  blasts?: SimFrameBlast[];
 }
 
 export interface BattleSimResult {
@@ -643,6 +664,16 @@ export interface TacticDifficultyAssessment {
   explanation_kr: string;
 }
 
+export interface DiscoveredClearVariant {
+  rank: number;
+  discovered_gen: number;
+  sim_dt: number;
+  skill_timings: Record<string, string>;
+  retreat_policies: Record<string, string>;
+  placements: PlacementHint[];
+  sim: BattleSimResult;
+}
+
 export interface BattleEvolutionResponse {
   generations_run: number;
   total_evals: number;
@@ -656,6 +687,8 @@ export interface BattleEvolutionResponse {
   difficulty: TacticDifficultyAssessment | null;
   skill_timings: Record<string, string>;
   retreat_policies: Record<string, string>;
+  sim_dt?: number;
+  discovered_clears?: DiscoveredClearVariant[];
   history: EvolutionGenerationStat[];
   placements: PlacementHint[];
   sim: BattleSimResult;
@@ -1056,6 +1089,7 @@ export const api = {
       maxSquadSize?: number;
       requiredOperators?: (string | { char_id: string; skill_slot: number })[];
       fillDeployLimit?: boolean;
+      temperature?: number;
     }
   ) =>
     requestJson<MinSpecResponse>("/api/recommend/min-spec", {
@@ -1070,6 +1104,7 @@ export const api = {
         max_squad_size: opts?.maxSquadSize,
         required_operators: opts?.requiredOperators || [],
         fill_deploy_limit: opts?.fillDeployLimit ?? true,
+        temperature: opts?.temperature ?? 0.35,
       }),
     }),
   evaluateCustomSquad: (
@@ -1102,7 +1137,8 @@ export const api = {
   patternOnlyRecommend: (
     stageId: string,
     squadSize = 5,
-    requiredOperators?: (string | { char_id: string; skill_slot: number })[]
+    requiredOperators?: (string | { char_id: string; skill_slot: number })[],
+    temperature = 0.35
   ) =>
     requestJson<PatternOnlyResponse>("/api/recommend/pattern-only", {
       method: "POST",
@@ -1110,6 +1146,7 @@ export const api = {
         stage_id: stageId,
         squad_size: squadSize,
         required_operators: requiredOperators || [],
+        temperature,
       }),
     }),
   recommendCustomPlacements: (stageId: string, squad: string[]) =>
@@ -1140,7 +1177,12 @@ export const api = {
     }[],
     challengeMode = false,
     isOpts?: { grade?: number; relicIds?: string[]; ingots?: number },
-    respectInputOrder = false
+    respectInputOrder = false,
+    tacticOpts?: {
+      skill_timings?: Record<string, string>;
+      retreat_policies?: Record<string, string>;
+      dt?: number;
+    }
   ) =>
     requestJson<BattleSimResult>("/api/sim/run", {
       method: "POST",
@@ -1149,6 +1191,9 @@ export const api = {
         placements,
         challenge_mode: challengeMode,
         respect_input_order: respectInputOrder,
+        skill_timings: tacticOpts?.skill_timings || undefined,
+        retreat_policies: tacticOpts?.retreat_policies || undefined,
+        dt: tacticOpts?.dt,
         roguelike_grade: isOpts?.grade || 0,
         roguelike_relic_ids: isOpts?.relicIds || [],
         roguelike_ingots: isOpts?.ingots || 0,

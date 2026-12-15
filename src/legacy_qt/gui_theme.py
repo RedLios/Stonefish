@@ -1,9 +1,9 @@
-"""Unified Crystal Obsidian & Amber-Gold (크리스탈 검정/노랑) Qt stylesheet system for Stonefish.
+"""Unified Obsidian & Amber-Gold Qt stylesheet system for Stonefish.
 
 Visual language:
-  - Deep obsidian glass surfaces with subtle diagonal facet gradients
-  - Crisp hairline gold-tinted crystal bevels (`border-radius: 3px..5px`)
-  - Luminous crystal amber-gold primary accents (`#facc15` / `#fde047` / `#eab308`)
+  - Deep obsidian surfaces with subtle diagonal facet gradients
+  - Crisp hairline gold-tinted bevels (`border-radius: 3px..5px`)
+  - Luminous amber-gold primary accents (`#facc15` / `#fde047` / `#eab308`)
   - High-contrast warm ivory text (`#f5f5f4`) and stone-gray secondary labels (`#a8a29e`)
 
 Pure Python string definitions (headless-safe; no PyQt5 import required at module load).
@@ -11,7 +11,7 @@ Pure Python string definitions (headless-safe; no PyQt5 import required at modul
 
 from __future__ import annotations
 
-CRYSTAL_PALETTE: dict[str, str] = {
+THEME_PALETTE: dict[str, str] = {
     "bg_void": "#08080a",
     "bg_base": "#0b0b0e",
     "bg_surface": "#121216",
@@ -34,7 +34,7 @@ CRYSTAL_PALETTE: dict[str, str] = {
     "danger": "#fb7185",
 }
 
-CRYSTAL_CORE_STYLESHEET = """
+CORE_STYLESHEET = """
 QMainWindow, QWidget, QDialog {
     background-color: #09090c;
     color: #e7e5e4;
@@ -380,7 +380,7 @@ QToolTip {
 }
 """
 
-CRYSTAL_GALLERY_EXTRA = """
+GALLERY_EXTRA_STYLESHEET = """
 QFrame#MapCard {
     background: qlineargradient(
         x1:0, y1:0, x2:1, y2:1,
@@ -399,7 +399,7 @@ QFrame#MapCard:hover {
 }
 """
 
-CRYSTAL_MAIN_STYLESHEET = CRYSTAL_CORE_STYLESHEET
-CRYSTAL_GALLERY_STYLESHEET = CRYSTAL_CORE_STYLESHEET + "\n" + CRYSTAL_GALLERY_EXTRA
-CRYSTAL_MONITOR_STYLESHEET = CRYSTAL_CORE_STYLESHEET
-CRYSTAL_DIALOG_STYLESHEET = CRYSTAL_CORE_STYLESHEET
+MAIN_STYLESHEET = CORE_STYLESHEET
+GALLERY_STYLESHEET = CORE_STYLESHEET + "\n" + GALLERY_EXTRA_STYLESHEET
+MONITOR_STYLESHEET = CORE_STYLESHEET
+DIALOG_STYLESHEET = CORE_STYLESHEET

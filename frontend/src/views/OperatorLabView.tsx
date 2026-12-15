@@ -7,6 +7,8 @@ import {
   type OperatorItem,
   type SimilarLoadoutsResponse,
 } from "../api/client";
+import { getEnumUrlParam, getUrlParam, updateUrlParams } from "../utils/urlState";
+import { SurfaceLabView } from "./SurfaceLabView";
 
 const GROUP_KR: Record<string, string> = {
   offense: "화력",
@@ -28,20 +30,135 @@ const PROFESSIONS = [
   { id: "SPECIAL", label: "스페셜리스트" },
 ];
 
-type SubTab = "similar" | "compare" | "combat" | "kit";
+const FEATURE_KR: Record<string, string> = {
+  inactive_single_dps: "평시(비활성) 단일 DPS",
+  inactive_multi_dps: "평시(비활성) 다수 DPS",
+  active_atk_per_hit: "활성 타당 ATK",
+  active_single_dps: "활성 단일 DPS",
+  active_multi_dps: "활성 다수 DPS",
+  cycle_single_dps: "사이클 평균 단일 DPS",
+  cycle_multi_dps: "사이클 평균 다수 DPS",
+  token_cycle_dps: "소환물 사이클 DPS",
+  combined_cycle_dps: "본체+소환물 합산 DPS",
+  skill_dps_dependency: "스킬 화력 의존도",
+  off_skill_disabled: "비활성 시 공격불가",
+  active_interval: "활성 공격 간격(초)",
+  hit_count: "연사/드론 타수",
+  max_targets: "동시 타겟 수",
+  active_range_tiles: "활성 사거리 칸 수",
+  range_lateral_width: "좌우 커버 폭",
+  range_back_reach: "후방 사거리",
+  range_has_blind_spot: "근접 사각지대 여부",
+  active_is_arts: "활성 마법 속성",
+  active_is_true: "활성 트루 속성",
+  active_is_elemental: "활성 원소 속성",
+  active_is_heal: "활성 치유 속성",
+  stops_attacking: "스킬 중 공격중지",
+  ground_only_attack: "지상 적 한정 공격",
+  air_priority: "대공 우선/이륙",
+  charge_storage: "공격 에너지 저장",
+  active_hp: "활성 체력 (HP)",
+  inactive_def: "평시 방어력 (DEF)",
+  active_def: "활성 방어력 (DEF)",
+  inactive_res: "평시 마법저항 (RES)",
+  active_res: "활성 마법저항 (RES)",
+  inactive_block: "평시 저지 수",
+  active_block: "활성 저지 수",
+  token_hp: "소환물/장치 HP",
+  token_def: "소환물/장치 DEF",
+  token_res: "소환물/장치 RES",
+  token_block: "소환물/장치 저지 수",
+  taunt_level: "도발 수치",
+  cannot_be_healed: "아군 치유 불가",
+  trait_self_hps: "특성 평타 자힐 (HPS)",
+  trait_evasion: "특성 상시 회피율",
+  has_substitute: "대역 교체 불사",
+  self_hp_drain: "지속 자해",
+  cost: "배치 코스트",
+  respawn_time: "재배치 시간(초)",
+  dps_per_cost: "코스트당 사이클 DPS",
+  hp_per_cost: "코스트당 활성 HP",
+  is_ranged: "원거리 여부",
+  rarity: "레어도 (★)",
+  ongoing_dp_drain: "초당 지속 코스트 소모",
+  dp_refund_ratio: "퇴각 시 코스트 반환율",
+  high_ground_melee: "고지대 배치 가능",
+  can_takeoff: "이륙 가능",
+  uses_deployed_unit: "소환/장치/함정 지원",
+  token_cost: "소환물/함정 코스트",
+  has_combat_summon: "전투 소환수 보유",
+  has_trap_token: "함정/지뢰 보유",
+  has_support_device: "지원 장치 보유",
+  sp_cost: "스킬 소모 SP",
+  init_sp_ratio: "초기 SP 비율",
+  first_cast_sec: "첫 발동 대기(초)",
+  cycle_sec: "1사이클 주기(초)",
+  active_duration_sec: "유효 지속시간(초)",
+  uptime: "스킬 가동률",
+  max_charge: "최대 스택 수",
+  range_expansion: "사거리 확장 칸 수",
+  elemental_injury_dps: "원소 손상 누적 (EPS)",
+  has_zone_dot: "영역/채널링 DoT",
+  has_overcharge: "차지/과부하 2단계",
+  has_stacking_ramp: "스택/점진 증감",
+  has_chain_spawn: "연쇄/합체/추가배치",
+  has_execute: "처형/즉사 효과",
+  max_hp: "최대 HP",
+  hp: "HP",
+  atk: "공격력 (ATK)",
+  defense: "방어력 (DEF)",
+  magic_resistance: "마법저항 (RES)",
+  block_cnt: "저지 수",
+  base_attack_time: "기본 공격 간격(초)",
+};
 
-export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
-  onDataRebuilt,
+const SKILL_TYPE_KR: Record<string, string> = {
+  AUTO: "자동 발동",
+  MANUAL: "수동 발동",
+  PASSIVE: "패시브",
+};
+
+const SP_TYPE_KR: Record<string, string> = {
+  INCREASE_WITH_TIME: "자연 회복",
+  INCREASE_WHEN_ATTACK: "공격 회복",
+  INCREASE_WHEN_TAKEN_DAMAGE: "피격 회복",
+  "8": "패시브",
+};
+
+function formatFeatureName(key: string): string {
+  return FEATURE_KR[key] || key.replace(/_/g, " ");
+}
+
+function formatDuration(sec: number, skillType: string): string {
+  if (skillType === "PASSIVE" || sec < 0) return "패시브/무한";
+  if (sec === 0) return "즉발";
+  return `지속 ${sec}s`;
+}
+
+function formatSimilarityPct(sim: number, advancedMode = false): string {
+  const pct = sim * 100;
+  if (!advancedMode && pct < 0) return "역할 다름";
+  if (Math.abs(pct) < 0.05) return "0.0%";
+  return `${pct.toFixed(1)}%`;
+}
+
+type SubTab = "similar" | "compare" | "combat" | "kit" | "surface";
+
+export const OperatorLabView: React.FC<{ advancedMode?: boolean }> = ({
+  advancedMode = false,
 }) => {
   const [query, setQuery] = useState("");
   const [profession, setProfession] = useState("ALL");
   const [rarityFilter, setRarityFilter] = useState<string>("ALL");
   const [ops, setOps] = useState<OperatorItem[]>([]);
+  const [loadingOps, setLoadingOps] = useState(true);
   const [selectedOp, setSelectedOp] = useState<OperatorItem | null>(null);
   const [skillSlot, setSkillSlot] = useState<number>(3);
-  const [subTab, setSubTab] = useState<SubTab>("similar");
+  const [subTab, setSubTab] = useState<SubTab>(() =>
+    getEnumUrlParam("sub", ["similar", "compare", "combat", "kit", "surface"] as const, "similar")
+  );
 
-  // Similarity controls
+  // Similarity controls (unified profession filter: ALL | SAME | DIFF | PIONEER...)
   const [mode, setMode] = useState<string>("full");
   const [weights, setWeights] = useState<Record<string, number>>({
     offense: 1.0,
@@ -50,8 +167,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
     skill: 1.0,
     role: 1.0,
   });
-  const [matchProf, setMatchProf] = useState<string>("ALL");
-  const [profScope, setProfScope] = useState<"ANY" | "SAME" | "DIFF">("ANY");
+  const [resultProfFilter, setResultProfFilter] = useState<string>("ALL");
   const [matchRarity, setMatchRarity] = useState<string>("ALL");
   const [excludeSame, setExcludeSame] = useState<boolean>(true);
   const [simRes, setSimRes] = useState<SimilarLoadoutsResponse | null>(null);
@@ -75,51 +191,71 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
   const [kitDetail, setKitDetail] = useState<OperatorDetail | null>(null);
   const [loadingKit, setLoadingKit] = useState(false);
 
-  // System rebuild status
-  const [building, setBuilding] = useState(false);
   const [banner, setBanner] = useState<{ kind: "ok" | "error" | "info"; text: string } | null>(
     null
   );
 
   useEffect(() => {
+    let alive = true;
+    setLoadingOps(true);
     const rarNum = rarityFilter === "ALL" ? undefined : Number(rarityFilter);
     api
-      .operators(query, profession, 120, rarNum)
+      .operators(query, profession, 500, rarNum)
       .then((res) => {
+        if (!alive) return;
         setOps(res.items);
         if (!selectedOp && res.items.length > 0) {
-          const first = res.items[0];
-          setSelectedOp(first);
-          setSkillSlot(first.skills.length ? first.skills[first.skills.length - 1].slot : 0);
+          const savedOpId = getUrlParam("op");
+          const initial =
+            (savedOpId && res.items.find((it) => it.char_id === savedOpId)) || res.items[0];
+          setSelectedOp(initial);
+          setSkillSlot(initial.skills.length ? initial.skills[initial.skills.length - 1].slot : 0);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setLoadingOps(false);
+      });
+    return () => {
+      alive = false;
+    };
   }, [query, profession, rarityFilter]);
+
+  useEffect(() => {
+    updateUrlParams({
+      sub: subTab,
+      op: selectedOp?.char_id || undefined,
+      ...(subTab !== "surface" ? { mode: null } : {}),
+    });
+  }, [subTab, selectedOp?.char_id]);
 
   // Fetch similarity
   useEffect(() => {
     if (!selectedOp || subTab !== "similar") return;
     let alive = true;
     setLoadingSim(true);
+    const isDiff = resultProfFilter === "DIFF";
+    const apiProf =
+      resultProfFilter === "SAME"
+        ? selectedOp.profession
+        : resultProfFilter === "ALL" || isDiff
+        ? undefined
+        : resultProfFilter;
+
     api
       .similarLoadoutsPost({
         query: selectedOp.char_id,
         skill_slot: skillSlot,
-        top_k: profScope === "DIFF" ? 30 : 15,
+        top_k: isDiff ? 30 : 15,
         mode,
         custom_weights: mode === "custom" ? weights : undefined,
-        profession:
-          profScope === "SAME"
-            ? selectedOp.profession
-            : matchProf === "ALL"
-            ? undefined
-            : matchProf,
+        profession: apiProf,
         rarity: matchRarity === "ALL" ? null : Number(matchRarity),
         exclude_same_operator: excludeSame,
       })
       .then((res) => {
         if (!alive) return;
-        if (profScope === "DIFF") {
+        if (isDiff) {
           setSimRes({
             ...res,
             matches: res.matches
@@ -139,7 +275,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
     return () => {
       alive = false;
     };
-  }, [selectedOp, skillSlot, subTab, mode, weights, matchProf, profScope, matchRarity, excludeSame]);
+  }, [selectedOp, skillSlot, subTab, mode, weights, resultProfFilter, matchRarity, excludeSame]);
 
   // Fetch full kit
   useEffect(() => {
@@ -222,28 +358,6 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
     }
   }, [selectedOp, skillSlot, subTab, enemyDef, enemyRes, fragilePct, elemFragilePct]);
 
-  const handleRebuild = async (sync: boolean) => {
-    setBuilding(true);
-    setBanner({
-      kind: "info",
-      text: sync ? "게임데이터 동기화 및 벡터 재빌드 중..." : "아티팩트 벡터 재빌드 중...",
-    });
-    try {
-      const res = await api.systemBuild(sync, false);
-      setBanner({
-        kind: "ok",
-        text: `빌드 완료: ${res.operator_count}명 (스키마 v${res.schema_version})${
-          res.sync ? ` · SHA ${res.sync.sha}` : ""
-        }`,
-      });
-      onDataRebuilt?.();
-    } catch (e) {
-      setBanner({ kind: "error", text: String(e) });
-    } finally {
-      setBuilding(false);
-    }
-  };
-
   const jumpCompare = (name: string, sk: number, dest: "compare" | "combat") => {
     setTargetQuery(name);
     setTargetSkill(sk);
@@ -258,20 +372,20 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
   return (
     <div className="split-2">
       {/* Left: Operator Picker */}
-      <div className="crystal-panel scroll-col" style={{ gap: 8 }}>
+      <div className="sf-panel scroll-col" style={{ gap: 8 }}>
         <div className="panel-heading" style={{ marginBottom: 0 }}>
           <h3 className="panel-title">오퍼레이터 목록</h3>
-          <span className="panel-sub">{ops.length}명</span>
+          <span className="panel-sub">{loadingOps ? "로딩..." : `${ops.length}명`}</span>
         </div>
         <input
-          className="crystal-input"
+          className="sf-input"
           placeholder="이름·초성·진영 검색 (예: ㅅㅂㅇㅅ, abyssal)..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 90px", gap: 6 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 84px", gap: 6 }}>
           <select
-            className="crystal-select"
+            className="sf-select"
             value={profession}
             onChange={(e) => setProfession(e.target.value)}
           >
@@ -282,7 +396,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
             ))}
           </select>
           <select
-            className="crystal-select"
+            className="sf-select"
             value={rarityFilter}
             onChange={(e) => setRarityFilter(e.target.value)}
           >
@@ -295,56 +409,54 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
         </div>
 
         <div className="scroll-list">
-          {ops.map((op) => (
-            <div
-              key={op.char_id}
-              className={`list-card ${selectedOp?.char_id === op.char_id ? "selected" : ""}`}
-              onClick={() => {
-                setSelectedOp(op);
-                setSkillSlot(op.skills.length ? op.skills[op.skills.length - 1].slot : 0);
-              }}
-            >
-              <div>
-                <span className={`rarity-${op.rarity}`}>{op.rarity}★</span> <b>{op.name}</b>
-                <div style={{ fontSize: 10.5, color: "#a8a29e" }}>
-                  {op.sub_profession_name} {op.group_id ? `· ${op.group_id}` : ""}
-                </div>
-              </div>
-              <span className="tag-chip">DP {op.cost}</span>
+          {loadingOps && ops.length === 0 ? (
+            <>
+              <div className="skeleton-card" style={{ height: 48 }} />
+              <div className="skeleton-card" style={{ height: 48 }} />
+              <div className="skeleton-card" style={{ height: 48 }} />
+              <div className="skeleton-card" style={{ height: 48 }} />
+            </>
+          ) : ops.length === 0 ? (
+            <div className="panel-sub" style={{ padding: 12 }}>
+              검색 조건에 맞는 오퍼레이터가 없습니다.
             </div>
-          ))}
-        </div>
-
-        <div
-          style={{
-            borderTop: "1px solid rgba(250,204,21,0.16)",
-            paddingTop: 8,
-            display: "flex",
-            gap: 6,
-          }}
-        >
-          <button
-            className="crystal-btn sm"
-            style={{ flex: 1 }}
-            disabled={building}
-            onClick={() => handleRebuild(false)}
-          >
-            벡터 재빌드
-          </button>
-          <button
-            className="crystal-btn sm"
-            style={{ flex: 1 }}
-            disabled={building}
-            onClick={() => handleRebuild(true)}
-          >
-            동기화+빌드
-          </button>
+          ) : (
+            ops.map((op) => (
+              <div
+                key={op.char_id}
+                className={`list-card ${selectedOp?.char_id === op.char_id ? "selected" : ""}`}
+                onClick={() => {
+                  setSelectedOp(op);
+                  setSkillSlot(op.skills.length ? op.skills[op.skills.length - 1].slot : 0);
+                }}
+              >
+                <div className="op-info-col">
+                  <div className="op-name-line">
+                    <span className={`rarity-${op.rarity}`}>{op.rarity}★</span>
+                    <b title={op.name}>{op.name}</b>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      color: "var(--text-muted)",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {op.sub_profession_name} {op.group_id ? `· ${op.group_id}` : ""}
+                  </div>
+                </div>
+                <span className="tag-chip">DP {op.cost}</span>
+              </div>
+            ))
+          )}
         </div>
       </div>
 
       {/* Right: Multi-tab Analysis Panel */}
-      <div className="crystal-panel scroll-col" style={{ gap: 10 }}>
-        {selectedOp && (
+      <div className="sf-panel scroll-col" style={{ gap: 10 }}>
+        {selectedOp ? (
           <div
             style={{
               display: "flex",
@@ -354,7 +466,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
               flexWrap: "wrap",
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
               {selectedOp.avatar_url && (
                 <img
                   src={api.assetUrl(selectedOp.avatar_url) || undefined}
@@ -365,14 +477,15 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                     borderRadius: 0,
                     border: "1px solid rgba(250,204,21,0.45)",
                     objectFit: "cover",
+                    flexShrink: 0,
                   }}
                 />
               )}
-              <div>
-                <h3 className="panel-title" style={{ fontSize: 16 }}>
+              <div style={{ minWidth: 0 }}>
+                <h3 className="panel-title" style={{ fontSize: 16, flexWrap: "wrap" }}>
                   <span className={`rarity-${selectedOp.rarity}`}>{selectedOp.rarity}★</span>{" "}
                   {selectedOp.name}{" "}
-                  <span style={{ color: "#a8a29e", fontWeight: 500, fontSize: 12 }}>
+                  <span style={{ color: "var(--text-muted)", fontWeight: 500, fontSize: 12 }}>
                     {selectedOp.sub_profession_name}
                     {selectedOp.nation_id ? ` · ${selectedOp.nation_id}` : ""}
                     {selectedOp.group_id ? ` / ${selectedOp.group_id}` : ""}
@@ -385,22 +498,26 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                 </div>
               </div>
             </div>
-            <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
-              {selectedOp.skills.length === 0 ? (
-                <span className="tag-chip">기본 공격</span>
-              ) : (
-                selectedOp.skills.map((sk) => (
-                  <button
-                    key={sk.slot}
-                    className={`crystal-btn sm ${skillSlot === sk.slot ? "primary" : ""}`}
-                    onClick={() => setSkillSlot(sk.slot)}
-                  >
-                    S{sk.slot} {sk.name}
-                  </button>
-                ))
-              )}
-            </div>
+            {subTab !== "surface" && (
+              <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                {selectedOp.skills.length === 0 ? (
+                  <span className="tag-chip">기본 공격</span>
+                ) : (
+                  selectedOp.skills.map((sk) => (
+                    <button
+                      key={sk.slot}
+                      className={`sf-btn sm ${skillSlot === sk.slot ? "primary" : ""}`}
+                      onClick={() => setSkillSlot(sk.slot)}
+                    >
+                      S{sk.slot} {sk.name}
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
           </div>
+        ) : (
+          <div className="panel-sub">오퍼레이터 목록을 불러오는 중...</div>
         )}
 
         <div className="subtab-bar">
@@ -408,7 +525,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
             className={`subtab-btn ${subTab === "similar" ? "active" : ""}`}
             onClick={() => setSubTab("similar")}
           >
-            5축 로드아웃 유사도
+            {advancedMode ? "5축 로드아웃 유사도" : "비슷한 오퍼·스킬"}
           </button>
           <button
             className={`subtab-btn ${subTab === "compare" ? "active" : ""}`}
@@ -420,15 +537,28 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
             className={`subtab-btn ${subTab === "combat" ? "active" : ""}`}
             onClick={() => setSubTab("combat")}
           >
-            실전 전투 DPS 계산기
+            {advancedMode ? "실전 전투 DPS 계산기" : "실전 DPS 계산기"}
           </button>
           <button
             className={`subtab-btn ${subTab === "kit" ? "active" : ""}`}
             onClick={() => setSubTab("kit")}
           >
-            오퍼레이터 상세 킷
+            {advancedMode ? "오퍼레이터 상세 킷" : "오퍼 상세 정보"}
+          </button>
+          <button
+            className={`subtab-btn ${subTab === "surface" ? "active" : ""}`}
+            onClick={() => setSubTab("surface")}
+          >
+            {advancedMode ? "육성 면/점 매칭" : "스탯 대체 오퍼"}
           </button>
         </div>
+
+        {subTab !== "kit" && subTab !== "surface" && (
+          <div className="spec-basis-bar">
+            <b>스펙 계산 기준:</b>
+            <span>2정예화 만렙 · 스킬 3마스터리(M3) · 신뢰도 100% · 모듈 보너스 반영</span>
+          </div>
+        )}
 
         {banner && (
           <div className={`status-banner ${banner.kind === "info" ? "" : banner.kind}`}>
@@ -439,26 +569,16 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
         {/* TAB 1: Similar Loadouts + 5-axis sliders */}
         {subTab === "similar" && (
           <div className="scroll-col" style={{ flex: 1, gap: 10 }}>
-            <div
-              style={{
-                padding: 10,
-                borderRadius: 0,
-                border: "1px solid rgba(250,204,21,0.18)",
-                background: "rgba(10,10,14,0.7)",
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-              }}
-            >
+            <div className="toolbar-box" style={{ flexDirection: "column", alignItems: "stretch" }}>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                 <select
-                  className="crystal-select"
+                  className="sf-select"
                   value={mode}
                   onChange={(e) => setMode(e.target.value)}
                 >
-                  <option value="full">전체 5축 균형 (full)</option>
-                  <option value="stats">스탯 중심 (stats)</option>
-                  <option value="custom">커스텀 5축 가중치 (custom)</option>
+                  <option value="full">전체 5축 균형</option>
+                  <option value="stats">스탯 중심</option>
+                  <option value="custom">커스텀 5축 가중치</option>
                   <option value="offense">화력 단일 축</option>
                   <option value="survivability">생존 단일 축</option>
                   <option value="utility">운영 단일 축</option>
@@ -466,18 +586,21 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                   <option value="role">직군 단일 축</option>
                 </select>
                 <select
-                  className="crystal-select"
-                  value={matchProf}
-                  onChange={(e) => setMatchProf(e.target.value)}
+                  className="sf-select"
+                  value={resultProfFilter}
+                  onChange={(e) => setResultProfFilter(e.target.value)}
                 >
-                  {PROFESSIONS.map((p) => (
+                  <option value="ALL">결과 직군: 전체</option>
+                  <option value="SAME">같은 직군만</option>
+                  <option value="DIFF">다른 직군만</option>
+                  {PROFESSIONS.filter((p) => p.id !== "ALL").map((p) => (
                     <option key={p.id} value={p.id}>
                       결과: {p.label}
                     </option>
                   ))}
                 </select>
                 <select
-                  className="crystal-select"
+                  className="sf-select"
                   value={matchRarity}
                   onChange={(e) => setMatchRarity(e.target.value)}
                 >
@@ -486,7 +609,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                   <option value="5">결과: 5★</option>
                   <option value="4">결과: 4★</option>
                 </select>
-                <label className="crystal-check">
+                <label className="sf-check">
                   <input
                     type="checkbox"
                     checked={excludeSame}
@@ -494,116 +617,136 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                   />
                   동일 오퍼 제외
                 </label>
-                <select
-                  className="crystal-select"
-                  value={profScope}
-                  onChange={(e) => setProfScope(e.target.value as "ANY" | "SAME" | "DIFF")}
-                >
-                  <option value="ANY">직군 제한 없음</option>
-                  <option value="SAME">같은 직군만</option>
-                  <option value="DIFF">다른 직군만</option>
-                </select>
-                <button
-                  className="crystal-btn sm"
-                  onClick={() => {
-                    setMode("full");
-                    setWeights({
-                      offense: 1.0,
-                      survivability: 1.0,
-                      utility: 1.0,
-                      skill: 1.0,
-                      role: 1.0,
-                    });
-                  }}
-                >
-                  가중치 초기화
-                </button>
-                {loadingSim && <span className="crystal-pill">계산 중...</span>}
+                {(advancedMode || mode === "custom") && (
+                  <button
+                    className="sf-btn sm"
+                    onClick={() => {
+                      setMode("full");
+                      setWeights({
+                        offense: 1.0,
+                        survivability: 1.0,
+                        utility: 1.0,
+                        skill: 1.0,
+                        role: 1.0,
+                      });
+                    }}
+                  >
+                    가중치 초기화
+                  </button>
+                )}
+                {loadingSim && (
+                  <span className="sf-pill">
+                    <span className="spinner-inline" /> 계산 중...
+                  </span>
+                )}
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8 }}>
-                {Object.entries(GROUP_KR).map(([gk, label]) => (
-                  <div key={gk}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
-                      <span style={{ color: "#a8a29e" }}>{label} 가중</span>
-                      <span style={{ color: "#fde047", fontWeight: 700 }}>
-                        {weights[gk].toFixed(1)}
-                      </span>
+              {(advancedMode || mode === "custom") && (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8 }}>
+                  {Object.entries(GROUP_KR).map(([gk, label]) => (
+                    <div key={gk}>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5 }}>
+                        <span style={{ color: "var(--text-muted)" }}>{label} 가중</span>
+                        <span style={{ color: "#fde047", fontWeight: 700 }}>
+                          {weights[gk].toFixed(1)}
+                        </span>
+                      </div>
+                      <input
+                        className="sf-range"
+                        type="range"
+                        min={0}
+                        max={3}
+                        step={0.1}
+                        value={weights[gk]}
+                        style={{ width: "100%" }}
+                        onChange={(e) => {
+                          setMode("custom");
+                          setWeights((prev) => ({ ...prev, [gk]: Number(e.target.value) }));
+                        }}
+                      />
                     </div>
-                    <input
-                      className="crystal-range"
-                      type="range"
-                      min={0}
-                      max={3}
-                      step={0.1}
-                      value={weights[gk]}
-                      style={{ width: "100%" }}
-                      onChange={(e) => {
-                        setMode("custom");
-                        setWeights((prev) => ({ ...prev, [gk]: Number(e.target.value) }));
-                      }}
-                    />
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="scroll-list">
-              {simRes?.matches.map((m, idx) => (
-                <div
-                  key={m.loadout_id}
-                  className="list-card"
-                  style={{ flexDirection: "column", alignItems: "stretch", gap: 6, cursor: "default" }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <div>
-                      <span style={{ color: "#fde047", fontWeight: 800, marginRight: 6 }}>
-                        #{idx + 1}
-                      </span>
-                      <span className={`rarity-${m.rarity}`}>{m.rarity}★</span> <b>{m.name}</b>{" "}
-                      <span className="tag-chip">
-                        S{m.skill_slot} {m.skill_name}
-                      </span>
+              {loadingSim && !simRes ? (
+                <>
+                  <div className="skeleton-card" />
+                  <div className="skeleton-card" />
+                  <div className="skeleton-card" />
+                </>
+              ) : (
+                simRes?.matches.map((m, idx) => (
+                  <div
+                    key={m.loadout_id}
+                    className="list-card"
+                    style={{
+                      flexDirection: "column",
+                      alignItems: "stretch",
+                      gap: 6,
+                      cursor: "default",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div className="op-info-col">
+                        <span style={{ color: "#fde047", fontWeight: 800, marginRight: 6 }}>
+                          #{idx + 1}
+                        </span>
+                        <span className={`rarity-${m.rarity}`}>{m.rarity}★</span> <b>{m.name}</b>{" "}
+                        <span className="tag-chip">
+                          S{m.skill_slot} {m.skill_name}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                        <span style={{ fontWeight: 800, color: "#fde047", fontSize: 12 }}>
+                          유사도 {formatSimilarityPct(m.similarity, advancedMode)} · DPS {m.cycle_single_dps}
+                        </span>
+                        <button
+                          className="sf-btn sm"
+                          onClick={() => jumpCompare(m.name, m.skill_slot, "compare")}
+                        >
+                          1:1 비교
+                        </button>
+                        <button
+                          className="sf-btn sm"
+                          onClick={() => jumpCompare(m.name, m.skill_slot, "combat")}
+                        >
+                          DPS 비교
+                        </button>
+                      </div>
                     </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <span style={{ fontWeight: 800, color: "#fde047", fontSize: 12 }}>
-                        유사도 {(m.similarity * 100).toFixed(1)}% · DPS {m.cycle_single_dps}
-                      </span>
-                      <button
-                        className="crystal-btn sm"
-                        onClick={() => jumpCompare(m.name, m.skill_slot, "compare")}
-                      >
-                        1:1 비교
-                      </button>
-                      <button
-                        className="crystal-btn sm"
-                        onClick={() => jumpCompare(m.name, m.skill_slot, "combat")}
-                      >
-                        DPS 비교
-                      </button>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6 }}>
+                      {Object.entries(GROUP_KR).map(([gk, glabel]) => {
+                        const v = Math.max(0, m.group_similarities[gk] || 0);
+                        return (
+                          <div key={gk}>
+                            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10 }}>
+                              <span style={{ color: "var(--text-muted)" }}>{glabel}</span>
+                              <span style={{ color: "#fef9c3" }}>{(v * 100).toFixed(0)}%</span>
+                            </div>
+                            <div className="bar-track" style={{ marginTop: 2 }}>
+                              <div
+                                className="bar-fill"
+                                style={{ width: `${Math.min(100, v * 100)}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6 }}>
-                    {Object.entries(GROUP_KR).map(([gk, glabel]) => {
-                      const v = Math.max(0, m.group_similarities[gk] || 0);
-                      return (
-                        <div key={gk}>
-                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10 }}>
-                            <span style={{ color: "#a8a29e" }}>{glabel}</span>
-                            <span style={{ color: "#fef9c3" }}>{(v * 100).toFixed(0)}%</span>
-                          </div>
-                          <div className="bar-track" style={{ marginTop: 2 }}>
-                            <div
-                              className="bar-fill"
-                              style={{ width: `${Math.min(100, v * 100)}%` }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
         )}
@@ -614,7 +757,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <span className="panel-sub">비교 대상 B:</span>
               <input
-                className="crystal-input"
+                className="sf-input"
                 value={targetQuery}
                 onChange={(e) => setTargetQuery(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && runPairCompare()}
@@ -622,7 +765,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                 style={{ width: 200 }}
               />
               <select
-                className="crystal-select"
+                className="sf-select"
                 value={targetSkill}
                 onChange={(e) => setTargetSkill(Number(e.target.value))}
               >
@@ -632,7 +775,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                 <option value={3}>S3</option>
               </select>
               <button
-                className="crystal-btn primary"
+                className="sf-btn primary"
                 disabled={loadingCompare}
                 onClick={() => runPairCompare()}
               >
@@ -655,16 +798,26 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                       {compareRes.target.name} S{compareRes.target.skill_slot}
                     </div>
                   </div>
-                  <div className="stat-box">
-                    <div className="stat-label">종합 유사도 (Full)</div>
+                  <div
+                    className="stat-box"
+                    title={`코사인 유사도 ${(compareRes.similarity_full * 100).toFixed(1)}% (음수일수록 역할·스탯 방향이 반대)`}
+                  >
+                    <div className="stat-label">
+                      {advancedMode ? "종합 유사도 (코사인)" : "종합 유사도"}
+                    </div>
                     <div className="stat-value">
-                      {(compareRes.similarity_full * 100).toFixed(1)}%
+                      {formatSimilarityPct(compareRes.similarity_full, advancedMode)}
                     </div>
                   </div>
-                  <div className="stat-box">
-                    <div className="stat-label">스탯 유사도 (Stats)</div>
+                  <div
+                    className="stat-box"
+                    title={`순수 스탯 코사인 유사도 ${(compareRes.similarity_stats * 100).toFixed(1)}%`}
+                  >
+                    <div className="stat-label">
+                      {advancedMode ? "스탯 유사도 (코사인)" : "스탯 유사도"}
+                    </div>
                     <div className="stat-value">
-                      {(compareRes.similarity_stats * 100).toFixed(1)}%
+                      {formatSimilarityPct(compareRes.similarity_stats, advancedMode)}
                     </div>
                   </div>
                 </div>
@@ -679,7 +832,10 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                           {(v * 100).toFixed(1)}%
                         </div>
                         <div className="bar-track" style={{ marginTop: 4 }}>
-                          <div className="bar-fill" style={{ width: `${Math.min(100, v * 100)}%` }} />
+                          <div
+                            className="bar-fill"
+                            style={{ width: `${Math.min(100, v * 100)}%` }}
+                          />
                         </div>
                       </div>
                     );
@@ -691,17 +847,16 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                     key={grp}
                     style={{
                       border: "1px solid rgba(250,204,21,0.16)",
-                      borderRadius: 0,
                       padding: 8,
                     }}
                   >
                     <div style={{ fontWeight: 800, color: "#fde047", marginBottom: 6 }}>
-                      {GROUP_KR[grp] || grp} 피처 비교
+                      {GROUP_KR[grp] || grp} 세부 지표 비교
                     </div>
-                    <table className="crystal-table">
+                    <table className="sf-table">
                       <thead>
                         <tr>
-                          <th>피처</th>
+                          <th>지표</th>
                           <th>{compareRes.source.name}</th>
                           <th>{compareRes.target.name}</th>
                           <th>차이 (B - A)</th>
@@ -710,13 +865,17 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                       <tbody>
                         {rows.slice(0, 10).map((r) => (
                           <tr key={r.feature}>
-                            <td>{r.feature}</td>
+                            <td title={r.feature}>{formatFeatureName(r.feature)}</td>
                             <td>{r.a}</td>
                             <td>{r.b}</td>
                             <td
                               style={{
                                 color:
-                                  r.diff > 0 ? "#4ade80" : r.diff < 0 ? "#fb7185" : "#a8a29e",
+                                  r.diff > 0
+                                    ? "#4ade80"
+                                    : r.diff < 0
+                                    ? "#fb7185"
+                                    : "var(--text-muted)",
                                 fontWeight: 700,
                               }}
                             >
@@ -736,27 +895,18 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
         {/* TAB 3: Combat DPS Calculator */}
         {subTab === "combat" && (
           <div className="scroll-col" style={{ flex: 1, gap: 10 }}>
-            <div
-              style={{
-                padding: 10,
-                border: "1px solid rgba(250,204,21,0.2)",
-                borderRadius: 0,
-                background: "rgba(10,10,14,0.75)",
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-              }}
-            >
+            <div className="toolbar-box" style={{ flexDirection: "column", alignItems: "stretch" }}>
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <span className="panel-sub">비교 대상 B:</span>
                 <input
-                  className="crystal-input"
+                  className="sf-input"
                   value={targetQuery}
                   onChange={(e) => setTargetQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && runCombatCompare()}
                   style={{ width: 180 }}
                 />
                 <select
-                  className="crystal-select"
+                  className="sf-select"
                   value={targetSkill}
                   onChange={(e) => setTargetSkill(Number(e.target.value))}
                 >
@@ -766,7 +916,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                   <option value={3}>S3</option>
                 </select>
                 <button
-                  className="crystal-btn primary"
+                  className="sf-btn primary"
                   disabled={loadingCombat}
                   onClick={() => runCombatCompare()}
                 >
@@ -776,11 +926,11 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
               <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
-                    <span style={{ color: "#a8a29e" }}>적 방어력 (DEF)</span>
+                    <span style={{ color: "var(--text-muted)" }}>적 방어력 (DEF)</span>
                     <b style={{ color: "#fde047" }}>{enemyDef}</b>
                   </div>
                   <input
-                    className="crystal-range"
+                    className="sf-range"
                     type="range"
                     min={0}
                     max={3000}
@@ -792,11 +942,11 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                 </div>
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
-                    <span style={{ color: "#a8a29e" }}>적 마법저항 (RES)</span>
+                    <span style={{ color: "var(--text-muted)" }}>적 마법저항 (RES)</span>
                     <b style={{ color: "#fde047" }}>{enemyRes}</b>
                   </div>
                   <input
-                    className="crystal-range"
+                    className="sf-range"
                     type="range"
                     min={0}
                     max={95}
@@ -808,11 +958,11 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                 </div>
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
-                    <span style={{ color: "#a8a29e" }}>취약 (%)</span>
+                    <span style={{ color: "var(--text-muted)" }}>취약 (%)</span>
                     <b style={{ color: "#fde047" }}>{fragilePct}%</b>
                   </div>
                   <input
-                    className="crystal-range"
+                    className="sf-range"
                     type="range"
                     min={0}
                     max={100}
@@ -824,11 +974,11 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                 </div>
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
-                    <span style={{ color: "#a8a29e" }}>원소 취약 (%)</span>
+                    <span style={{ color: "var(--text-muted)" }}>원소 취약 (%)</span>
                     <b style={{ color: "#fde047" }}>{elemFragilePct}%</b>
                   </div>
                   <input
-                    className="crystal-range"
+                    className="sf-range"
                     type="range"
                     min={0}
                     max={100}
@@ -843,7 +993,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
 
             {combatRes && (
               <div className="scroll-list">
-                <table className="crystal-table">
+                <table className="sf-table">
                   <thead>
                     <tr>
                       <th>전투 지표</th>
@@ -864,10 +1014,18 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                       ["타격당 데미지", combatRes.a.hit_damage, combatRes.b.hit_damage],
                       ["스킬 단일 DPS", combatRes.a.active_single_dps, combatRes.b.active_single_dps],
                       ["스킬 광역 DPS", combatRes.a.active_multi_dps, combatRes.b.active_multi_dps],
-                      ["비활성 단일 DPS", combatRes.a.inactive_single_dps, combatRes.b.inactive_single_dps],
+                      [
+                        "비활성 단일 DPS",
+                        combatRes.a.inactive_single_dps,
+                        combatRes.b.inactive_single_dps,
+                      ],
                       ["사이클 단일 DPS", combatRes.a.cycle_single_dps, combatRes.b.cycle_single_dps],
                       ["사이클 광역 DPS", combatRes.a.cycle_multi_dps, combatRes.b.cycle_multi_dps],
-                      ["종합 사이클 DPS", combatRes.a.combined_cycle_dps, combatRes.b.combined_cycle_dps],
+                      [
+                        "종합 사이클 DPS",
+                        combatRes.a.combined_cycle_dps,
+                        combatRes.b.combined_cycle_dps,
+                      ],
                     ].map(([label, va, vb]) => {
                       const na = Number(va);
                       const nb = Number(vb);
@@ -880,10 +1038,20 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                       return (
                         <tr key={String(label)}>
                           <td>{label}</td>
-                          <td style={{ fontWeight: na >= nb ? 800 : 400, color: na >= nb ? "#fde047" : undefined }}>
+                          <td
+                            style={{
+                              fontWeight: na >= nb ? 800 : 400,
+                              color: na >= nb ? "#fde047" : undefined,
+                            }}
+                          >
                             {na.toFixed(1)}
                           </td>
-                          <td style={{ fontWeight: nb >= na ? 800 : 400, color: nb >= na ? "#fde047" : undefined }}>
+                          <td
+                            style={{
+                              fontWeight: nb >= na ? 800 : 400,
+                              color: nb >= na ? "#fde047" : undefined,
+                            }}
+                          >
                             {nb.toFixed(1)}
                           </td>
                           <td style={{ color: na >= nb ? "#4ade80" : "#fb923c", fontWeight: 700 }}>
@@ -925,7 +1093,10 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
         {subTab === "kit" && (
           <div className="scroll-list" style={{ gap: 10 }}>
             {loadingKit || !kitDetail ? (
-              <div className="panel-sub">오퍼레이터 상세 정보 로딩 중...</div>
+              <div className="empty-state-box">
+                <span className="spinner-inline" />
+                <div className="empty-state-desc">오퍼레이터 상세 정보 로딩 중...</div>
+              </div>
             ) : (
               <>
                 <div className="stat-box">
@@ -967,15 +1138,23 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                         style={{
                           padding: 8,
                           border: "1px solid rgba(250,204,21,0.18)",
-                          borderRadius: 0,
                         }}
                       >
-                        <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            flexWrap: "wrap",
+                          }}
+                        >
                           <b style={{ color: "#fde047" }}>
                             S{s.slot}. {s.name}
                           </b>
                           <span className="panel-sub">
-                            SP {s.init_sp}/{s.sp_cost} · 지속 {s.duration}s · {s.skill_type} ({s.sp_type})
+                            SP {s.init_sp}/{s.sp_cost} · {formatDuration(s.duration, s.skill_type)} ·{" "}
+                            {SKILL_TYPE_KR[s.skill_type] || s.skill_type} (
+                            {SP_TYPE_KR[s.sp_type] || s.sp_type})
                           </span>
                         </div>
                         <div style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
@@ -988,7 +1167,9 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
 
                 {kitDetail.modules.module_count > 0 && (
                   <div className="stat-box">
-                    <div className="stat-label">모듈 보너스 ({kitDetail.modules.module_count}개)</div>
+                    <div className="stat-label">
+                      모듈 보너스 ({kitDetail.modules.module_names.length || kitDetail.modules.module_count}개)
+                    </div>
                     <div style={{ marginTop: 4, fontSize: 12 }}>
                       {kitDetail.modules.module_names.join(", ")} — HP +{kitDetail.modules.bonus_hp},
                       ATK +{kitDetail.modules.bonus_atk}, DEF +{kitDetail.modules.bonus_def}, RES +
@@ -1002,7 +1183,7 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
                     <div className="stat-label" style={{ marginBottom: 6 }}>
                       정예화별 스탯 성장 구간
                     </div>
-                    <table className="crystal-table">
+                    <table className="sf-table">
                       <thead>
                         <tr>
                           <th>정예화</th>
@@ -1051,6 +1232,11 @@ export const OperatorLabView: React.FC<{ onDataRebuilt?: () => void }> = ({
               </>
             )}
           </div>
+        )}
+
+        {/* TAB 5: Integrated Growth Surface / Point Matching */}
+        {subTab === "surface" && (
+          <SurfaceLabView embeddedOperator={selectedOp} advancedMode={advancedMode} />
         )}
       </div>
     </div>

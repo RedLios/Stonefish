@@ -1619,7 +1619,7 @@ function drawTileTopDetails(
 // Interactive Component
 // ---------------------------------------------------------------------------
 
-export const CrystalMapCanvas: React.FC<Props> = ({
+export const TacticalMapCanvas: React.FC<Props> = ({
   stage,
   highlightCells,
   placements,
@@ -1791,7 +1791,7 @@ export const CrystalMapCanvas: React.FC<Props> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Atmospheric Obsidian Crystal Battlefield Backdrop
+    // Atmospheric Tactical Battlefield Backdrop
     const bg = ctx.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0.0, "#14161c");
     bg.addColorStop(0.48, "#0c0e13");
@@ -2194,10 +2194,28 @@ export const CrystalMapCanvas: React.FC<Props> = ({
         const discC = cam.tilePt(p.col + 0.5, p.row + 0.5, mz + 0.16);
         const rad = Math.max(14, cam.approxCellPx * 0.34);
         const isHov = hoveredOpIdx === idx;
+        const isMineCard = p.char_id === "trap_012_mine" || p.char_id === "trap_018_bomb";
         const cachedAvatar = !p.is_token ? AVATAR_IMG_CACHE.get(p.char_id) : undefined;
-        const hasImg = cachedAvatar instanceof HTMLImageElement;
+        const hasImg = !isMineCard && cachedAvatar instanceof HTMLImageElement;
 
-        if (hasImg) {
+        if (isMineCard) {
+          // Tactical Mine / Bomb marker
+          const mRad = Math.max(11, cam.approxCellPx * 0.27);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(discC[0], discC[1], mRad, 0, Math.PI * 2);
+          ctx.fillStyle = isHov ? "#fb923c" : "#ea580c";
+          ctx.strokeStyle = isHov ? "#ffffff" : "#fef08a";
+          ctx.lineWidth = isHov ? 2.4 : 1.8;
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#09090c";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.font = `900 ${Math.max(8, Math.round(mRad * 0.72))}px "Malgun Gothic", sans-serif`;
+          ctx.fillText("지뢰", discC[0], discC[1] + 0.5);
+          ctx.restore();
+        } else if (hasImg) {
           // Clipped circular operator portrait + glossy Obsidian-Gold rim + direction pointer
           ctx.save();
           ctx.beginPath();
@@ -2346,6 +2364,28 @@ export const CrystalMapCanvas: React.FC<Props> = ({
         ctx.fillRect(ep[0] - bw / 2, ep[1] - rad - 6, bw, 3.5);
         ctx.fillStyle = "#fb7185";
         ctx.fillRect(ep[0] - bw / 2, ep[1] - rad - 6, bw * Math.max(0, Math.min(1, e.hp_ratio)), 3.5);
+        ctx.restore();
+      }
+
+      // Live blast / shockwave / spear strike rings (Originium Altar, Mines, Patriot Spear, Boss AoE)
+      for (const b of simFrame.blasts || []) {
+        const bp = cam.tilePt(b.col + 0.5, b.row + 0.5, 0.12);
+        const rx = Math.max(18, b.radius * cam.approxCellPx);
+        const ry = rx * (cam.pitchDeg < 88 ? 0.62 : 1.0);
+        ctx.save();
+        ctx.beginPath();
+        ctx.ellipse(bp[0], bp[1], rx, ry, 0, 0, Math.PI * 2);
+        ctx.fillStyle = b.is_arts ? "rgba(168,85,247,0.18)" : "rgba(251,146,60,0.22)";
+        ctx.strokeStyle = b.is_arts ? "#c084fc" : "#fb923c";
+        ctx.lineWidth = 2.2;
+        ctx.fill();
+        ctx.stroke();
+        if (b.actor) {
+          ctx.fillStyle = b.is_arts ? "#e9d5ff" : "#fed7aa";
+          ctx.font = "800 10px 'Malgun Gothic', sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(b.actor, bp[0], bp[1] - ry - 4);
+        }
         ctx.restore();
       }
     }
@@ -2506,7 +2546,7 @@ export const CrystalMapCanvas: React.FC<Props> = ({
     e.preventDefault();
     const raw = e.dataTransfer.getData("application/x-stonefish-op");
     if (!raw) return;
-    let parsed: { char_id: string; name: string } | null = null;
+    let parsed: { char_id: string; name: string; isStageCard?: boolean } | null = null;
     try {
       parsed = JSON.parse(raw);
     } catch {
@@ -2520,6 +2560,14 @@ export const CrystalMapCanvas: React.FC<Props> = ({
     if (!rc) return;
     const cell = stage.tile_grid[rc[0]]?.[rc[1]];
     if (!cell) return;
+    if (parsed.isStageCard) {
+      if (cell.buildable_type !== "MELEE" && cell.buildable_type !== "ALL") {
+        return;
+      }
+      setActivePopup(null);
+      onDropDeploy?.(parsed.char_id, rc[0], rc[1], 0);
+      return;
+    }
     if (
       cell.buildable_type !== "MELEE" &&
       cell.buildable_type !== "RANGED" &&
@@ -2619,7 +2667,7 @@ export const CrystalMapCanvas: React.FC<Props> = ({
           </span>
           {onRotatePlacement && (
             <button
-              className="crystal-btn sm"
+              className="sf-btn sm"
               onClick={() => {
                 onRotatePlacement(activePopup.p);
                 setActivePopup(null);
@@ -2630,7 +2678,7 @@ export const CrystalMapCanvas: React.FC<Props> = ({
           )}
           {onRetreatPlacement && (
             <button
-              className="crystal-btn sm danger"
+              className="sf-btn sm danger"
               onClick={() => {
                 onRetreatPlacement(activePopup.p);
                 setActivePopup(null);

@@ -49,6 +49,14 @@ def test_evolution_structure_legality_and_difficulty() -> None:
     assert 0.0 <= res.difficulty.difficulty_score <= 100.0
     assert res.difficulty.max_concurrent_3star >= 1
     assert res.difficulty.grade in ("TRIVIAL", "EASY", "NORMAL")
+    assert len(res.discovered_clears) >= 1
+    top_clear = res.discovered_clears[0]
+    assert top_clear.rank == 1
+    assert top_clear.sim_result.cleared is True
+    assert top_clear.sim_result.frames
+    assert res.sim_result.cleared is True
+    assert res.sim_result.stars == top_clear.sim_result.stars
+    assert res.sim_dt == top_clear.sim_dt
 
     main_hints = [h for h in res.placements if not h.is_token]
     assert len(main_hints) == 2
@@ -56,6 +64,153 @@ def test_evolution_structure_legality_and_difficulty() -> None:
         cell = stage.tile_grid[h.row][h.col]
         ok, reason = can_place_loadout_on_cell(h.loadout, cell)
         assert ok, f"Illegal evolved placement for {h.loadout.operator.name}: ({h.row},{h.col}) {reason}"
+
+
+def test_api_evolve_returns_replayable_discovered_clears() -> None:
+    from src.api.api_server import StonefishApiService
+
+    svc = StonefishApiService()
+    evo_resp = svc.evolve_battle_placements(
+        {
+            "stage_id": "main_01-07",
+            "squad": [
+                {"char_id": "char_264_f12yin", "skill_slot": 2},
+                {"char_id": "char_1035_wisdel", "skill_slot": 3},
+            ],
+            "population_size": 16,
+            "elite_count": 4,
+            "offspring_per_elite": 3,
+            "max_generations": 2,
+            "seed": 7,
+        }
+    )
+
+    assert evo_resp["sim"]["cleared"] is True
+    assert evo_resp["sim"]["frames"]
+    clears = evo_resp["discovered_clears"]
+    assert len(clears) >= 1
+    first = clears[0]
+    assert first["rank"] == 1
+    assert first["sim"]["cleared"] is True
+    assert first["sim"]["frames"]
+
+    # Re-running /api/sim/run with the discovered clear's placements + policies + dt reproduces the clear identically
+    replay = svc.run_battle_simulation(
+        {
+            "stage_id": "main_01-07",
+            "placements": first["placements"],
+            "respect_input_order": True,
+            "skill_timings": first["skill_timings"],
+            "retreat_policies": first["retreat_policies"],
+            "dt": first["sim_dt"],
+        }
+    )
+    assert replay["cleared"] == first["sim"]["cleared"] is True
+    assert replay["stars"] == first["sim"]["stars"]
+    assert replay["enemies_killed"] == first["sim"]["enemies_killed"]
+
+
+def test_evolution_places_stage_mine_gimmicks_on_7_18() -> None:
+    stage_repo = StageRepository()
+    eng = LoadoutSimilarityEngine.from_artifacts()
+    stage = stage_repo.load_stage("7-18")
+    lvl = stage_repo.load_level_json_for_stage(stage.stage_id)
+
+    lo_melee = eng.resolve_loadout("울피아누스#S3")[1]
+    lo_ranged = eng.resolve_loadout("위셔델#S3")[1]
+
+    res = evolve_placements_with_simulator(
+        stage,
+        [lo_melee, lo_ranged],
+        level_json=lvl,
+        roster=UserRoster(),
+        population_size=12,
+        elite_count=3,
+        offspring_per_elite=3,
+        max_generations=1,
+        seed=19,
+    )
+
+    mine_hints = [h for h in res.placements if h.loadout.operator.char_id == "trap_012_mine"]
+    assert len(mine_hints) >= 1, "Evolution on 7-18 should include deployable trap_012_mine placements"
+    main_rcs = {(h.row, h.col) for h in res.placements if not h.is_token}
+    for mh in mine_hints:
+        assert stage.tile_grid[mh.row][mh.col].buildable_type in ("MELEE", "ALL")
+        assert (mh.row, mh.col) not in main_rcs
+        # Must not overlap the Originium Altar at (row=4, col=6)
+        assert (mh.row, mh.col) != (4, 6)
+    # Deployed mines must appear in simulation events or frames
+    assert any(
+        ev.kind in ("DEPLOY", "MINE") and "방해지뢰" in ev.actor
+        for ev in res.sim_result.events
+    )
+
+
+def test_partial_remaining_enemy_hp_increases_fitness_and_optimizer_score() -> None:
+    from src.sim.battle_sim import make_stage_card_hint, simulate_stage_battle
+    from src.sim.battle_sim_models import BattleSimResult, _sim_objective, compute_sim_total_score
+    from src.sim.tactic_evolution import _evolution_fitness
+
+    def _mk_res(*, killed: int, unkilled_prog: float, boss_prog: float) -> BattleSimResult:
+        return BattleSimResult(
+            stage_id="main_07-16",
+            stage_code="7-18",
+            cleared=False,
+            stars=0,
+            life_points_left=0,
+            max_life_points=3,
+            enemies_killed=killed,
+            total_enemies=50,
+            leaked_count=1,
+            ally_deaths=0,
+            duration_sec=120.0,
+            peak_dp_wait_sec=0.0,
+            events=[],
+            bottleneck_summary_kr="",
+            frames=[],
+            unkilled_damage_progress=unkilled_prog,
+            boss_damage_progress=boss_prog,
+        )
+
+    # Same kill count & leak count, but chipping Patriot / unkilled enemy HP lower strictly scores higher!
+    r_untouched = _mk_res(killed=40, unkilled_prog=0.05, boss_prog=0.05)
+    r_chipped_p1 = _mk_res(killed=40, unkilled_prog=0.45, boss_prog=0.85)
+    r_chipped_p2 = _mk_res(killed=40, unkilled_prog=0.80, boss_prog=1.60)
+
+    assert _evolution_fitness(r_chipped_p2, 100.0) > _evolution_fitness(r_chipped_p1, 100.0) > _evolution_fitness(r_untouched, 100.0)
+    assert _sim_objective(r_chipped_p2, 100.0) > _sim_objective(r_chipped_p1, 100.0) > _sim_objective(r_untouched, 100.0)
+    assert compute_sim_total_score(r_chipped_p2, 100.0) > compute_sim_total_score(r_chipped_p1, 100.0) > compute_sim_total_score(r_untouched, 100.0)
+
+    # Live sim check on 7-18:
+    # 1) Mines chipping regular/leaked enemies raise `unkilled_damage_progress` & fitness
+    # 2) Chipping Patriot's HP without killing him raises `boss_damage_progress` & fitness
+    from src.ml.active_learner import create_manual_placement_hint
+
+    repo = StageRepository()
+    eng = LoadoutSimilarityEngine.from_artifacts()
+    st = repo.load_stage("7-18")
+    lvl = repo.load_level_json_for_stage("7-18")
+    res_empty = simulate_stage_battle(st, [], level_json=lvl, snapshot_interval=9999.0)
+    res_mined = simulate_stage_battle(
+        st,
+        [make_stage_card_hint("trap_012_mine", 6, 7), make_stage_card_hint("trap_012_mine", 6, 5)],
+        level_json=lvl,
+        snapshot_interval=9999.0,
+    )
+    assert res_mined.unkilled_damage_progress > res_empty.unkilled_damage_progress
+    assert _evolution_fitness(res_mined, 100.0) > _evolution_fitness(res_empty, 100.0)
+
+    # Placing a mine at (1, 10) where Patriot waits for 37s deals 2000/45000 (~0.0444) boss_damage_progress!
+    res_boss_chip = simulate_stage_battle(
+        st,
+        [make_stage_card_hint("trap_012_mine", 1, 10)],
+        level_json=lvl,
+        snapshot_interval=9999.0,
+    )
+    assert res_boss_chip.boss_damage_progress > 0.04
+    assert _evolution_fitness(res_boss_chip, 100.0) > _evolution_fitness(res_empty, 100.0)
+
+
 
 
 def test_difficulty_assessment_monotonicity() -> None:

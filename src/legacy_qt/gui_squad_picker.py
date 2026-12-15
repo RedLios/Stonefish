@@ -42,7 +42,7 @@ from PyQt5.QtWidgets import (
 )
 
 from src.legacy_qt.gui_search import extract_chosung, is_chosung_query
-from src.legacy_qt.gui_theme import CRYSTAL_DIALOG_STYLESHEET
+from src.legacy_qt.gui_theme import DIALOG_STYLESHEET
 from src.operators.loadout import OperatorLoadout
 from src.core.unit_icons import UnitIconCache, get_default_unit_icon_cache
 
@@ -284,7 +284,7 @@ class SquadPickerDialog(QDialog):
         self.setWindowTitle("편성 오퍼레이터 선택")
         self.resize(860, 640)
         self.setMinimumSize(640, 480)
-        self.setStyleSheet(CRYSTAL_DIALOG_STYLESHEET)
+        self.setStyleSheet(DIALOG_STYLESHEET)
 
         self.max_squad_size = max(1, int(max_squad_size))
         self.deploy_limit = deploy_limit

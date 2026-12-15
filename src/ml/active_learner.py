@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+import random
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Sequence, TypeVar
 
 import numpy as np
 
@@ -194,6 +195,52 @@ class ActiveExperimentQuery:
     stage_novelty: float
     probe_kind: str  # "경계 하한 검증" | "최저 스펙 검증" | "저성 대체 검증"
     reason_kr: str
+
+
+_T = TypeVar("_T")
+
+
+def _sample_scored_candidate(
+    scored_items: Sequence[tuple[float, _T]],
+    temperature: float,
+    rng: random.Random,
+) -> _T:
+    """LLM-style temperature + nucleus (top-p) sampling over descending `(score, item)` pairs.
+
+    When `temperature <= 0`, returns the strict argmax deterministically.
+    """
+    if len(scored_items) == 1 or temperature <= 1e-6:
+        return scored_items[0][1]
+
+    temp = max(0.01, min(1.5, float(temperature)))
+    scores = [float(s) for s, _ in scored_items]
+    max_s = scores[0]
+    min_s = scores[-1]
+    spread = max(0.06, 0.35 * (max_s - min_s), 0.12 * abs(max_s))
+    denom = max(1e-6, spread * temp)
+    weights = [math.exp(max(-40.0, (s - max_s) / denom)) for s in scores]
+    total_w = sum(weights)
+    if total_w <= 1e-12:
+        return scored_items[0][1]
+
+    # Nucleus (top-p) cutoff keeps viable alternatives while filtering out weak tail picks
+    top_p = min(0.98, 0.72 + 0.26 * min(1.0, temp))
+    probs = [w / total_w for w in weights]
+    kept: list[tuple[float, _T]] = []
+    cum = 0.0
+    for p, (_, item) in zip(probs, scored_items):
+        kept.append((p, item))
+        cum += p
+        if cum >= top_p and len(kept) >= 2:
+            break
+
+    r = rng.random() * sum(p for p, _ in kept)
+    acc = 0.0
+    for p, item in kept:
+        acc += p
+        if r <= acc:
+            return item
+    return kept[-1][1]
 
 
 def _classify_unit_role(lo: OperatorLoadout) -> str:
@@ -543,6 +590,8 @@ class ActiveLearningController:
         fill_deploy_limit: bool = True,
         verify_with_sim: bool = True,
         required_loadouts: Sequence[OperatorLoadout] | None = None,
+        temperature: float = 0.0,
+        seed: int | None = None,
     ) -> MinSpecRecommendation:
         """Recommend a stage-clearing squad & tile layout.
 
@@ -595,6 +644,8 @@ class ActiveLearningController:
         proxy_cost_exp = 0.08 if is_comfort else (0.68 if fill_deploy_limit else 0.88)
         eval_cost_exp = 0.08 if is_comfort else (0.62 if fill_deploy_limit else 0.82)
         eval_cost_mode = "pure_spec" if is_comfort else cost_mode
+        eff_temp = max(0.0, min(1.5, float(temperature)))
+        rng = random.Random(seed) if seed is not None else random.Random()
 
         chosen: list[CandidateUnit] = []
         used_chars: set[str] = set()
@@ -683,6 +734,13 @@ class ActiveLearningController:
                 role_plan.append("근거리/딜러")
             if limit >= 12:
                 role_plan.append("탱커" if (has_m and (en_s.boss_count > 0 or not has_r)) else ("힐러" if has_r else "근거리/딜러"))
+            # Mildly vary flexible DPS role slots under higher exploration temperature
+            if eff_temp >= 0.45 and len(role_plan) >= 6:
+                flex_dps = [r for r in ("근거리/딜러", "원거리/마딜", "대공/원딜") if (r != "근거리/딜러" or has_m) and (r == "근거리/딜러" or has_r)]
+                if len(flex_dps) >= 2:
+                    for rp_i in range(4, len(role_plan)):
+                        if role_plan[rp_i] in flex_dps and rng.random() < min(0.45, eff_temp * 0.4):
+                            role_plan[rp_i] = rng.choice(flex_dps)
 
         role_by_lid: dict[str, str] = {u.loadout_id: _classify_unit_role(u.loadout) for u in shortlist}
 
@@ -775,15 +833,17 @@ class ActiveLearningController:
                 elif desired_role == "원거리/마딜":
                     role_bonus = 0.35 * max(uf.get("cap_arts", 0.0), uf.get("cap_true", 0.0), uf.get("cap_elemental", 0.0))
                 score = (float(np.dot(g_gain, deficits + 0.20)) + role_bonus) / (u_cost ** proxy_cost_exp)
+                if eff_temp > 1e-6:
+                    # Mild Gaussian jitter widens which strong alternatives enter the Simplex top-k pool
+                    score *= max(0.25, 1.0 + rng.gauss(0.0, 0.14 * eff_temp))
                 proxy_scores.append((score, unit))
             if not proxy_scores:
                 break
             proxy_scores.sort(key=lambda pair: pair[0], reverse=True)
-            top_cands = [u for _, u in proxy_scores[:6]]
+            cand_k = 6 if eff_temp <= 1e-6 else min(len(proxy_scores), 6 + int(round(10 * min(1.0, eff_temp))))
+            top_cands = [u for _, u in proxy_scores[:cand_k]]
 
-            best_unit: CandidateUnit | None = None
-            best_eval: SquadSimplexEvaluation | None = None
-            best_val = -1e9
+            evaluated_cands: list[tuple[float, CandidateUnit, SquadSimplexEvaluation]] = []
             cur_bot = cur_eval.bottleneck_margin if cur_eval is not None else -1.5
             cur_prob = cur_eval.clear_prob if cur_eval is not None else 0.0
 
@@ -806,13 +866,16 @@ class ActiveLearningController:
                     val = (0.55 * margin_gain + 0.45 * def_gain) / (c_cost ** eval_cost_exp)
                     if ev.clear_prob >= target_prob and ev.bottleneck_margin >= 0.0:
                         val += 0.35 / max(1.0, c_cost)
-                if val > best_val:
-                    best_val = val
-                    best_unit = cand
-                    best_eval = ev
+                evaluated_cands.append((val, cand, ev))
 
-            if best_unit is None:
+            if not evaluated_cands:
                 break
+            evaluated_cands.sort(key=lambda item: item[0], reverse=True)
+            best_unit, best_eval = _sample_scored_candidate(
+                [(v, (c, e)) for v, c, e in evaluated_cands],
+                eff_temp,
+                rng,
+            )
             _commit_unit(best_unit)
             cur_eval = best_eval
 
@@ -844,6 +907,9 @@ class ActiveLearningController:
             for i in range(len(chosen)):
                 cur_u = chosen[i]
                 if cur_u.char_id in locked_char_ids:
+                    continue
+                # Under exploration temperature, keep sampled diversity instead of collapsing every slot to the single cheapest unit
+                if eff_temp > 1e-6 and rng.random() < min(0.85, eff_temp * 1.15):
                     continue
                 cur_c = cur_u.objective_cost(eval_cost_mode)
                 cur_role = role_by_lid.get(cur_u.loadout_id, "")
@@ -2146,8 +2212,12 @@ def infer_squad_from_patterns(
     squad_size: int = 5,
     max_rarity: int | None = None,
     required_loadouts: Sequence[OperatorLoadout] | None = None,
+    temperature: float = 0.0,
+    seed: int | None = None,
 ) -> PatternInferredRecommendation:
     """Infer a suitable squad & placements for an unseen map purely from 3x3 + 4x3 VQ tile patterns."""
+    eff_temp = max(0.0, min(1.5, float(temperature)))
+    rng = random.Random(seed) if seed is not None else random.Random()
     active_roster = roster or UserRoster()
     recon = codebook.reconstruct_map(stage_or_layout)
     virt_stage = _build_geometry_only_stage_profile(stage_or_layout, recon)
@@ -2217,19 +2287,24 @@ def infer_squad_from_patterns(
                 desired_roles.remove(r_req)
 
     # Pass 1: fill geometry-dictated essential roles with top pattern-aligned units
+    role_pool_k = 1 if eff_temp <= 1e-6 else min(12, 3 + int(round(8 * min(1.0, eff_temp))))
     for role in desired_roles:
         if len(chosen) >= target_k:
             break
-        for _sc, unit in scored_units[:240]:
-            if unit.char_id in used_chars:
-                continue
-            if _classify_unit_role(unit.loadout) == role:
-                chosen.append(unit)
-                used_chars.add(unit.char_id)
-                used_roles[role] = used_roles.get(role, 0) + 1
-                break
+        role_cands = [
+            (sc, unit)
+            for sc, unit in scored_units[:240]
+            if unit.char_id not in used_chars and _classify_unit_role(unit.loadout) == role
+        ][:role_pool_k]
+        if not role_cands:
+            continue
+        picked = _sample_scored_candidate(role_cands, eff_temp, rng)
+        chosen.append(picked)
+        used_chars.add(picked.char_id)
+        used_roles[role] = used_roles.get(role, 0) + 1
 
     # Pass 2: fill any remaining slots by marginal coverage of under-covered pattern axes
+    pass2_k = 1 if eff_temp <= 1e-6 else min(12, 3 + int(round(8 * min(1.0, eff_temp))))
     while len(chosen) < target_k and scored_units:
         cur_sum = (
             np.sum([u.cap_vec for u in chosen], axis=0)
@@ -2237,8 +2312,7 @@ def infer_squad_from_patterns(
             else np.zeros(CAP_DIM, dtype=np.float32)
         )
         rem_w = ax_weights / (1.0 + cur_sum)
-        best_u = None
-        best_v = -1e9
+        cand_vals: list[tuple[float, CandidateUnit]] = []
         for _sc, unit in scored_units[:140]:
             if unit.char_id in used_chars:
                 continue
@@ -2246,11 +2320,11 @@ def infer_squad_from_patterns(
             dup_pen = 0.72 if used_roles.get(role, 0) >= 2 else 1.0
             v = (float(np.dot(unit.cap_vec, rem_w)) / (unit.spec.spec_cost ** 0.65)) * dup_pen
             v += 0.20 * transfer_aff.get(unit.loadout_id, 0.0)
-            if v > best_v:
-                best_v = v
-                best_u = unit
-        if best_u is None:
+            cand_vals.append((v, unit))
+        if not cand_vals:
             break
+        cand_vals.sort(key=lambda pair: pair[0], reverse=True)
+        best_u = _sample_scored_candidate(cand_vals[:pass2_k], eff_temp, rng)
         chosen.append(best_u)
         used_chars.add(best_u.char_id)
         r_tag = _classify_unit_role(best_u.loadout)

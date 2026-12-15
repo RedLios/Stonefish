@@ -1837,7 +1837,113 @@ def _cmd_build_pattern_priors(args: argparse.Namespace) -> int:
     return 0
 
 
+def _snapshot_python_files(roots: list[Path]) -> dict[str, tuple[int, int]]:
+    """Return `{path: (mtime_ns, size)}` for all `.py` files under `roots` (excluding `__pycache__`)."""
+    snap: dict[str, tuple[int, int]] = {}
+    for root in roots:
+        if not root.exists():
+            continue
+        for p in root.rglob("*.py"):
+            if "__pycache__" in p.parts:
+                continue
+            try:
+                st = p.stat()
+                snap[str(p)] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+    return snap
+
+
+def _serve_api_with_reload(host: str, port: int, *, poll_sec: float = 0.6) -> int:
+    """Supervise `src.main api` in a child process and auto-restart when `src/**/*.py` changes."""
+    import os
+    import subprocess
+    import time
+
+    repo_root = Path(__file__).resolve().parent.parent
+    watch_roots = [repo_root / "src"]
+    if (repo_root / "addons").exists():
+        watch_roots.append(repo_root / "addons")
+
+    child_cmd = [sys.executable, "-m", "src.main", "api", "--host", str(host), "--port", str(port)]
+    child_env = os.environ.copy()
+    child_env["STONEFISH_RELOAD_CHILD"] = "1"
+
+    def _spawn() -> subprocess.Popen[bytes]:
+        return subprocess.Popen(child_cmd, cwd=str(repo_root), env=child_env)
+
+    def _stop(proc: subprocess.Popen[bytes] | None) -> None:
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=4.0)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+
+    print(
+        f"[Stonefish Reload] 자동 재시작 감시 활성화 (대상: src/**/*.py · http://{host}:{port} · Ctrl+C로 종료)",
+        flush=True,
+    )
+    last_snap = _snapshot_python_files(watch_roots)
+    proc: subprocess.Popen[bytes] | None = _spawn()
+    crashed_reported = False
+
+    try:
+        while True:
+            time.sleep(max(0.2, float(poll_sec)))
+            if proc is not None and proc.poll() is not None and not crashed_reported:
+                print(
+                    f"[Stonefish Reload] API 서버가 종료되었습니다 (exit={proc.returncode}). "
+                    "Python 파일이 수정되면 자동으로 다시 시작합니다.",
+                    flush=True,
+                )
+                crashed_reported = True
+
+            cur_snap = _snapshot_python_files(watch_roots)
+            if cur_snap != last_snap:
+                changed = sorted(
+                    {
+                        k
+                        for k in (set(cur_snap.keys()) | set(last_snap.keys()))
+                        if cur_snap.get(k) != last_snap.get(k)
+                    }
+                )
+                # Brief debounce for multi-file or atomic editor saves
+                time.sleep(0.25)
+                last_snap = _snapshot_python_files(watch_roots)
+                rel_labels = []
+                for fpath in changed[:3]:
+                    try:
+                        rel_labels.append(str(Path(fpath).relative_to(repo_root)))
+                    except ValueError:
+                        rel_labels.append(fpath)
+                suffix = f" 외 {len(changed) - 3}건" if len(changed) > 3 else ""
+                print(
+                    f"[Stonefish Reload] 변경 감지: {', '.join(rel_labels)}{suffix} — API 서버 재시작 중...",
+                    flush=True,
+                )
+                _stop(proc)
+                time.sleep(0.15)
+                proc = _spawn()
+                crashed_reported = False
+    except KeyboardInterrupt:
+        print("\n[Stonefish Reload] 종료 중...", flush=True)
+    finally:
+        _stop(proc)
+    return 0
+
+
 def _cmd_api(args: argparse.Namespace) -> int:
+    import os
+
+    if getattr(args, "reload", False) and os.environ.get("STONEFISH_RELOAD_CHILD") != "1":
+        return _serve_api_with_reload(host=args.host, port=args.port)
+
     from src.api.api_server import create_api_server
 
     server = create_api_server(host=args.host, port=args.port)
@@ -2239,6 +2345,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_api.add_argument("--host", default="127.0.0.1", help="바인딩 호스트 (기본 127.0.0.1)")
     p_api.add_argument("--port", type=int, default=8765, help="포트 번호 (기본 8765)")
+    p_api.add_argument("--reload", action="store_true", help="src/**/*.py 변경 감지 시 API 서버 자동 재시작")
     p_api.set_defaults(func=_cmd_api)
 
     _register_optional_addons(sub)

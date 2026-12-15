@@ -253,12 +253,15 @@ class StageEnemyEntry(BaseModel):
     def_ignore_pct: float = Field(default=0.0, ge=0.0, le=1.0)
     res_ignore_flat: float = Field(default=0.0, ge=0.0, le=100.0)
     hit_count: int = Field(default=1, ge=1, le=6)
+    phase1_hit_count: int = Field(default=1, ge=1, le=6)
     aoe_skill_init_cd: float = Field(default=0.0, ge=0.0)
     power_skill_atk_scale: float = Field(default=0.0, ge=0.0)
     power_skill_cooldown: float = Field(default=0.0, ge=0.0)
     power_skill_init_cd: float = Field(default=0.0, ge=0.0)
     power_skill_range: float = Field(default=0.0, ge=0.0)
     power_skill_is_arts: bool = False
+    power_skill_is_physical: bool = False
+    power_skill_target_mode: str = "aggro"  # "aggro" | "farthest_ranged"
     dot_skill_dps: float = Field(default=0.0, ge=0.0)
     dot_skill_duration: float = Field(default=0.0, ge=0.0)
     dot_skill_cooldown: float = Field(default=0.0, ge=0.0)
@@ -271,9 +274,21 @@ class StageEnemyEntry(BaseModel):
     halfhp_res_bonus: float = Field(default=0.0, ge=0.0)
     phase2_hp_ratio: float = Field(default=1.0, gt=0.0, le=2.5)
     phase2_def_bonus: float = Field(default=0.0)
+    phase2_def_flat_bonus: float = Field(default=0.0)
     phase2_res_bonus: float = Field(default=0.0)
     phase2_aspd_bonus: float = Field(default=0.0)
     phase2_move_speed_bonus: float = Field(default=0.0)
+    phase2_bat_delta: float = Field(default=0.0)
+    phase2_range_radius: float = Field(default=0.0, ge=0.0)
+    aura_active_during_revive: bool = False
+    # Originium Altar (`trap_011_ore`) enhancement & global allied-enemy aura (e.g., Patriot +20% ATK / +200 DEF)
+    altar_buff_atk_pct: float = Field(default=0.0, ge=0.0)
+    altar_buff_aspd: float = Field(default=0.0, ge=0.0)
+    altar_buff_move_speed: float = Field(default=0.0, ge=0.0)
+    altar_buff_extra_targets: int = Field(default=0, ge=0, le=3)
+    altar_immune_and_arts: bool = False
+    ally_enemy_atk_buff_pct: float = Field(default=0.0, ge=0.0)
+    ally_enemy_def_buff_flat: float = Field(default=0.0, ge=0.0)
     bind_duration: float = Field(default=0.0, ge=0.0)
     bind_cooldown: float = Field(default=0.0, ge=0.0)
     bind_dps_scale: float = Field(default=0.0, ge=0.0)
@@ -1133,9 +1148,17 @@ def _resolve_stage_enemy_entry(
 
     has_sil_ability = any(a.text_format == "SILENCE" for a in abilities)
     is_stealth = "은신" in combined_text or any("stealth" in k or "invisible" in k for k in bb_keys)
+    # Originium Altar (`trap_011_ore`) shockwave-triggered enemy buffs (Ch.7 Guerrilla units)
+    altar_immune_and_arts = (
+        "sotidm" in eid.lower()
+        or ("충격파" in ability_text and "대미지를 받지 않" in ability_text and "마법" in ability_text)
+    )
     deals_arts = (
         "MAGIC" in dmg_types
-        or any(k in combined_text for k in ("마법 대미지", "마법 피해", "마법 공격"))
+        or (
+            not altar_immune_and_arts
+            and any(k in combined_text for k in ("마법 대미지", "마법 피해", "마법 공격"))
+        )
     )
     deals_true = any(k in ability_text for k in ("트루 대미지", "트루 피해"))
 
@@ -1170,12 +1193,18 @@ def _resolve_stage_enemy_entry(
     phase_revive_atk_bonus = 0.25
     phase2_hp_ratio = 1.0
     phase2_def_bonus = 0.0
+    phase2_def_flat_bonus = 0.0
     phase2_res_bonus = 0.0
     phase2_aspd_bonus = 0.0
     phase2_move_speed_bonus = 0.0
+    phase2_bat_delta = 0.0
+    phase2_range_radius = 0.0
+    phase1_hit_count = 1
+    aura_active_during_revive = False
     if has_revive:
         invuln_dur = 0.0
         reborn_dur = 0.0
+        has_explicit_p2_atk = False
         for bk, bv in bb_map.items():
             if ("reborn_invincible" in bk or "revive_invincible" in bk) and "duration" in bk and bv > 0.0:
                 invuln_dur = max(invuln_dur, bv)
@@ -1183,6 +1212,7 @@ def _resolve_stage_enemy_entry(
                 reborn_dur = max(reborn_dur, bv)
             elif ("reborn" in bk or "revive" in bk) and bk.endswith(".atk") and bv > 0.0:
                 phase_revive_atk_bonus = max(phase_revive_atk_bonus, min(2.0, bv))
+                has_explicit_p2_atk = True
             elif ("reborn" in bk or "revive" in bk) and bk.endswith(".hp_ratio") and bv > 0.0:
                 phase2_hp_ratio = max(0.25, min(2.5, bv))
             elif ("reborn" in bk or "revive" in bk) and bk.endswith(".def"):
@@ -1193,12 +1223,52 @@ def _resolve_stage_enemy_entry(
                 phase2_aspd_bonus = bv
             elif ("reborn" in bk or "revive" in bk) and bk.endswith(".move_speed"):
                 phase2_move_speed_bonus = bv
+        # Patriot Ruin Stance (`immo_trigger[rage].*`): authentic Phase 2 ATK +20%, DEF +200, move_speed +0.1, BAT -0.4
+        if "immo_trigger[rage].atk" in bb_map and not has_explicit_p2_atk:
+            phase_revive_atk_bonus = max(0.0, min(2.0, float(bb_map["immo_trigger[rage].atk"])))
+        if "immo_trigger[rage].def" in bb_map:
+            phase2_def_flat_bonus = float(bb_map["immo_trigger[rage].def"])
+        if "immo_trigger[rage].move_speed" in bb_map:
+            phase2_move_speed_bonus = float(bb_map["immo_trigger[rage].move_speed"])
+        if "immo_trigger[rage].base_attack_time" in bb_map:
+            phase2_bat_delta = float(bb_map["immo_trigger[rage].base_attack_time"])
+        if "4연격" in ability_text:
+            phase1_hit_count = 4
+        if e_apply == "MELEE" and ("원거리 공격 가능" in ability_text or "섬멸 모드" in ability_text):
+            phase2_range_radius = 2.2
+        skills_peek = merged.get("skills") or []
+        if any("immo_trigger[reborning]" in str(sk.get("prefabKey") or "").lower() for sk in skills_peek) or (
+            "부활 단계" in ability_text and "트루 대미지" in ability_text
+        ):
+            aura_active_during_revive = True
         if invuln_dur > 0.0:
             phase_revive_duration = min(30.0, invuln_dur)
         elif reborn_dur > 0.0:
             phase_revive_duration = min(30.0, reborn_dur)
         else:
             phase_revive_duration = 5.0
+
+    # Allied-enemy global buff aura (Patriot `strength.atk=+20%`, `strength.def=+200`) vs Altar-enhanced guerrilla units
+    ally_enemy_atk_buff_pct = 0.0
+    ally_enemy_def_buff_flat = 0.0
+    altar_buff_atk_pct = 0.0
+    altar_buff_aspd = 0.0
+    altar_buff_move_speed = 0.0
+    altar_buff_extra_targets = 0
+    if e_type == "BOSS" and ("적의 공격력과 방어력" in ability_text or "patrt" in eid.lower()):
+        if float(bb_map.get("strength.atk") or 0.0) > 0.0:
+            ally_enemy_atk_buff_pct = min(1.5, float(bb_map["strength.atk"]))
+        if float(bb_map.get("strength.def") or 0.0) > 0.0:
+            ally_enemy_def_buff_flat = min(1000.0, float(bb_map["strength.def"]))
+    else:
+        if float(bb_map.get("strength.atk") or 0.0) > 0.0:
+            altar_buff_atk_pct = min(2.0, float(bb_map["strength.atk"]))
+        if float(bb_map.get("strength.attack_speed") or 0.0) > 0.0:
+            altar_buff_aspd = min(200.0, float(bb_map["strength.attack_speed"]))
+        if float(bb_map.get("strength.move_speed") or 0.0) > 0.0:
+            altar_buff_move_speed = min(2.0, float(bb_map["strength.move_speed"]))
+        if "sotisp" in eid.lower() or ("강화를 받을 시" in ability_text and "추가로 1명의 목표" in ability_text):
+            altar_buff_extra_targets = 1
 
     # Phase 1 Shield stance (e.g., Patriot Marching Stance: shield.def=2.0 (+200% DEF), shield.magic_resistance=1.0)
     phase1_atk_bonus = 0.0
@@ -1312,6 +1382,8 @@ def _resolve_stage_enemy_entry(
     power_skill_init_cd = 0.0
     power_skill_range = 0.0
     power_skill_is_arts = False
+    power_skill_is_physical = False
+    power_skill_target_mode = "aggro"
     dot_skill_dps = 0.0
     dot_skill_duration = 0.0
     dot_skill_cooldown = 0.0
@@ -1447,8 +1519,13 @@ def _resolve_stage_enemy_entry(
                 power_skill_atk_scale = s_scale
                 power_skill_cooldown = cd
                 power_skill_init_cd = init_cd if init_cd > 0.0 else cd
-                power_skill_range = max(s_rad, 6.0 if "spear" in pkey else 0.0)
-                power_skill_is_arts = ("magic" in pkey) or ("magic_atk_scale" in s_bb) or deals_arts
+                is_patriot_spear = ("spear" in pkey) or ("가장 먼 곳의 고지대" in ability_text)
+                power_skill_target_mode = "farthest_ranged" if is_patriot_spear else "aggro"
+                power_skill_range = 99.0 if is_patriot_spear else max(s_rad, 0.0)
+                power_skill_is_physical = is_patriot_spear and ("물리 대미지" in ability_text or "magic" not in pkey)
+                power_skill_is_arts = (not power_skill_is_physical) and (
+                    ("magic" in pkey) or ("magic_atk_scale" in s_bb) or deals_arts
+                )
 
     # Extended authentic enemy attributes & talentBlackboard traits
     e_taunt = int(round(float(_extract_mval(attrs.get("tauntLevel"), 0) or 0)))
@@ -1486,9 +1563,19 @@ def _resolve_stage_enemy_entry(
 
     aura_dps = max(0.0, float(bb_map.get("periodic_damage.damage") or 0.0))
     aura_radius = max(0.0, float(bb_map.get("aura.range_radius") or (1.5 if aura_dps > 0.0 else 0.0)))
-    # Patriot Phase 2 burning aura (`immo_trigger[rage].interval` + `Immo[Rage]`)
+    # Patriot Phase 2 & Revive burning aura (`immo_trigger[rage].interval` + `Immo[Rage]` atk_scale=0.0521 -> ~125 True DPS)
     if aura_dps <= 0.0 and "immo_trigger[rage].interval" in bb_map:
-        aura_dps = max(60.0, e_atk * 0.25)
+        immo_iv = max(0.2, float(bb_map.get("immo_trigger[rage].interval") or 0.8))
+        immo_scale = 0.0
+        for sk in (merged.get("skills") or []):
+            if "immo[rage]" in str(sk.get("prefabKey") or "").lower():
+                for sb in sk.get("blackboard") or []:
+                    if str(sb.get("key") or "").lower() == "atk_scale":
+                        immo_scale = max(immo_scale, float(sb.get("value") or 0.0))
+        if immo_scale > 0.0:
+            aura_dps = max(40.0, e_atk * (1.0 + phase_revive_atk_bonus) * immo_scale / immo_iv)
+        else:
+            aura_dps = max(60.0, e_atk * 0.08)
         aura_radius = 1.6
     refraction_res = max(0.0, float(bb_map.get("refracting.magic_resistance") or 0.0))
     dmg_red = min(0.80, max(0.0, float(bb_map.get("weakness.damage_resistance") or 0.0)))
@@ -1630,12 +1717,15 @@ def _resolve_stage_enemy_entry(
         def_ignore_pct=round(def_ignore_pct, 3),
         res_ignore_flat=round(res_ignore_flat, 1),
         hit_count=hit_count,
+        phase1_hit_count=phase1_hit_count,
         aoe_skill_init_cd=round(aoe_skill_init_cd, 2),
         power_skill_atk_scale=round(power_skill_atk_scale, 3),
         power_skill_cooldown=round(power_skill_cooldown, 2),
         power_skill_init_cd=round(power_skill_init_cd, 2),
         power_skill_range=round(power_skill_range, 2),
         power_skill_is_arts=power_skill_is_arts,
+        power_skill_is_physical=power_skill_is_physical,
+        power_skill_target_mode=power_skill_target_mode,
         dot_skill_dps=round(dot_skill_dps, 1),
         dot_skill_duration=round(dot_skill_duration, 1),
         dot_skill_cooldown=round(dot_skill_cooldown, 2),
@@ -1648,9 +1738,20 @@ def _resolve_stage_enemy_entry(
         halfhp_res_bonus=round(halfhp_res_bonus, 3),
         phase2_hp_ratio=round(phase2_hp_ratio, 3),
         phase2_def_bonus=round(phase2_def_bonus, 3),
+        phase2_def_flat_bonus=round(phase2_def_flat_bonus, 1),
         phase2_res_bonus=round(phase2_res_bonus, 3),
         phase2_aspd_bonus=round(phase2_aspd_bonus, 1),
         phase2_move_speed_bonus=round(phase2_move_speed_bonus, 3),
+        phase2_bat_delta=round(phase2_bat_delta, 3),
+        phase2_range_radius=round(phase2_range_radius, 2),
+        aura_active_during_revive=aura_active_during_revive,
+        altar_buff_atk_pct=round(altar_buff_atk_pct, 3),
+        altar_buff_aspd=round(altar_buff_aspd, 1),
+        altar_buff_move_speed=round(altar_buff_move_speed, 3),
+        altar_buff_extra_targets=altar_buff_extra_targets,
+        altar_immune_and_arts=altar_immune_and_arts,
+        ally_enemy_atk_buff_pct=round(ally_enemy_atk_buff_pct, 3),
+        ally_enemy_def_buff_flat=round(ally_enemy_def_buff_flat, 1),
         bind_duration=round(bind_duration, 1),
         bind_cooldown=round(bind_cooldown, 1),
         bind_dps_scale=round(bind_dps_scale, 3),

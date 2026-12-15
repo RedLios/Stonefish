@@ -251,7 +251,7 @@ def optimize_placements_with_simulator(
             clear_variant_sigs.add(sig)
         return res
 
-    def _obj(res: BattleSimResult) -> tuple[int, int, int, int, int, int, float, float]:
+    def _obj(res: BattleSimResult) -> tuple[int, int, int, int, float, float, int, float, float]:
         return _sim_objective(res, last_spawn_t)
 
     def _is_clean_3star(res: BattleSimResult) -> bool:
