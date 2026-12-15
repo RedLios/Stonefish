@@ -1,8 +1,6 @@
 # Stonefish
 
-Stonefish는 비디오게임 **명일방주(Arknights)**의 오퍼레이터 성능·스테이지 구조·배치/편성 전술을 분석하고 제안하는 엔진입니다.
-
-> 현재 이 프로젝트는 활발히 개발 진행 중입니다. (개발 의도와 로드맵 메모는 [`to-all-contributors.md`](to-all-contributors.md)와 [`docs/design.md`](docs/design.md)를 참고하세요.)
+Stonefish는 비디오게임 **명일방주(Arknights)**의 오퍼레이터 성능·스테이지 구조·배치/편성 전술을 분석하고 제안하는 엔진을 목표로 개발중인 오픈소스 프로젝트입니다.
 
 ## 데이터 출처 및 감사
 
@@ -16,10 +14,9 @@ Stonefish는 비디오게임 **명일방주(Arknights)**의 오퍼레이터 성�
 
 ## 주요 기능
 
-- **오퍼레이터 · 로드아웃 · 전투 계산기**: (오퍼레이터 × 장착 스킬) 5축 독립 벡터 유사도, 1:1 스탯·DPS 비교, 평시/활성 스킬 사이클 및 소환물·함정·특수 메커니즘 계산
-- **육성 면/점 매칭 (Surface Lab)**: E0/E1/E2 레벨 × 신뢰도 곡면 거리 탐색 및 특정 육성 스펙 매칭
-- **전술 맵 뷰어 · 3D/2.5D 타일 렌더러 · 전투 시뮬레이터**: `level_*.json` 기반 절차적 타일/경로/기믹 시각화, 위험도 맵(Danger Zone), 실시간 전투 시뮬레이션 및 시뮬레이터 기반 배치·퇴각·스킬 타이밍 최적화
-- **트랜스포머 기반 편성 · 배치 · 시너지 추론**:
+- **오퍼레이터 · 로드아웃 · 전투 계산기**: (오퍼레이터 × 장착 스킬) 다중 차원 벡터 기반 유사도 판별, 1:1 스탯·DPS 비교
+- **맵 뷰어 · 3D/2.5D 타일 렌더러 · 전투 시뮬레이터**: 파싱된 인게임 데이터 기반 타일/경로/기믹 시각화, 실시간 전투 시뮬레이션 및 시뮬레이터 기반 배치·퇴각·스킬 타이밍 최적화
+- **트랜스포머 모델 기반 편성 · 배치 · 시너지 추론**:
   - `SquadSimplexTransformer` — 스테이지 물리 게이트 기반 편성 클리어 확률·불확실성 평가
   - `SynergyTransformer` — 3×3 / 4×3 맵 패턴 코드북 + 방향·거리·재능 연쇄 기반 다음 오퍼레이터 추론
   - `PlacementTransformer` — 시뮬레이터 자가 증류 기반 배치 위치·방향 추천
@@ -28,16 +25,20 @@ Stonefish는 비디오게임 **명일방주(Arknights)**의 오퍼레이터 성�
 - **클리어 기록 샤드 & MAA Copilot 입출력**: 제출자별 신뢰/격리 관리, SHA-256 검증 번들 교환, MAA Copilot JSON 가져오기/내보내기, 스테이지 단위 교차검증 스코어보드
 - **선택형 AutoPlay 애드온 (`addons/autoplay/`)**: 기본 본체(`src/`)는 100% 읽기 전용 **Safe Core**로 동작하며, 에뮬레이터(ADB) 제어 코드는 [`addons/autoplay/`](addons/autoplay/README.md)로 완전히 분리되어 있습니다.
 
+
+- 학습용 데이터 제공을 흔쾌히 승인해주신 MaaAssistantArknights/Zoot-plus 프로젝트에 다시 한 번 감사의 말씀을 드립니다!
+
 ---
 
 ## GUI 구성 및 전환 안내
 
 현재 Stonefish는 **Web / Electron 통합 GUI**로의 전환을 진행하고 있습니다.
+PyQt5 데스크톱 GUI가 프로젝트 내에 존재하나, Deprecated될 예정입니다.
 
 | 인터페이스 | 상태 | 설명 | 실행 방법 |
 |---|---|---|---|
-| **Web / Electron 통합 GUI** (`frontend/` + `src/api/`) | **메인 (권장)** | 8개 통합 탭(전술 맵·시뮬, 시너지 랩, 오퍼·전투 계산기, 육성 면/점, 통합전략 IS2~6, 라이브 모니터, 로스터, 클리어 기록·Copilot)을 제공하는 단일 앱 | `run_web_gui.bat` 또는 `npm run electron:start` |
-| **PyQt5 데스크톱 GUI** (`src/legacy_qt/`) | **레거시 (전환 중 · 추후 Deprecated 예정)** | 모든 기능의 Web/Electron GUI 이식이 완료되기 전까지 임시 유지되며, 이식 완료 후 단계적으로 제거(Deprecated)될 예정입니다 | `run_gui.bat`, `run_map_viewer.bat`, `run_live_monitor.bat` |
+| **Web / Electron 통합 GUI** (`frontend/` + `src/api_server.py`) | **메인 (권장)** | 8개 통합 탭(전술 맵·시뮬, 시너지 랩, 오퍼·전투 계산기, 육성 면/점, 통합전략 IS2~6, 라이브 모니터, 로스터, 클리어 기록·Copilot)을 제공하는 단일 앱 | `run_web_gui.bat` 또는 `npm run electron:start` |
+| **PyQt5 데스크톱 GUI** (`src/gui.py`, `src/map_viewer_app.py`, `src/live_monitor_app.py`) | **레거시 (전환 중 · 추후 Deprecated 예정)** | 모든 기능의 Web/Electron GUI 이식이 완료되기 전까지 임시 유지되며, 이식 완료 후 단계적으로 제거(Deprecated)될 예정입니다 | `run_gui.bat`, `run_map_viewer.bat`, `run_live_monitor.bat` |
 
 ---
 
@@ -50,15 +51,20 @@ Stonefish-main/
 ├── artifacts/                      # 전처리된 오퍼레이터·로드아웃 벡터, 이름 맵, 패턴 코드북, 스코어보드
 ├── records/                        # 클리어 기록 샤드, 배치 데이터셋, 모델 체크포인트 (개인 로스터는 .gitignore)
 ├── src/
-│   ├── main.py                     # 통합 CLI 진입점
-│   ├── core/                       # config, sync, models, parser, ranges, operator_names, unit_icons, roster, geometry, text_search
-│   ├── operators/                  # combat, skill_overrides, loadout, vectorizer, similarity, surface
-│   ├── sim/                        # stage, danger_zone, map_patterns, battle_sim(_models/_optimizer), action_plan
-│   ├── ml/                         # squad/synergy/placement_transformer, active_learner, recommender, experiment_mutator, evaluation, clear_records, copilot
-│   ├── roguelike/                  # roguelike, roguelike_copilot (통합전략 IS2~6 스케일링·유물·모집 코파일럿)
-│   ├── vision/                     # live_monitor, roster_scanner, battle_tracker, battle_vision, ocr_backend, portrait_matcher, skill_matcher
-│   ├── api/                        # api_server, api_http, api_serializers (Web/Electron용 로컬 Safe REST API)
-│   └── legacy_qt/                  # [레거시·Deprecated 예정] PyQt5 데스크톱 GUI 전체 (gui*.py, map_viewer_*.py, live_monitor_app.py, app_icon.py)
+│   ├── sync.py / config.py         # 커밋 SHA 고정 선택 다운로드 및 다중 서버(kr/cn/en/jp/tw) 전환
+│   ├── models.py / parser.py       # Pydantic 표준 스키마 및 원본 JSON 어댑터
+│   ├── combat.py / skill_overrides.py # 명일방주 피해 공식, 5종 스킬 사이클, 소환물·함정·고유 메커니즘
+│   ├── loadout.py / vectorizer.py / similarity.py / surface.py # 5축 로드아웃 벡터·유사도·육성 면/점 엔진
+│   ├── stage.py / danger_zone.py / map_patterns.py # 스테이지·기믹·위험도 맵·3×3/4×3 패턴 코드북
+│   ├── battle_sim.py               # 실시간 전투 시뮬레이터 및 배치/퇴각/스킬 타이밍 최적화
+│   ├── active_learner.py / recommender.py / evaluation.py # 최소 스펙 탐색, 추천기, 교차검증 스코어보드
+│   ├── squad_transformer.py / synergy_transformer.py / placement_transformer.py # 편성·시너지·배치 트랜스포머
+│   ├── roguelike.py / roguelike_copilot.py # 통합전략(IS2~6) 스케일링·유물 집계·드래프트 코파일럿
+│   ├── clear_records.py / copilot.py / roster.py # 클리어 기록 샤드·신뢰 관리·MAA Copilot·로스터 저장소
+│   ├── live_monitor.py / roster_scanner.py / battle_vision.py / ocr_backend.py # 읽기 전용 화면 모니터·OCR·스캐너
+│   ├── api_server.py               # Web / Electron GUI용 로컬 Safe REST API 서버 (stdlib ThreadingHTTPServer)
+│   ├── gui*.py / map_viewer_*.py / live_monitor_app.py # [레거시·Deprecated 예정] PyQt5 데스크톱 GUI
+│   └── main.py                     # 통합 CLI 진입점
 ├── frontend/                       # React + TypeScript + Vite + Electron 통합 GUI (Safe Crystal UI)
 ├── addons/autoplay/                # [선택 애드온] ADB 기반 에뮬레이터 자동 실행기 (Safe Core와 완전 분리)
 ├── docs/                           # 설계 문서 (design.md, emulator-autoplay-design.md, test-triage.md)
@@ -82,7 +88,7 @@ pip install -r requirements.txt
 
 ### 2. 게임 데이터 동기화 및 아티팩트 빌드
 
-외부 레포지토리를 통째로 클론하지 않고, `gamedata.lock.json`에 고정된 커밋 SHA 기준으로 필요한 JSON 테이블만 선택 다운로드합니다. 기본 서버는 한국 서버(`kr`)이며 다중 서버 캐시 및 즉시 전환을 지원합니다.
+Stonefish는 가동을 위해 외부 레포지토리를 통째로 설치하지 않고, `gamedata.lock.json`에 고정된 커밋 SHA 기준으로 필요한 JSON 테이블만 선택 다운로드합니다. 기본 서버는 한국 서버(`kr`)이며 다중 서버 캐시 및 즉시 전환을 지원합니다.
 
 ```bash
 # 고정된 커밋 기준으로 게임 데이터 다운로드
