@@ -379,6 +379,31 @@ function tracePoly(ctx: CanvasRenderingContext2D, pts: Pt[]) {
   ctx.closePath();
 }
 
+function traceGroundCircle(
+  ctx: CanvasRenderingContext2D,
+  cam: MapCamera3D,
+  colF: number,
+  rowF: number,
+  z: number,
+  radiusTiles: number,
+  segs = 40
+): number {
+  const pts: Pt[] = [];
+  let topY = Infinity;
+  for (let k = 0; k < segs; k++) {
+    const theta = (Math.PI * 2 * k) / segs;
+    const pt = cam.tilePt(
+      colF + Math.cos(theta) * radiusTiles,
+      rowF + Math.sin(theta) * radiusTiles,
+      z
+    );
+    pts.push(pt);
+    if (pt[1] < topY) topY = pt[1];
+  }
+  tracePoly(ctx, pts);
+  return topY;
+}
+
 function drawLine(ctx: CanvasRenderingContext2D, a: Pt, b: Pt) {
   ctx.beginPath();
   ctx.moveTo(a[0], a[1]);
@@ -1777,11 +1802,15 @@ function interpolateSimFrames(f0: SimFrame, f1: SimFrame | null, rawAlpha: numbe
     }
   }
 
-  // 4) Gently expand shockwave blasts across the keyframe interval
-  const blasts: SimFrameBlast[] = (f0.blasts || []).map((b) => ({
-    ...b,
-    radius: b.radius * (0.90 + 0.16 * alpha),
-  }));
+  // 4) Gently expand circular shockwaves; keep tile-locked (diamond/square) blast extents fixed
+  const blasts: SimFrameBlast[] = (f0.blasts || []).map((b) =>
+    b.shape === "diamond" || b.shape === "square"
+      ? { ...b }
+      : {
+          ...b,
+          radius: b.radius * (0.90 + 0.16 * alpha),
+        }
+  );
 
   return {
     time_sec: lerpNum(f0.time_sec, f1.time_sec, alpha),
@@ -2128,10 +2157,8 @@ function drawLiveBattleLayer(
     }
 
     if (kind === "enemy_spear") {
-      const dstPt = cam.tilePt(proj.to_col + 0.5, proj.to_row + 0.5, proj.to_z + 0.02);
-      const pulseR = 14 + (1 - u) * 14;
-      ctx.beginPath();
-      ctx.ellipse(dstPt[0], dstPt[1], pulseR, pulseR * 0.6, 0, 0, Math.PI * 2);
+      const pulseTiles = (14 + (1 - u) * 14) / Math.max(1, cam.approxCellPx);
+      traceGroundCircle(ctx, cam, proj.to_col + 0.5, proj.to_row + 0.5, proj.to_z + 0.02, pulseTiles, 32);
       ctx.strokeStyle = "rgba(244,63,94,0.85)";
       ctx.lineWidth = 2.0;
       ctx.stroke();
@@ -2281,24 +2308,63 @@ function drawLiveBattleLayer(
     ctx.restore();
   }
 
-  // 4) Live blast / shockwave / spear strike rings
+  // 4) Live blast / shockwave / spear strike rings (tile-grid for diamond/square, projected circle otherwise)
+  const minBlastRadTiles = 18 / Math.max(1, cam.approxCellPx);
   for (const b of simFrame.blasts || []) {
-    const bp = cam.tilePt(b.col + 0.5, b.row + 0.5, 0.12);
-    const rx = Math.max(18, b.radius * cam.approxCellPx);
-    const ry = rx * (cam.pitchDeg < 88 ? 0.62 : 1.0);
+    const shape = b.shape || "circle";
+    const fillStyle = b.is_arts ? "rgba(168,85,247,0.22)" : "rgba(251,146,60,0.25)";
+    const strokeStyle = b.is_arts ? "#c084fc" : "#fb923c";
     ctx.save();
-    ctx.beginPath();
-    ctx.ellipse(bp[0], bp[1], rx, ry, 0, 0, Math.PI * 2);
-    ctx.fillStyle = b.is_arts ? "rgba(168,85,247,0.18)" : "rgba(251,146,60,0.22)";
-    ctx.strokeStyle = b.is_arts ? "#c084fc" : "#fb923c";
-    ctx.lineWidth = 2.2;
-    ctx.fill();
-    ctx.stroke();
-    if (b.actor) {
-      ctx.fillStyle = b.is_arts ? "#e9d5ff" : "#fed7aa";
-      ctx.font = "800 10px 'Malgun Gothic', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(b.actor, bp[0], bp[1] - ry - 4);
+    ctx.fillStyle = fillStyle;
+    ctx.strokeStyle = strokeStyle;
+
+    if (shape === "diamond" || shape === "square") {
+      const cr = Math.round(b.row);
+      const cc = Math.round(b.col);
+      const span = Math.max(1, Math.round(b.radius));
+      let topY = Infinity;
+      ctx.lineWidth = 1.6;
+      for (let dr = -span; dr <= span; dr++) {
+        for (let dc = -span; dc <= span; dc++) {
+          if (shape === "diamond" && Math.abs(dr) + Math.abs(dc) > span) continue;
+          const r = cr + dr;
+          const c = cc + dc;
+          if (r < 0 || r >= cam.rows || c < 0 || c >= cam.cols) continue;
+          const tz = (elevCache.get(`${r},${c}`) || 0) + 0.04;
+          const quad = cam.tileQuad(c, r, tz, 0.035);
+          for (const pt of quad) {
+            if (pt[1] < topY) topY = pt[1];
+          }
+          tracePoly(ctx, quad);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+      if (b.actor && topY < Infinity) {
+        const ir = Math.max(0, Math.min(cam.rows - 1, cr));
+        const ic = Math.max(0, Math.min(cam.cols - 1, cc));
+        const bp = cam.tilePt(cc + 0.5, cr + 0.5, (elevCache.get(`${ir},${ic}`) || 0) + 0.08);
+        ctx.fillStyle = b.is_arts ? "#e9d5ff" : "#fed7aa";
+        ctx.font = "800 10px 'Malgun Gothic', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(b.actor, bp[0], topY - 4);
+      }
+    } else {
+      const ir = Math.max(0, Math.min(cam.rows - 1, Math.round(b.row)));
+      const ic = Math.max(0, Math.min(cam.cols - 1, Math.round(b.col)));
+      const bz = (elevCache.get(`${ir},${ic}`) || 0) + 0.08;
+      const radTiles = Math.max(minBlastRadTiles, b.radius);
+      const bp = cam.tilePt(b.col + 0.5, b.row + 0.5, bz);
+      const topY = traceGroundCircle(ctx, cam, b.col + 0.5, b.row + 0.5, bz, radTiles, 40);
+      ctx.lineWidth = 2.2;
+      ctx.fill();
+      ctx.stroke();
+      if (b.actor) {
+        ctx.fillStyle = b.is_arts ? "#e9d5ff" : "#fed7aa";
+        ctx.font = "800 10px 'Malgun Gothic', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(b.actor, bp[0], topY - 4);
+      }
     }
     ctx.restore();
   }

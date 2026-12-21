@@ -267,6 +267,7 @@ class SimFrameBlast:
     radius: float
     is_arts: bool
     actor: str
+    shape: str = "circle"  # "circle" | "diamond" | "square"
 
 
 @dataclass(frozen=True)

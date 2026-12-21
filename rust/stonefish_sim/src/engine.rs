@@ -2499,6 +2499,7 @@ impl SimWorld {
                     radius: (rad_b * 100.0).round() / 100.0,
                     is_arts: false,
                     actor: label_b,
+                    shape: "circle",
                 },
             ));
         }
@@ -4380,6 +4381,7 @@ impl SimWorld {
                                     radius: 2.0,
                                     is_arts: true,
                                     actor: "오리지늄 제단".to_string(),
+                                    shape: "diamond",
                                 },
                             ));
                         }
@@ -4447,13 +4449,14 @@ impl SimWorld {
                                 SimFrameBlastOut {
                                     col: d_col as f64,
                                     row: d_row as f64,
-                                    radius: 1.5,
+                                    radius: 1.0,
                                     is_arts: true,
                                     actor: if kind == DeviceKind::Mine {
                                         "방해지뢰".to_string()
                                     } else {
                                         "폭탄".to_string()
                                     },
+                                    shape: "square",
                                 },
                             ));
                         }
@@ -4580,6 +4583,7 @@ impl SimWorld {
                     radius: 2.65,
                     is_arts: false,
                     actor: "런디니움 부성포".to_string(),
+                    shape: "circle",
                 },
             ));
         }
@@ -5668,6 +5672,7 @@ impl SimWorld {
                                 radius: a_spec.ally_splash_radius.clamp(0.7, 2.2),
                                 is_arts: cur_dmg_t == DamageType::Arts,
                                 actor: String::new(),
+                                shape: "circle",
                             },
                         ));
                     }
@@ -6438,6 +6443,7 @@ impl SimWorld {
                                             radius: 0.95,
                                             is_arts: false,
                                             actor: sp_name.clone(),
+                                            shape: "circle",
                                         },
                                     ));
                                 }
@@ -6559,6 +6565,7 @@ impl SimWorld {
                                 radius: sp_splash.clamp(0.6, 2.0),
                                 is_arts: e_dmg_t == DamageType::Arts,
                                 actor: String::new(),
+                                shape: "circle",
                             },
                         ));
                     }

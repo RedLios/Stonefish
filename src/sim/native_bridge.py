@@ -1095,6 +1095,7 @@ def _native_res_to_battle_sim_result(
                             radius=float(b["radius"]),
                             is_arts=bool(b["is_arts"]),
                             actor=str(b["actor"]),
+                            shape=str(b.get("shape") or "circle"),
                         )
                         for b in fr.get("blasts") or ()
                     ),

@@ -1645,6 +1645,7 @@ pub struct SimFrameBlastOut {
     pub radius: f64,
     pub is_arts: bool,
     pub actor: String,
+    pub shape: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]

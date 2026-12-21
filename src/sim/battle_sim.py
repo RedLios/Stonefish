@@ -6558,9 +6558,10 @@ def simulate_stage_battle(
                             SimFrameBlast(
                                 col=float(dev.col),
                                 row=float(dev.row),
-                                radius=2.1,
+                                radius=2.0,
                                 is_arts=True,
                                 actor="오리지늄 제단",
+                                shape="diamond",
                             ),
                         )
                     )
@@ -6618,9 +6619,10 @@ def simulate_stage_battle(
                             SimFrameBlast(
                                 col=float(dev.col),
                                 row=float(dev.row),
-                                radius=1.65,
+                                radius=1.0,
                                 is_arts=False,
-                                actor="방해지뢰",
+                                actor="방해지뢰" if dev.device_id == "trap_012_mine" else "폭탄",
+                                shape="square",
                             ),
                         )
                     )

@@ -580,6 +580,7 @@ export interface SimFrameBlast {
   radius: number;
   is_arts: boolean;
   actor: string;
+  shape?: "circle" | "diamond" | "square";
 }
 
 export interface SimFrameProjectile {

@@ -88,6 +88,7 @@ def serialize_sim_result(res: Any, *, max_frames: int = 640) -> dict[str, Any]:
                         "radius": round(float(b.radius), 2),
                         "is_arts": bool(b.is_arts),
                         "actor": b.actor,
+                        "shape": str(getattr(b, "shape", "circle") or "circle"),
                     }
                     for b in fr.blasts
                 ],
