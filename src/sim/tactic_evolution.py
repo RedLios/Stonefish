@@ -40,13 +40,27 @@ from src.sim.danger_zone import score_enemy_threat_weight
 from src.sim.stage import HAZARD_TILE_KEYS, StageProfile, StageRepository
 
 
-SKILL_TIMING_OPTIONS: tuple[str, ...] = ("AUTO", "HOLD_FOR_BOSS", "HOLD_FOR_WAVE")
+SKILL_TIMING_OPTIONS: tuple[str, ...] = ("AUTO", "IMMEDIATE", "HOLD_FOR_BOSS", "WAIT_BOSS_P2", "HOLD_FOR_WAVE")
 RETREAT_POLICY_OPTIONS: tuple[str, ...] = ("KEEP", "RETREAT_AFTER_SKILL")
+MINE_DELAY_OPTIONS: tuple[float, ...] = (0.0, 15.0, 35.0, 60.0, 90.0, 125.0, 160.0)
+REDEPLOY_TIME_OPTIONS: tuple[float, ...] = (45.0, 75.0, 110.0, 145.0)
+
+_SKILL_TIMING_TO_ENGINE: dict[str, str] = {
+    "AUTO": "auto",
+    "IMMEDIATE": "immediate",
+    "HOLD_FOR_BOSS": "save_high_threat",
+    "WAIT_BOSS_P2": "wait_boss_p2",
+    "HOLD_FOR_WAVE": "save_emergency",
+}
+_RETREAT_POLICY_TO_ENGINE: dict[str, str] = {
+    "KEEP": "keep",
+    "RETREAT_AFTER_SKILL": "after_skill",
+}
 
 
 @dataclass(frozen=True)
 class UnitGene:
-    """Mutable tactical gene for one operator (or one of its tokens/summons)."""
+    """Mutable tactical gene for one operator, token/summon, or timed stage mine."""
 
     slot_idx: int  # Index into the operator/token template list
     row: int
@@ -54,11 +68,16 @@ class UnitGene:
     direction: int  # 0=RIGHT, 1=DOWN, 2=LEFT, 3=UP
     skill_timing: str = "AUTO"
     retreat_policy: str = "KEEP"
+    mine_delay_sec: float = 0.0
+    redeploy_row: int = -1
+    redeploy_col: int = -1
+    redeploy_dir: int = 0
+    redeploy_at_sec: float = 0.0
 
 
 @dataclass(frozen=True)
 class PlacementGenome:
-    """Complete chromosome representing a full squad layout, deploy order & timings."""
+    """Complete chromosome representing a full squad layout, deploy order, relocations & timings."""
 
     genes: tuple[UnitGene, ...]  # Parallel to template list
     deploy_order: tuple[int, ...]  # Permutation of non-token template indices
@@ -67,7 +86,19 @@ class PlacementGenome:
         return (
             self.deploy_order,
             tuple(
-                (g.slot_idx, g.row, g.col, g.direction, g.skill_timing, g.retreat_policy)
+                (
+                    g.slot_idx,
+                    g.row,
+                    g.col,
+                    g.direction,
+                    g.skill_timing,
+                    g.retreat_policy,
+                    g.mine_delay_sec,
+                    g.redeploy_row,
+                    g.redeploy_col,
+                    g.redeploy_dir,
+                    g.redeploy_at_sec,
+                )
                 for g in self.genes
             ),
         )
@@ -140,6 +171,8 @@ class DiscoveredClearVariant:
     sim_result: BattleSimResult
     retreat_policies: dict[tuple[int, int], str] = field(default_factory=dict)
     skill_timings: dict[tuple[int, int], str] = field(default_factory=dict)
+    redeploy_specs: dict[tuple[int, int], dict[str, Any]] = field(default_factory=dict)
+    mine_timings: dict[tuple[int, int], tuple[float, int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -150,6 +183,8 @@ class EvolutionaryPlacementResult:
     sim_result: BattleSimResult
     retreat_policies: dict[tuple[int, int], str] = field(default_factory=dict)
     skill_timings: dict[tuple[int, int], str] = field(default_factory=dict)
+    redeploy_specs: dict[tuple[int, int], dict[str, Any]] = field(default_factory=dict)
+    mine_timings: dict[tuple[int, int], tuple[float, int]] = field(default_factory=dict)
     sim_dt: float = 0.20
     discovered_clears: list[DiscoveredClearVariant] = field(default_factory=list)
     generations_run: int = 0
@@ -491,8 +526,9 @@ def _build_templates(
         route_melee = [rc for rc in mine_legal if enemy_route_tiles and rc in enemy_route_tiles]
         mine_safe = tuple(route_melee) if route_melee else _safe_subset(mine_legal)
         for card_id, total_cnt in card_counts.items():
-            # Cap evolved mine slots to 6 (each gene can also toggle off to (-1,-1)) to keep DP & search efficient
-            n_slots = min(6, max(1, total_cnt))
+            # Allow up to all 15 mines for low-op clears (<=4 ops, e.g. 7-18 2-op!) or 10 for full squads
+            max_mine_cap = 15 if len(loadouts) <= 4 else 10
+            n_slots = min(max_mine_cap, max(1, total_cnt))
             card_label = "방해지뢰" if card_id == "trap_012_mine" else "폭탄"
             card_lo = make_stage_card_hint(card_id, 0, 0, token_name=card_label).loadout
             for ci in range(n_slots):
@@ -578,7 +614,14 @@ def _random_genome(
                     continue
                 rc = rng.choice(free)
                 occupied.add(rc)
-                genes[tpl.slot_idx] = UnitGene(slot_idx=tpl.slot_idx, row=rc[0], col=rc[1], direction=0)
+                m_delay = rng.choice(MINE_DELAY_OPTIONS) if rng.random() < 0.45 else 0.0
+                genes[tpl.slot_idx] = UnitGene(
+                    slot_idx=tpl.slot_idx,
+                    row=rc[0],
+                    col=rc[1],
+                    direction=0,
+                    mine_delay_sec=m_delay,
+                )
                 continue
             owner_g = genes[tpl.owner_slot_idx] if (tpl.is_token and tpl.owner_slot_idx is not None) else None
             allowed = _token_allowed_tiles(tpl, owner_g, rows, cols)
@@ -694,25 +737,53 @@ def _mutate_genome(
         new_retreat = g.retreat_policy
 
         if tpl.is_stage_card:
-            # Stage gimmick mine/bomb mutation: toggle on/off or relocate along enemy ground route tiles
+            # Stage gimmick mine/bomb mutation: toggle on/off, relocate along route, or tune deploy delay
+            new_delay = g.mine_delay_sec
             if g.row < 0 or g.col < 0:
                 new_rc = _pick_any_tile(tpl, (-1, -1), occ)
-            elif roll < 0.20:
+                new_delay = rng.choice(MINE_DELAY_OPTIONS) if rng.random() < 0.5 else 0.0
+            elif roll < 0.18:
                 new_rc = (-1, -1)
-            elif local_only and roll < 0.65:
+                new_delay = 0.0
+            elif roll < 0.45:
+                new_delay = rng.choice(MINE_DELAY_OPTIONS)
+            elif local_only and roll < 0.75:
                 new_rc = _pick_neighbor_tile(tpl, (g.row, g.col), 2, occ)
+                if rng.random() < 0.35:
+                    new_delay = rng.choice(MINE_DELAY_OPTIONS)
             else:
                 new_rc = _pick_any_tile(tpl, (g.row, g.col), occ)
-            genes[slot_idx] = UnitGene(slot_idx=slot_idx, row=new_rc[0], col=new_rc[1], direction=0)
+                if rng.random() < 0.45:
+                    new_delay = rng.choice(MINE_DELAY_OPTIONS)
+            genes[slot_idx] = UnitGene(
+                slot_idx=slot_idx,
+                row=new_rc[0],
+                col=new_rc[1],
+                direction=0,
+                mine_delay_sec=new_delay,
+            )
             return
 
+        new_r_row = g.redeploy_row
+        new_r_col = g.redeploy_col
+        new_r_dir = g.redeploy_dir
+        new_r_sec = g.redeploy_at_sec
+
         if local_only:
-            if roll < 0.45:
+            if roll < 0.42:
                 new_rc = _pick_neighbor_tile(tpl, (g.row, g.col), 2, occ)
                 if rng.random() < 0.35:
                     new_dir = rng.randrange(4)
-            elif roll < 0.78:
+            elif roll < 0.72:
                 new_dir = (g.direction + rng.choice((1, 2, 3))) % 4
+            elif not tpl.is_token and roll < 0.86:
+                if new_r_row >= 0 and rng.random() < 0.35:
+                    new_r_row, new_r_col, new_r_dir, new_r_sec = -1, -1, 0, 0.0
+                else:
+                    r_rc = _pick_any_tile(tpl, new_rc, set())
+                    new_r_row, new_r_col = r_rc
+                    new_r_dir = rng.randrange(4)
+                    new_r_sec = rng.choice(REDEPLOY_TIME_OPTIONS)
             else:
                 if not tpl.is_token:
                     new_timing = rng.choice(SKILL_TIMING_OPTIONS)
@@ -721,14 +792,22 @@ def _mutate_genome(
                 else:
                     new_rc = _pick_neighbor_tile(tpl, (g.row, g.col), 3, occ)
         else:
-            if roll < 0.75:
+            if roll < 0.70:
                 new_rc = _pick_any_tile(tpl, (g.row, g.col), occ)
                 new_dir = rng.randrange(4)
             else:
                 new_rc = _pick_neighbor_tile(tpl, (g.row, g.col), 3, occ)
                 new_dir = (g.direction + rng.choice((1, 2, 3))) % 4
-            if not tpl.is_token and rng.random() < 0.25:
+            if not tpl.is_token and rng.random() < 0.30:
                 new_timing = rng.choice(SKILL_TIMING_OPTIONS)
+            if not tpl.is_token and rng.random() < 0.18:
+                if new_r_row >= 0 and rng.random() < 0.45:
+                    new_r_row, new_r_col, new_r_dir, new_r_sec = -1, -1, 0, 0.0
+                else:
+                    r_rc = _pick_any_tile(tpl, new_rc, set())
+                    new_r_row, new_r_col = r_rc
+                    new_r_dir = rng.randrange(4)
+                    new_r_sec = rng.choice(REDEPLOY_TIME_OPTIONS)
             if tpl.allow_retreat_mutation and rng.random() < 0.25:
                 new_retreat = rng.choice(RETREAT_POLICY_OPTIONS)
 
@@ -739,6 +818,10 @@ def _mutate_genome(
             direction=new_dir,
             skill_timing=new_timing,
             retreat_policy=new_retreat,
+            redeploy_row=new_r_row,
+            redeploy_col=new_r_col,
+            redeploy_dir=new_r_dir,
+            redeploy_at_sec=new_r_sec,
         )
 
     if mutable_slots:
@@ -790,6 +873,11 @@ def _mutate_genome(
                         direction=g.direction,
                         skill_timing=g.skill_timing,
                         retreat_policy=g.retreat_policy,
+                        mine_delay_sec=g.mine_delay_sec,
+                        redeploy_row=g.redeploy_row,
+                        redeploy_col=g.redeploy_col,
+                        redeploy_dir=g.redeploy_dir,
+                        redeploy_at_sec=g.redeploy_at_sec,
                     )
             used_rcs.add(rc)
 
@@ -801,11 +889,21 @@ def _decode_genome(
     genome: PlacementGenome,
     templates: Sequence[_UnitTemplate],
     roster: UserRoster | None,
-) -> tuple[list[TilePlacementHint], dict[tuple[int, int], str], dict[tuple[int, int], str]]:
-    """Convert a `PlacementGenome` into ordered `TilePlacementHint`s + timing/retreat maps."""
+) -> tuple[
+    list[TilePlacementHint],
+    dict[tuple[int, int], str],
+    dict[tuple[int, int], str],
+    dict[tuple[int, int], dict[str, Any]],
+    dict[tuple[int, int], tuple[float, int]],
+]:
+    """Convert a `PlacementGenome` into ordered `TilePlacementHint`s + timing/retreat/redeploy/mine maps."""
     hints: list[TilePlacementHint] = []
     skill_timings: dict[tuple[int, int], str] = {}
     retreat_policies: dict[tuple[int, int], str] = {}
+    redeploy_specs: dict[tuple[int, int], dict[str, Any]] = {}
+    mine_timings: dict[tuple[int, int], tuple[float, int]] = {}
+    rows_n = len(stage.tile_grid)
+    cols_n = len(stage.tile_grid[0]) if rows_n else 0
 
     tokens_by_owner: dict[int, list[_UnitTemplate]] = {}
     for tpl in templates:
@@ -841,13 +939,26 @@ def _decode_genome(
             )
         hints.append(h)
         if g.skill_timing != "AUTO":
-            skill_timings[(g.row, g.col)] = g.skill_timing
+            skill_timings[(g.row, g.col)] = _SKILL_TIMING_TO_ENGINE.get(g.skill_timing, g.skill_timing.lower())
         if g.retreat_policy != "KEEP":
-            retreat_policies[(g.row, g.col)] = g.retreat_policy
+            retreat_policies[(g.row, g.col)] = _RETREAT_POLICY_TO_ENGINE.get(g.retreat_policy, g.retreat_policy.lower())
+        if g.redeploy_row >= 0 and g.redeploy_col >= 0 and g.redeploy_at_sec > 0.0:
+            b_off, s_off, _, _ = get_loadout_range_offsets(tpl.loadout)
+            nb_cells = project_range_to_grid(g.redeploy_row, g.redeploy_col, g.redeploy_dir, b_off, rows_n, cols_n) or [
+                (g.redeploy_row, g.redeploy_col)
+            ]
+            ns_cells = project_range_to_grid(g.redeploy_row, g.redeploy_col, g.redeploy_dir, s_off, rows_n, cols_n) or nb_cells
+            redeploy_specs[(g.row, g.col)] = {
+                "trigger_time_sec": float(g.redeploy_at_sec),
+                "trigger_kills": 0,
+                "new_row": int(g.redeploy_row),
+                "new_col": int(g.redeploy_col),
+                "new_direction": int(g.redeploy_dir),
+                "new_base_cells": [[int(r), int(c)] for (r, c) in nb_cells],
+                "new_skill_cells": [[int(r), int(c)] for (r, c) in ns_cells],
+            }
 
         # Place owner's tokens strictly after owner
-        rows_n = len(stage.tile_grid)
-        cols_n = len(stage.tile_grid[0]) if rows_n else 0
         for tok_tpl in tokens_by_owner.get(main_idx, ()):
             tg = genome.genes[tok_tpl.slot_idx]
             tok_cells = tuple(
@@ -897,8 +1008,10 @@ def _decode_genome(
                     token_name=c_tpl.token_name,
                 )
             )
+            if cg.mine_delay_sec > 0.0:
+                mine_timings[crc] = (float(cg.mine_delay_sec), 0)
 
-    return hints, skill_timings, retreat_policies
+    return hints, skill_timings, retreat_policies, redeploy_specs, mine_timings
 
 
 def assess_evolution_difficulty(
@@ -1139,7 +1252,7 @@ def evolve_placements_with_simulator(
         if cached is not None:
             total_cache_hits += 1
             return cached[0], cached[1], True
-        hints, sk_map, ret_map = _decode_genome(stage, genome, templates, eff_roster)
+        hints, sk_map, ret_map, redep_map, mine_t_map = _decode_genome(stage, genome, templates, eff_roster)
         res = simulate_stage_battle(
             stage,
             hints,
@@ -1149,6 +1262,8 @@ def evolve_placements_with_simulator(
             respect_input_order=True,
             retreat_policies=ret_map or None,
             skill_timings=sk_map or None,
+            redeploy_specs=redep_map or None,
+            mine_timings=mine_t_map or None,
             dt=eval_dt,
             snapshot_interval=9999.0,
             _schedule=schedule,
@@ -1203,17 +1318,15 @@ def evolve_placements_with_simulator(
         # Evaluate all uncached genomes in this generation (batched in Rust rayon when available!)
         if native_enabled:
             uncached_sigs: list[tuple[Any, ...]] = []
-            uncached_batches: list[
-                tuple[list[TilePlacementHint], dict[tuple[int, int], str] | None, dict[tuple[int, int], str] | None]
-            ] = []
+            uncached_batches: list[tuple[Any, ...]] = []
             seen_batch: set[tuple[Any, ...]] = set()
             for genome in population:
                 sig = genome.signature()
                 if sig not in eval_cache and sig not in seen_batch:
                     seen_batch.add(sig)
-                    hints, sk_map, ret_map = _decode_genome(stage, genome, templates, eff_roster)
+                    hints, sk_map, ret_map, redep_map, mine_t_map = _decode_genome(stage, genome, templates, eff_roster)
                     uncached_sigs.append(sig)
-                    uncached_batches.append((hints, sk_map or None, ret_map or None))
+                    uncached_batches.append((hints, sk_map or None, ret_map or None, redep_map or None, mine_t_map or None))
             if uncached_batches:
                 batch_results = simulate_batch_native(
                     stage,
@@ -1394,10 +1507,12 @@ def evolve_placements_with_simulator(
         list[TilePlacementHint],
         dict[tuple[int, int], str],
         dict[tuple[int, int], str],
+        dict[tuple[int, int], dict[str, Any]],
+        dict[tuple[int, int], tuple[float, int]],
         BattleSimResult,
         float,
     ]:
-        c_hints, c_sk, c_ret = _decode_genome(stage, genome, templates, eff_roster)
+        c_hints, c_sk, c_ret, c_redep, c_mine_t = _decode_genome(stage, genome, templates, eff_roster)
         sim_20 = simulate_stage_battle(
             stage,
             c_hints,
@@ -1407,8 +1522,10 @@ def evolve_placements_with_simulator(
             respect_input_order=True,
             retreat_policies=c_ret or None,
             skill_timings=c_sk or None,
+            redeploy_specs=c_redep or None,
+            mine_timings=c_mine_t or None,
             dt=0.20,
-            snapshot_interval=0.6,
+            snapshot_interval=0.25,
             _schedule=schedule,
         )
         # If evaluation ran at a different dt (e.g. 0.25) and dt=0.20 lost the clear/3★,
@@ -1429,13 +1546,15 @@ def evolve_placements_with_simulator(
                 respect_input_order=True,
                 retreat_policies=c_ret or None,
                 skill_timings=c_sk or None,
+                redeploy_specs=c_redep or None,
+                mine_timings=c_mine_t or None,
                 dt=float(eval_dt),
-                snapshot_interval=0.6,
+                snapshot_interval=0.25,
                 _schedule=schedule,
             )
             if _evolution_fitness(sim_exact, last_spawn_t) > _evolution_fitness(sim_20, last_spawn_t):
-                return c_hints, c_sk, c_ret, sim_exact, float(eval_dt)
-        return c_hints, c_sk, c_ret, sim_20, 0.20
+                return c_hints, c_sk, c_ret, c_redep, c_mine_t, sim_exact, float(eval_dt)
+        return c_hints, c_sk, c_ret, c_redep, c_mine_t, sim_20, 0.20
 
     max_clear_variants = 5
     discovered_clears: list[DiscoveredClearVariant] = []
@@ -1474,12 +1593,14 @@ def evolve_placements_with_simulator(
                 BattleSimResult,
                 dict[tuple[int, int], str],
                 dict[tuple[int, int], str],
+                dict[tuple[int, int], dict[str, Any]],
+                dict[tuple[int, int], tuple[float, int]],
             ]
         ] = []
         for _fit_h, disc_gen, g_h, eval_r in selected_hof:
-            c_hints, c_sk, c_ret, c_sim, c_dt = _replay_genome_for_playback(g_h, eval_r)
+            c_hints, c_sk, c_ret, c_redep, c_mine_t, c_sim, c_dt = _replay_genome_for_playback(g_h, eval_r)
             if c_sim.cleared:
-                verified_rows.append((disc_gen, c_dt, c_hints, c_sim, c_ret, c_sk))
+                verified_rows.append((disc_gen, c_dt, c_hints, c_sim, c_ret, c_sk, c_redep, c_mine_t))
 
         # Prefer clean 3★ clears, standard 0.20s dt when tied on stars/deaths, then highest score
         verified_rows.sort(
@@ -1502,6 +1623,8 @@ def evolve_placements_with_simulator(
                 sim_result=row[3],
                 retreat_policies=row[4],
                 skill_timings=row[5],
+                redeploy_specs=row[6],
+                mine_timings=row[7],
             )
             for idx, row in enumerate(verified_rows)
         ]
@@ -1512,9 +1635,11 @@ def evolve_placements_with_simulator(
         final_sim = winner.sim_result
         final_ret = winner.retreat_policies
         final_sk = winner.skill_timings
+        final_redep = winner.redeploy_specs
+        final_mine_t = winner.mine_timings
         final_dt = winner.sim_dt
     else:
-        final_hints, final_sk, final_ret, final_sim, final_dt = _replay_genome_for_playback(
+        final_hints, final_sk, final_ret, final_redep, final_mine_t, final_sim, final_dt = _replay_genome_for_playback(
             best_genome, best_res
         )
 
@@ -1554,6 +1679,8 @@ def evolve_placements_with_simulator(
         sim_result=final_sim,
         retreat_policies=final_ret,
         skill_timings=final_sk,
+        redeploy_specs=final_redep,
+        mine_timings=final_mine_t,
         sim_dt=round(float(final_dt), 3),
         discovered_clears=discovered_clears,
         generations_run=len(history),

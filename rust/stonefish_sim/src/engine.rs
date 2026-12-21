@@ -175,6 +175,7 @@ pub struct AllyState {
     pub targets_override: i32,
     pub atk_mult_override: f64,
     pub def_mult_override: f64,
+    pub relocated_once: bool,
 }
 
 impl AllyState {
@@ -287,6 +288,7 @@ impl AllyState {
             targets_override: 0,
             atk_mult_override: 1.0,
             def_mult_override: 1.0,
+            relocated_once: false,
         }
     }
 
@@ -550,7 +552,24 @@ pub struct SimWorld {
     buffs: TickBuffs,
     pub events: Vec<SimEventOut>,
     pub active_blasts: Vec<(f64, SimFrameBlastOut)>,
+    active_projectiles: Vec<ActiveProjectile>,
+    next_proj_id: u32,
     pub frames: Vec<SimFrameOut>,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveProjectile {
+    id: u32,
+    start_t: f64,
+    dur: f64,
+    from_col: f64,
+    from_row: f64,
+    from_z: f64,
+    to_col: f64,
+    to_row: f64,
+    to_z: f64,
+    kind: &'static str,
+    skill_boost: bool,
 }
 
 impl SimWorld {
@@ -722,8 +741,53 @@ impl SimWorld {
             buffs,
             events: Vec::new(),
             active_blasts: Vec::new(),
+            active_projectiles: Vec::new(),
+            next_proj_id: 1,
             frames: Vec::new(),
         }
+    }
+
+    #[inline]
+    fn tile_z(&self, row: i32, col: i32) -> f64 {
+        if self.stage.cell(row, col).map_or(false, |cl| cl.is_highland) {
+            0.46
+        } else {
+            0.18
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn emit_projectile(
+        &mut self,
+        from_col: f64,
+        from_row: f64,
+        from_z: f64,
+        to_col: f64,
+        to_row: f64,
+        to_z: f64,
+        kind: &'static str,
+        dur: f64,
+        skill_boost: bool,
+    ) {
+        if !self.record_frames || self.active_projectiles.len() >= 80 {
+            return;
+        }
+        let pid = self.next_proj_id;
+        self.next_proj_id = self.next_proj_id.wrapping_add(1).max(1);
+        self.active_projectiles.push(ActiveProjectile {
+            id: pid,
+            start_t: self.t,
+            dur: dur.max(0.22),
+            from_col,
+            from_row,
+            from_z,
+            to_col,
+            to_row,
+            to_z,
+            kind,
+            skill_boost,
+        });
     }
 
     #[inline]
@@ -2774,7 +2838,9 @@ impl SimWorld {
                     .devices
                     .iter()
                     .any(|d| d.active && !d.triggered && d.row == card.row && d.col == card.col);
-                if self.dp >= card.cost + op_dp_reserve && !occ {
+                let time_ok = card.min_time_sec <= 0.0 || self.t >= card.min_time_sec - 1e-6;
+                let kill_ok = card.min_kills <= 0 || self.killed >= card.min_kills;
+                if time_ok && kill_ok && self.dp >= card.cost + op_dp_reserve && !occ {
                     self.dp -= card.cost;
                     self.devices.push(DeviceState {
                         kind: card.kind,
@@ -3869,8 +3935,41 @@ impl SimWorld {
     }
 
     fn run_heuristic_retreats(&mut self) {
+        let rows = self.stage.rows;
+        let cols = self.stage.cols;
         let n = self.allies.len();
         for uid in 0..n {
+            // Planned tactical relocation (e.g., retreat after early wave & redeploy to Boss Phase 2 tile!)
+            let reloc_spec = if self.allies[uid].deployed && !self.allies[uid].relocated_once {
+                self.allies[uid].spec.redeploy.clone()
+            } else {
+                None
+            };
+            if let Some(rd) = reloc_spec {
+                let trig_t = rd.trigger_time_sec > 0.0 && self.t >= rd.trigger_time_sec - 1e-6;
+                let trig_k = rd.trigger_kills > 0 && self.killed >= rd.trigger_kills;
+                if trig_t || trig_k {
+                    self.dismiss_unit(uid, true, "전술 재배치 이동");
+                    let u = &mut self.allies[uid];
+                    u.relocated_once = true;
+                    u.row = rd.new_row;
+                    u.col = rd.new_col;
+                    u.direction = rd.new_direction;
+                    u.orig_row = rd.new_row;
+                    u.orig_col = rd.new_col;
+                    if !rd.new_base_cells.is_empty() {
+                        let bm = GridMask::from_cells(rows, cols, &rd.new_base_cells);
+                        u.orig_base_mask = bm.clone();
+                        u.base_mask = bm;
+                    }
+                    if !rd.new_skill_cells.is_empty() {
+                        let sm = GridMask::from_cells(rows, cols, &rd.new_skill_cells);
+                        u.orig_skill_mask = sm.clone();
+                        u.skill_mask = sm;
+                    }
+                    continue;
+                }
+            }
             let (deployed, is_trap, is_token, policy, on_field, has_cast, sk_act, blk_empty, is_fr, dp_hit, dur, is_vg, low_hp) = {
                 let a = &self.allies[uid];
                 (
@@ -4145,6 +4244,29 @@ impl SimWorld {
         if timing == SkillTiming::Immediate {
             return true;
         }
+        if timing == SkillTiming::WaitBossP2 {
+            // Hold burst skill specifically until a phase-revive boss enters Phase 2 in range
+            // (or fire normally once no phase-revive boss remains alive/pending).
+            let any_p1_boss_left = self.live_eids.iter().any(|&eid| {
+                let e = &self.enemies[eid];
+                let esp = &self.stage.enemy_specs[e.spec_idx];
+                esp.level_type == LevelType::Boss && esp.has_phase_revive && !e.revived_once
+            }) || self.stage.spawns[self.next_spawn_idx..].iter().any(|sp| {
+                let esp = &self.stage.enemy_specs[sp.enemy_spec_idx];
+                esp.level_type == LevelType::Boss && esp.has_phase_revive
+            });
+            let p2_boss_in_range = in_sk.iter().any(|&eid| {
+                let e = &self.enemies[eid];
+                let esp = &self.stage.enemy_specs[e.spec_idx];
+                esp.level_type == LevelType::Boss && (!esp.has_phase_revive || (e.revived_once && e.revive_invuln <= 0.0))
+            });
+            if p2_boss_in_range {
+                return true;
+            }
+            if any_p1_boss_left {
+                return false;
+            }
+        }
         let is_def_skill = !a.spec.is_ranged
             && (a.spec.active_def > a.spec.base_def * 1.15
                 || a.spec.skill_dmg_reduction > 0.0
@@ -4292,6 +4414,7 @@ impl SimWorld {
                         let e = &self.enemies[eid];
                         e.alive
                             && !e.invisible
+                            && e.revive_invuln <= 0.0
                             && self.stage.enemy_specs[e.spec_idx].motion != MotionMode::Fly
                             && (e.col - d_col as f64).hypot(e.row - d_row as f64) <= 0.95
                     });
@@ -4300,9 +4423,13 @@ impl SimWorld {
                         let mut hit_cnt = 0;
                         for &eid in &live_copy {
                             if self.enemies[eid].alive
+                                && self.enemies[eid].revive_invuln <= 0.0
                                 && (self.enemies[eid].col - d_col as f64).hypot(self.enemies[eid].row - d_row as f64) <= 1.65
                             {
                                 hit_cnt += 1;
+                                // Authentic Arknights: Fragile (+50%) applies to subsequent mine True damage (2000 -> 3000)!
+                                let frag_mult = 1.0 + self.enemies[eid].fragile_pct;
+                                self.damage_enemy(eid, 2000.0 * frag_mult, DamageType::True, None);
                                 if kind == DeviceKind::Mine {
                                     let em = &mut self.enemies[eid];
                                     em.fragile_pct = em.fragile_pct.max(0.50);
@@ -4312,7 +4439,6 @@ impl SimWorld {
                                     em.def_shred_pct = em.def_shred_pct.max(0.50);
                                     em.shred_left = em.shred_left.max(10.0);
                                 }
-                                self.damage_enemy(eid, 2000.0, DamageType::True, None);
                             }
                         }
                         if self.record_frames {
@@ -5290,6 +5416,23 @@ impl SimWorld {
                             }
                             (tgt.row as f64, tgt.col as f64)
                         };
+                        if self.record_frames {
+                            let a_r = self.allies[uid].row;
+                            let a_c = self.allies[uid].col;
+                            let fz = self.tile_z(a_r, a_c);
+                            let tz = self.tile_z(tgt_r as i32, tgt_c as i32);
+                            self.emit_projectile(
+                                a_c as f64,
+                                a_r as f64,
+                                fz,
+                                tgt_c,
+                                tgt_r,
+                                tz,
+                                "ally_heal",
+                                0.44,
+                                use_active,
+                            );
+                        }
                         if use_active && h_cnt_sc > 0.0 {
                             hc_events.push((tgt_r, tgt_c, heal_amt * h_cnt_sc));
                         }
@@ -5492,6 +5635,44 @@ impl SimWorld {
             let a_col = self.allies[uid].col as f64;
             let a_row = self.allies[uid].row as f64;
             let a_spec = self.allies[uid].spec.clone();
+
+            if self.record_frames && !hit_targets.is_empty() {
+                let fz = self.tile_z(self.allies[uid].row, self.allies[uid].col);
+                let is_splash_shot = a_spec.ally_splash_radius > 0.25;
+                let max_vis = if is_splash_shot { 1 } else { 4 };
+                for &teid in hit_targets.iter().take(max_vis) {
+                    let tc = self.enemies[teid].col;
+                    let tr = self.enemies[teid].row;
+                    let e_fly = self.stage.enemy_specs[self.enemies[teid].spec_idx].motion == MotionMode::Fly;
+                    let tz = if e_fly { 0.58 } else { 0.14 };
+                    let dist = (tc - a_col).hypot(tr - a_row);
+                    let (p_kind, p_dur) = if is_splash_shot {
+                        ("ally_splash", (0.46 + dist * 0.045).min(0.70))
+                    } else if dist <= 1.15 && !e_fly {
+                        ("ally_melee", 0.28)
+                    } else {
+                        let k = match cur_dmg_t {
+                            DamageType::True => "ally_true",
+                            DamageType::Arts => "ally_arts",
+                            _ => "ally_phys",
+                        };
+                        (k, (0.34 + dist * 0.05).min(0.64))
+                    };
+                    self.emit_projectile(a_col, a_row, fz, tc, tr, tz, p_kind, p_dur, use_active);
+                    if is_splash_shot && (use_active || a_spec.ally_splash_radius >= 1.0) {
+                        self.active_blasts.push((
+                            self.t + 0.36,
+                            SimFrameBlastOut {
+                                col: (tc * 100.0).round() / 100.0,
+                                row: (tr * 100.0).round() / 100.0,
+                                radius: a_spec.ally_splash_radius.clamp(0.7, 2.2),
+                                is_arts: cur_dmg_t == DamageType::Arts,
+                                actor: String::new(),
+                            },
+                        ));
+                    }
+                }
+            }
 
             for (t_idx, &teid) in hit_targets.iter().enumerate() {
                 let is_fly = self.stage.enemy_specs[self.enemies[teid].spec_idx].motion == MotionMode::Fly;
@@ -6233,6 +6414,34 @@ impl SimWorld {
                             let is_spear = sp.power_skill_target_mode == PowerTargetMode::FarthestRanged;
                             let sp_name = sp.name.clone();
                             self.apply_damage_to_ally(p_uid, spear_dmg, p_dt, Some(eid), def_ign, res_ign, e_ep_per_hit, e_ep_type, false);
+                            if self.record_frames {
+                                let tgt_c = self.allies[p_uid].col as f64;
+                                let tgt_r = self.allies[p_uid].row as f64;
+                                let tz = self.tile_z(self.allies[p_uid].row, self.allies[p_uid].col);
+                                self.emit_projectile(
+                                    ec,
+                                    er,
+                                    0.24,
+                                    tgt_c,
+                                    tgt_r,
+                                    tz,
+                                    if is_spear { "enemy_spear" } else if p_dt == DamageType::Arts { "enemy_arts" } else { "enemy_phys" },
+                                    if is_spear { 0.72 } else { 0.44 },
+                                    true,
+                                );
+                                if is_spear {
+                                    self.active_blasts.push((
+                                        self.t + 0.65,
+                                        SimFrameBlastOut {
+                                            col: tgt_c,
+                                            row: tgt_r,
+                                            radius: 0.95,
+                                            is_arts: false,
+                                            actor: sp_name.clone(),
+                                        },
+                                    ));
+                                }
+                            }
                             if is_spear && self.record_events && self.events.len() < 80 {
                                 let tgt_al = &self.allies[p_uid];
                                 self.events.push(SimEventOut {
@@ -6317,6 +6526,44 @@ impl SimWorld {
                 let sil_off = self.enemies[eid].silenced_left <= 0.0;
                 let rng_rad_sp = sp.range_radius;
 
+                if self.record_frames {
+                    let e_fly = sp.motion == MotionMode::Fly;
+                    let ez = if e_fly { 0.56 } else { 0.16 };
+                    let p_targets: &[usize] = if is_ranged_shot && sp_splash > 0.0 {
+                        &target_allies[..1]
+                    } else {
+                        &target_allies[..target_allies.len().min(3)]
+                    };
+                    for &auid in p_targets {
+                        let tc = self.allies[auid].col as f64;
+                        let tr = self.allies[auid].row as f64;
+                        let tz = self.tile_z(self.allies[auid].row, self.allies[auid].col);
+                        let dist = (tc - ec).hypot(tr - er);
+                        let (ekind, edur) = if !is_ranged_shot && dist <= 1.2 {
+                            ("enemy_melee", 0.26)
+                        } else if e_dmg_t == DamageType::Arts {
+                            ("enemy_arts", (0.36 + dist * 0.05).min(0.64))
+                        } else {
+                            ("enemy_phys", (0.36 + dist * 0.05).min(0.64))
+                        };
+                        self.emit_projectile(ec, er, ez, tc, tr, tz, ekind, edur, sp_splash > 0.0);
+                    }
+                    if is_ranged_shot && sp_splash > 0.0 {
+                        let pc = self.allies[prim].col as f64;
+                        let pr = self.allies[prim].row as f64;
+                        self.active_blasts.push((
+                            self.t + 0.40,
+                            SimFrameBlastOut {
+                                col: pc,
+                                row: pr,
+                                radius: sp_splash.clamp(0.6, 2.0),
+                                is_arts: e_dmg_t == DamageType::Arts,
+                                actor: String::new(),
+                            },
+                        ));
+                    }
+                }
+
                 if is_ranged_shot && sp_splash > 0.0 {
                     let sp_r = sp_splash + 0.08;
                     let pc = self.allies[prim].col as f64;
@@ -6388,12 +6635,13 @@ impl SimWorld {
         let cols = self.stage.cols;
 
         let mut fr_e: Vec<SimFrameEnemyOut> = Vec::new();
-        for e in &self.enemies {
+        for (eid, e) in self.enemies.iter().enumerate() {
             if !e.alive || e.invisible {
                 continue;
             }
             let sp = &self.stage.enemy_specs[e.spec_idx];
             fr_e.push(SimFrameEnemyOut {
+                uid: eid as i32,
                 col: (e.col * 100.0).round() / 100.0,
                 row: (e.row * 100.0).round() / 100.0,
                 hp_ratio: ((e.hp / e.max_hp.max(1.0)).clamp(0.0, 1.0) * 100.0).round() / 100.0,
@@ -6541,6 +6789,31 @@ impl SimWorld {
         self.active_blasts.retain(|(exp_t, _)| *exp_t >= cur_t - 1e-6);
         let cur_blasts: Vec<SimFrameBlastOut> = self.active_blasts.iter().map(|(_, b)| b.clone()).collect();
 
+        self.active_projectiles.retain(|p| cur_t <= p.start_t + p.dur + 0.06);
+        let cur_projectiles: Vec<SimFrameProjectileOut> = self
+            .active_projectiles
+            .iter()
+            .take(48)
+            .map(|p| {
+                let raw_u = (cur_t - p.start_t) / p.dur;
+                // Offset slightly above 0 on the spawn frame so the bolt is already leaving the muzzle
+                let prog = (raw_u * 0.90 + 0.10).clamp(0.08, 1.0);
+                SimFrameProjectileOut {
+                    id: p.id,
+                    from_col: (p.from_col * 100.0).round() / 100.0,
+                    from_row: (p.from_row * 100.0).round() / 100.0,
+                    from_z: (p.from_z * 100.0).round() / 100.0,
+                    to_col: (p.to_col * 100.0).round() / 100.0,
+                    to_row: (p.to_row * 100.0).round() / 100.0,
+                    to_z: (p.to_z * 100.0).round() / 100.0,
+                    progress: (prog * 100.0).round() / 100.0,
+                    dur: (p.dur * 100.0).round() / 100.0,
+                    kind: p.kind.to_string(),
+                    skill_boost: p.skill_boost,
+                }
+            })
+            .collect();
+
         let mut cur_cds: Vec<(String, f64)> = self
             .allies
             .iter()
@@ -6629,6 +6902,7 @@ impl SimWorld {
             next_deploy_cost,
             retreat_count: self.retreats,
             blasts: cur_blasts,
+            projectiles: cur_projectiles,
             cooldowns: cur_cds,
             danger_cells,
         });

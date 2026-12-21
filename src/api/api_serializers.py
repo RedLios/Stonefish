@@ -7,7 +7,7 @@ from typing import Any
 from src.ml.active_learner import TilePlacementHint
 
 
-def serialize_sim_result(res: Any, *, max_frames: int = 160) -> dict[str, Any]:
+def serialize_sim_result(res: Any, *, max_frames: int = 640) -> dict[str, Any]:
     """Serialize a `BattleSimResult` into a compact JSON-ready dictionary."""
     frames = list(res.frames or ())
     stride = max(1, len(frames) // max(1, max_frames)) if len(frames) > max_frames else 1
@@ -49,6 +49,8 @@ def serialize_sim_result(res: Any, *, max_frames: int = 160) -> dict[str, Any]:
                 "deploy_limit": int(fr.deploy_limit),
                 "enemies": [
                     {
+                        "uid": int(getattr(e, "uid", -1)),
+                        "enemy_id": str(getattr(e, "enemy_id", "") or ""),
                         "col": round(float(e.col), 2),
                         "row": round(float(e.row), 2),
                         "hp_ratio": round(float(e.hp_ratio), 3),
@@ -65,11 +67,17 @@ def serialize_sim_result(res: Any, *, max_frames: int = 160) -> dict[str, Any]:
                         "row": int(a.row),
                         "hp_ratio": round(float(a.hp_ratio), 3),
                         "skill_active": bool(a.skill_active),
+                        "has_skill": bool(getattr(a, "has_skill", not a.is_token)),
                         "sp_ratio": round(float(a.sp_ratio), 3),
                         "sp_ready": bool(a.sp_ready),
+                        "skill_ratio": round(float(getattr(a, "skill_ratio", 0.0)), 3),
+                        "ammo_left": int(getattr(a, "ammo_left", 0)),
+                        "ammo_max": int(getattr(a, "ammo_max", 0)),
+                        "is_infinite_active": bool(getattr(a, "is_infinite_active", False)),
                         "is_token": bool(a.is_token),
                         "label": a.label,
                         "direction": int(a.direction),
+                        "icon_id": str(getattr(a, "icon_id", "") or ""),
                     }
                     for a in fr.allies
                 ],
@@ -82,6 +90,22 @@ def serialize_sim_result(res: Any, *, max_frames: int = 160) -> dict[str, Any]:
                         "actor": b.actor,
                     }
                     for b in fr.blasts
+                ],
+                "projectiles": [
+                    {
+                        "id": int(getattr(p, "id", 0)),
+                        "from_col": round(float(p.from_col), 2),
+                        "from_row": round(float(p.from_row), 2),
+                        "from_z": round(float(p.from_z), 2),
+                        "to_col": round(float(p.to_col), 2),
+                        "to_row": round(float(p.to_row), 2),
+                        "to_z": round(float(p.to_z), 2),
+                        "progress": round(float(p.progress), 2),
+                        "dur": round(float(getattr(p, "dur", 0.40)), 2),
+                        "kind": str(p.kind),
+                        "skill_boost": bool(p.skill_boost),
+                    }
+                    for p in getattr(fr, "projectiles", ()) or ()
                 ],
             }
             for fr in sampled

@@ -1804,8 +1804,11 @@ def _build_ally_unit(
     eff_hit_count = 1 if no_skill_forced else max(1, int(act.hit_count))
     bb_lv_override: dict[str, float] | None = None
 
-    # Apply exact `skill_table.json` level override (e.g. Lv.1..7 on predefined tutorial/story stages!)
-    if spec.skill_level is not None and sk is not None:
+    # Apply exact `skill_table.json` level override ONLY when skill_level is below max (e.g. Lv.1..7
+    # on predefined tutorial/story stages); at max skill level (M3=10, or 7 for <=3★), keep
+    # `evaluate_loadout_cycle`'s exact parsed multipliers (e.g. Wiš'adel S3 `attack@atk_scale_3=2.2`).
+    max_sk_lv = 10 if op.rarity >= 4 else 7
+    if spec.skill_level is not None and spec.skill_level < max_sk_lv and sk is not None:
         lv_data = _lookup_skill_level_data(sk.skill_id, spec.skill_level)
         if lv_data is not None:
             sp_d = lv_data.get("spData") or {}
@@ -1835,9 +1838,13 @@ def _build_ally_unit(
                     heal_sc = (1.0 + heal_sc * min(4.0, hot_dur)) if ("초당" in (sk.description or "") and hot_dur > 0.0) else 1.0
                 a_atk = max(b_atk * 0.5, b_atk * (1.0 + max(-0.5, atk_pct)) * heal_sc)
             else:
-                atk_sc_raw = float(bb_lv.get("attack@atk_scale", 0.0))
-                if atk_sc_raw <= 0.0:
-                    atk_sc_raw = float(bb_lv.get("atk_scale", 1.0))
+                atk_sc_raw = float(
+                    bb_lv.get("attack@atk_scale_3")
+                    or bb_lv.get("attack@atk_scale_2")
+                    or bb_lv.get("attack@atk_scale")
+                    or bb_lv.get("atk_scale")
+                    or 1.0
+                )
                 atk_sc = atk_sc_raw if atk_sc_raw > 0.0 else 1.0
                 lib_m = (1.0 + 2.0 * max(1.0, float(bb_lv.get("trait_up", 1.0)))) if op.sub_profession_id == "librator" else 1.0
                 a_atk = max(b_atk * 0.5, b_atk * lib_m * (1.0 + max(-0.5, atk_pct)) * atk_sc)
@@ -3354,6 +3361,8 @@ def simulate_stage_battle(
     retreat_policies: dict[tuple[int, int], str] | None = None,
     skill_timings: dict[tuple[int, int], str] | None = None,
     redeploy_targets: dict[tuple[int, int], TilePlacementHint] | None = None,
+    redeploy_specs: dict[tuple[int, int], dict[str, Any]] | None = None,
+    mine_timings: dict[tuple[int, int], tuple[float, int]] | None = None,
     pre_deployed_rcs: set[tuple[int, int]] | None = None,
     dt: float = 0.20,
     snapshot_interval: float = 0.60,
@@ -3375,6 +3384,8 @@ def simulate_stage_battle(
                 respect_input_order=respect_input_order,
                 retreat_policies=retreat_policies,
                 skill_timings=skill_timings,
+                redeploy_specs=redeploy_specs,
+                mine_timings=mine_timings,
                 pre_deployed_rcs=pre_deployed_rcs,
                 dt=dt,
                 snapshot_interval=snapshot_interval,

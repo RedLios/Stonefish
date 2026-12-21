@@ -30,6 +30,7 @@ from src.sim.battle_sim_models import (
     SimFrameAlly,
     SimFrameBlast,
     SimFrameEnemy,
+    SimFrameProjectile,
     SimFrameSnapshot,
     StageBattleSchedule,
     StageRuneModifiers,
@@ -823,6 +824,7 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "anchor_impact_radius": float(u.anchor_impact_radius),
         "excluded": bool(excluded),
         "auto_spawn": _serialize_auto_spawn(u),
+        "redeploy": None,
     }
 
 
@@ -836,6 +838,8 @@ def compile_episode_json(
     respect_input_order: bool = False,
     retreat_policies: dict[tuple[int, int], str] | None = None,
     skill_timings: dict[tuple[int, int], str] | None = None,
+    redeploy_specs: dict[tuple[int, int], dict[str, Any]] | None = None,
+    mine_timings: dict[tuple[int, int], tuple[float, int]] | None = None,
     pre_deployed_rcs: set[tuple[int, int]] | None = None,
     dt: float = 0.20,
     snapshot_interval: float = 9999.0,
@@ -859,6 +863,8 @@ def compile_episode_json(
     card_devices: list[dict[str, Any]] = []
     pol_map = retreat_policies or {}
     sk_map = skill_timings or {}
+    redep_map = redeploy_specs or {}
+    mine_t_map = mine_timings or {}
 
     for hint in placements:
         h_cid = hint.loadout.operator.char_id
@@ -866,6 +872,7 @@ def compile_episode_json(
             stock_left = stage_card_stock.get(h_cid, 0)
             if stock_left > 0 and 0 <= hint.row < rows and 0 <= hint.col < cols:
                 stage_card_stock[h_cid] = stock_left - 1
+                m_min_t, m_min_k = mine_t_map.get((hint.row, hint.col), (0.0, 0))
                 card_devices.append(
                     {
                         "kind": _device_kind_str(h_cid),
@@ -874,6 +881,8 @@ def compile_episode_json(
                         "col": int(hint.col),
                         "cost": 5.0,
                         "arm_sec": 25.0 if h_cid == "trap_012_mine" else 0.0,
+                        "min_time_sec": float(m_min_t),
+                        "min_kills": int(m_min_k),
                     }
                 )
             continue
@@ -911,7 +920,7 @@ def compile_episode_json(
         if pol in ("auto", "keep", "swap_out", "after_skill", "lane_clear"):
             unit.retreat_policy = pol
         sk_tm = sk_map.get(rc_key, "auto")
-        if sk_tm in ("auto", "immediate", "save_high_threat", "save_emergency"):
+        if sk_tm in ("auto", "immediate", "save_high_threat", "save_emergency", "wait_boss_p2"):
             unit.skill_timing = sk_tm
         allies.append(unit)
         if not hint.is_token:
@@ -958,8 +967,9 @@ def compile_episode_json(
                 used_t.add(tu.uid)
 
     pre_dep_set = set(pre_deployed_rcs or ())
-    allies_json = [
-        _serialize_ally(
+    allies_json = []
+    for u in allies:
+        aj = _serialize_ally(
             u,
             excluded=(
                 (not u.is_token)
@@ -970,8 +980,9 @@ def compile_episode_json(
             ),
             pre_deployed_override=((u.hint.row, u.hint.col) in pre_dep_set),
         )
-        for u in allies
-    ]
+        if not u.is_token and (u.hint.row, u.hint.col) in redep_map:
+            aj["redeploy"] = redep_map[(u.hint.row, u.hint.col)]
+        allies_json.append(aj)
     rec_frames = bool(0.0 < float(snapshot_interval) < 900.0)
     payload = {
         "allies": allies_json,
@@ -1043,6 +1054,7 @@ def _native_res_to_battle_sim_result(
                             name=str(e["name"]),
                             is_reviving=bool(e["is_reviving"]),
                             enemy_id=str(e["enemy_id"]),
+                            uid=int(e.get("uid", -1)),
                         )
                         for e in fr.get("enemies") or ()
                     ),
@@ -1086,6 +1098,22 @@ def _native_res_to_battle_sim_result(
                         )
                         for b in fr.get("blasts") or ()
                     ),
+                    projectiles=tuple(
+                        SimFrameProjectile(
+                            from_col=float(p["from_col"]),
+                            from_row=float(p["from_row"]),
+                            from_z=float(p.get("from_z", 0.2)),
+                            to_col=float(p["to_col"]),
+                            to_row=float(p["to_row"]),
+                            to_z=float(p.get("to_z", 0.14)),
+                            progress=float(p["progress"]),
+                            kind=str(p["kind"]),
+                            skill_boost=bool(p.get("skill_boost", False)),
+                            id=int(p.get("id", 0)),
+                            dur=float(p.get("dur", 0.40)),
+                        )
+                        for p in fr.get("projectiles") or ()
+                    ),
                     cooldowns=tuple((str(c[0]), float(c[1])) for c in fr.get("cooldowns") or ()),
                     danger_cells=tuple((int(d[0]), int(d[1]), float(d[2]), float(d[3])) for d in fr.get("danger_cells") or ()),
                 )
@@ -1125,6 +1153,8 @@ def simulate_stage_battle_native(
     respect_input_order: bool = False,
     retreat_policies: dict[tuple[int, int], str] | None = None,
     skill_timings: dict[tuple[int, int], str] | None = None,
+    redeploy_specs: dict[tuple[int, int], dict[str, Any]] | None = None,
+    mine_timings: dict[tuple[int, int], tuple[float, int]] | None = None,
     pre_deployed_rcs: set[tuple[int, int]] | None = None,
     dt: float = 0.20,
     snapshot_interval: float = 9999.0,
@@ -1148,6 +1178,8 @@ def simulate_stage_battle_native(
         respect_input_order=respect_input_order,
         retreat_policies=retreat_policies,
         skill_timings=skill_timings,
+        redeploy_specs=redeploy_specs,
+        mine_timings=mine_timings,
         pre_deployed_rcs=pre_deployed_rcs,
         dt=dt,
         snapshot_interval=snapshot_interval,
@@ -1158,7 +1190,7 @@ def simulate_stage_battle_native(
 
 def simulate_batch_native(
     stage: StageProfile,
-    batches: Sequence[tuple[Sequence[TilePlacementHint], dict[tuple[int, int], str] | None, dict[tuple[int, int], str] | None]],
+    batches: Sequence[tuple],
     *,
     level_json: dict[str, Any] | None = None,
     stage_repo: StageRepository | None = None,
@@ -1179,7 +1211,12 @@ def simulate_batch_native(
     )
     ep_jsons: list[str] = []
     labels_list: list[list[str]] = []
-    for pl, sk_map, ret_map in batches:
+    for item in batches:
+        pl = item[0]
+        sk_map = item[1] if len(item) > 1 else None
+        ret_map = item[2] if len(item) > 2 else None
+        redep_map = item[3] if len(item) > 3 else None
+        mine_t_map = item[4] if len(item) > 4 else None
         ej, lbs = compile_episode_json(
             stage,
             pl,
@@ -1189,6 +1226,8 @@ def simulate_batch_native(
             respect_input_order=respect_input_order,
             retreat_policies=ret_map,
             skill_timings=sk_map,
+            redeploy_specs=redep_map,
+            mine_timings=mine_t_map,
             dt=dt,
         )
         ep_jsons.append(ej)

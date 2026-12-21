@@ -1357,6 +1357,8 @@ class StonefishApiService:
         respect_order = bool(payload.get("respect_input_order", False))
         raw_sk = payload.get("skill_timings") or {}
         raw_ret = payload.get("retreat_policies") or {}
+        raw_redep = payload.get("redeploy_specs") or {}
+        raw_mine_t = payload.get("mine_timings") or {}
         skill_timings: dict[tuple[int, int], str] = {}
         if isinstance(raw_sk, dict):
             for k, v in raw_sk.items():
@@ -1375,6 +1377,30 @@ class StonefishApiService:
                         retreat_policies[(int(parts[0]), int(parts[1]))] = str(v).strip()
                     except ValueError:
                         pass
+        redeploy_specs: dict[tuple[int, int], dict[str, Any]] = {}
+        if isinstance(raw_redep, dict):
+            for k, v in raw_redep.items():
+                parts = str(k).split(",")
+                if len(parts) == 2 and isinstance(v, dict):
+                    try:
+                        redeploy_specs[(int(parts[0]), int(parts[1]))] = dict(v)
+                    except ValueError:
+                        pass
+        mine_timings: dict[tuple[int, int], tuple[float, int]] = {}
+        if isinstance(raw_mine_t, dict):
+            for k, v in raw_mine_t.items():
+                parts = str(k).split(",")
+                if len(parts) == 2:
+                    try:
+                        if isinstance(v, (list, tuple)) and len(v) >= 2:
+                            mine_timings[(int(parts[0]), int(parts[1]))] = (
+                                max(0.0, float(v[0])),
+                                max(0, int(v[1])),
+                            )
+                        else:
+                            mine_timings[(int(parts[0]), int(parts[1]))] = (max(0.0, float(v)), 0)
+                    except (TypeError, ValueError):
+                        pass
         raw_dt = payload.get("dt")
         sim_dt = 0.20
         if raw_dt is not None:
@@ -1391,7 +1417,10 @@ class StonefishApiService:
             respect_input_order=respect_order,
             skill_timings=skill_timings or None,
             retreat_policies=retreat_policies or None,
+            redeploy_specs=redeploy_specs or None,
+            mine_timings=mine_timings or None,
             dt=sim_dt,
+            snapshot_interval=0.25,
         )
         return _serialize_sim_result(res)
 
@@ -1470,10 +1499,10 @@ class StonefishApiService:
         pop_size = max(10, min(200, int(payload.get("population_size") or 100)))
         elite_cnt = max(2, min(pop_size, int(payload.get("elite_count") or 10)))
         offspring = max(1, min(20, int(payload.get("offspring_per_elite") or 9)))
-        max_gens = max(1, min(15, int(payload.get("max_generations") or 8)))
+        max_gens = max(1, min(80, int(payload.get("max_generations") or 20)))
         maximize_clears = bool(payload.get("maximize_clears", True))
         target_clear_ratio = max(0.10, min(1.0, float(payload.get("target_clear_ratio") or 0.70)))
-        plateau_patience = max(1, min(5, int(payload.get("plateau_patience") or 2)))
+        plateau_patience = max(1, min(12, int(payload.get("plateau_patience") or 4)))
         polish_gens = max(0, min(3, int(payload.get("polish_generations_after_3star", 0))))
         seed = int(payload.get("seed") or 42)
         challenge = bool(payload.get("challenge_mode", False))
@@ -1534,6 +1563,11 @@ class StonefishApiService:
             ),
             "skill_timings": {f"{r},{c}": v for (r, c), v in evo.skill_timings.items()},
             "retreat_policies": {f"{r},{c}": v for (r, c), v in evo.retreat_policies.items()},
+            "redeploy_specs": {f"{r},{c}": v for (r, c), v in evo.redeploy_specs.items()},
+            "mine_timings": {
+                f"{r},{c}": round(float(v[0] if isinstance(v, (tuple, list)) else v), 1)
+                for (r, c), v in evo.mine_timings.items()
+            },
             "sim_dt": evo.sim_dt,
             "discovered_clears": [
                 {
@@ -1542,6 +1576,11 @@ class StonefishApiService:
                     "sim_dt": dc.sim_dt,
                     "skill_timings": {f"{r},{c}": v for (r, c), v in dc.skill_timings.items()},
                     "retreat_policies": {f"{r},{c}": v for (r, c), v in dc.retreat_policies.items()},
+                    "redeploy_specs": {f"{r},{c}": v for (r, c), v in dc.redeploy_specs.items()},
+                    "mine_timings": {
+                        f"{r},{c}": round(float(v[0] if isinstance(v, (tuple, list)) else v), 1)
+                        for (r, c), v in dc.mine_timings.items()
+                    },
                     "placements": [_serialize_placement_hint(p) for p in dc.placements],
                     "sim": _serialize_sim_result(dc.sim_result),
                 }

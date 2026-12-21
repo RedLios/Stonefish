@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
   type ActiveLearningQueryItem,
@@ -11,6 +11,7 @@ import {
   type OperatorItem,
   type PatternOnlyResponse,
   type PlacementHint,
+  type RedeploySpec,
   type SimplexGateEval,
   type StageDetailResponse,
   type StageEnemyDetail,
@@ -166,11 +167,15 @@ export const MapViewerView: React.FC<Props> = ({
   const [activeEvoClearIdx, setActiveEvoClearIdx] = useState(0);
   const [simSkillTimings, setSimSkillTimings] = useState<Record<string, string>>({});
   const [simRetreatPolicies, setSimRetreatPolicies] = useState<Record<string, string>>({});
+  const [simRedeploySpecs, setSimRedeploySpecs] = useState<Record<string, RedeploySpec>>({});
+  const [simMineTimings, setSimMineTimings] = useState<Record<string, number>>({});
+  const [evoMaxGens, setEvoMaxGens] = useState<number>(35);
   const [simDt, setSimDt] = useState<number | undefined>(undefined);
   const [simFrameIdx, setSimFrameIdx] = useState(0);
   const [simPlaying, setSimPlaying] = useState(false);
   const [simSpeed, setSimSpeed] = useState(1);
   const [showSimEvents, setShowSimEvents] = useState(false);
+  const [showEvoDetails, setShowEvoDetails] = useState(true);
 
   // Enemy Handbook detail selection
   const [selectedEnemy, setSelectedEnemy] = useState<StageEnemyDetail | null>(null);
@@ -425,20 +430,13 @@ export const MapViewerView: React.FC<Props> = ({
     return () => clearTimeout(id);
   }, [reqOpSearch]);
 
-  useEffect(() => {
-    if (!simPlaying || !simResult || simResult.frames.length === 0) return;
-    const ms = Math.max(40, Math.round(180 / simSpeed));
-    const timer = setInterval(() => {
-      setSimFrameIdx((prev) => {
-        if (prev + 1 >= simResult.frames.length) {
-          setSimPlaying(false);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, ms);
-    return () => clearInterval(timer);
-  }, [simPlaying, simResult, simSpeed]);
+  const handleSimTimeTick = useCallback((idx: number) => {
+    setSimFrameIdx(idx);
+  }, []);
+
+  const handleSimPlaybackEnd = useCallback(() => {
+    setSimPlaying(false);
+  }, []);
 
   const tileCommentCounts = useMemo(() => {
     if (!detail) return {};
@@ -592,6 +590,8 @@ export const MapViewerView: React.FC<Props> = ({
       setSimResult(null);
       setSimSkillTimings({});
       setSimRetreatPolicies({});
+      setSimRedeploySpecs({});
+      setSimMineTimings({});
       setSimDt(undefined);
       setBanner({
         kind: "ok",
@@ -700,6 +700,8 @@ export const MapViewerView: React.FC<Props> = ({
       setEvoResult(null);
       setSimSkillTimings({});
       setSimRetreatPolicies({});
+      setSimRedeploySpecs({});
+      setSimMineTimings({});
       setSimDt(undefined);
       const simTag =
         res.sim_verified_stars >= 0
@@ -781,6 +783,8 @@ export const MapViewerView: React.FC<Props> = ({
       setEvoResult(null);
       setSimSkillTimings({});
       setSimRetreatPolicies({});
+      setSimRedeploySpecs({});
+      setSimMineTimings({});
       setSimDt(undefined);
       setBanner({ kind: "ok", text: res.summary_kr || "패턴 기반 편성 추론 완료" });
     } catch (e) {
@@ -802,6 +806,8 @@ export const MapViewerView: React.FC<Props> = ({
       setEvoResult(null);
       setSimSkillTimings({});
       setSimRetreatPolicies({});
+      setSimRedeploySpecs({});
+      setSimMineTimings({});
       setSimDt(undefined);
       setBanner({ kind: "ok", text: `${res.placements.length}개 배치 자동 추천 완료` });
     } catch (e) {
@@ -838,6 +844,8 @@ export const MapViewerView: React.FC<Props> = ({
       const res = await api.runBattleSim(detail.stage_id, payload, challengeMode, isOpts, true, {
         skill_timings: Object.keys(simSkillTimings).length > 0 ? simSkillTimings : undefined,
         retreat_policies: Object.keys(simRetreatPolicies).length > 0 ? simRetreatPolicies : undefined,
+        redeploy_specs: Object.keys(simRedeploySpecs).length > 0 ? simRedeploySpecs : undefined,
+        mine_timings: Object.keys(simMineTimings).length > 0 ? simMineTimings : undefined,
         dt: simDt,
       });
       setSimResult(res);
@@ -880,6 +888,8 @@ export const MapViewerView: React.FC<Props> = ({
       setEvoResult(null);
       setSimSkillTimings({});
       setSimRetreatPolicies({});
+      setSimRedeploySpecs({});
+      setSimMineTimings({});
       setSimDt(undefined);
       setSimResult(res.sim);
       setSimFrameIdx(0);
@@ -900,6 +910,8 @@ export const MapViewerView: React.FC<Props> = ({
     setPlacements(variant.placements);
     setSimSkillTimings(variant.skill_timings || {});
     setSimRetreatPolicies(variant.retreat_policies || {});
+    setSimRedeploySpecs(variant.redeploy_specs || {});
+    setSimMineTimings(variant.mine_timings || {});
     setSimDt(variant.sim_dt);
     setSimResult(variant.sim);
     setSimFrameIdx(0);
@@ -924,7 +936,12 @@ export const MapViewerView: React.FC<Props> = ({
       setBanner({ kind: "error", text: "먼저 진화 탐색할 편성(오퍼레이터)을 구성하세요." });
       return;
     }
-    setBusyMsg("진화 배치 탐색 & 난이도 판정 실행 중 (100개체 → 상위 10 × 9변이 · 최대 클리어 포화)...");
+    const isLowOp = sqPayload.length <= 3;
+    setBusyMsg(
+      `진화 배치 탐색 실행 중 (최대 ${evoMaxGens}세대 · Rust 병렬 시뮬 · Dynamic Threat${
+        isLowOp ? " · 소수 인원 3★ 탐색" : ""
+      })...`
+    );
     setBanner(null);
     setEvoResult(null);
     try {
@@ -932,14 +949,16 @@ export const MapViewerView: React.FC<Props> = ({
         populationSize: 100,
         eliteCount: 10,
         offspringPerElite: 9,
-        maxGenerations: 8,
-        maximizeClears: true,
+        maxGenerations: evoMaxGens,
+        maximizeClears: !isLowOp,
         targetClearRatio: 0.7,
-        plateauPatience: 2,
+        plateauPatience: evoMaxGens >= 25 ? 6 : 3,
+        polishGenerations: isLowOp ? 1 : 0,
         challengeMode,
         ...isOpts,
       });
       setEvoResult(res);
+      setShowEvoDetails(res.history.length <= 12);
       const discovered = res.discovered_clears || [];
       if (discovered.length > 0) {
         applyDiscoveredClear(discovered[0], 0, res.summary_kr);
@@ -948,6 +967,8 @@ export const MapViewerView: React.FC<Props> = ({
         setPlacements(res.placements);
         setSimSkillTimings(res.skill_timings || {});
         setSimRetreatPolicies(res.retreat_policies || {});
+        setSimRedeploySpecs(res.redeploy_specs || {});
+        setSimMineTimings(res.mine_timings || {});
         setSimDt(res.sim_dt);
         setSimResult(res.sim);
         setSimFrameIdx(0);
@@ -1452,14 +1473,30 @@ export const MapViewerView: React.FC<Props> = ({
               ▶ 모의전투
             </button>
             {advancedMode && (
-              <button
-                className="sf-btn sm primary"
-                disabled={!detail || (squad.length === 0 && placements.length === 0) || Boolean(busyMsg)}
-                onClick={handleEvolveSim}
-                title="무작위 100개 배치에서 상위 10개 선별 후 각 9개 돌연변이(10+90)로 진화 탐색"
-              >
-                🧬 진화 탐색
-              </button>
+              <>
+                <select
+                  className="sf-select"
+                  value={evoMaxGens}
+                  onChange={(e) => setEvoMaxGens(Number(e.target.value) || 35)}
+                  disabled={Boolean(busyMsg)}
+                  title="진화 탐색 최대 세대 수 (Rust 병렬 엔진: 45세대 ≈ 11초)"
+                  style={{ padding: "2px 6px", fontSize: 11, width: 74 }}
+                >
+                  <option value={10}>10세대</option>
+                  <option value={25}>25세대</option>
+                  <option value={35}>35세대</option>
+                  <option value={50}>50세대</option>
+                  <option value={70}>70세대</option>
+                </select>
+                <button
+                  className="sf-btn sm primary"
+                  disabled={!detail || (squad.length === 0 && placements.length === 0) || Boolean(busyMsg)}
+                  onClick={handleEvolveSim}
+                  title="무작위 100개 배치에서 Dynamic Threat 기반으로 지뢰 타이밍·재배치·스킬 타이밍까지 진화 탐색"
+                >
+                  🧬 진화 탐색
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -1523,7 +1560,7 @@ export const MapViewerView: React.FC<Props> = ({
           </div>
         )}
 
-        <div style={{ flex: 1, minHeight: 0 }}>
+        <div style={{ flex: "1 1 320px", minHeight: 280, position: "relative" }}>
           {loadingStage || !detail ? (
             <div style={{ padding: 30, textAlign: "center", color: "#a8a29e" }}>
               3D 타일 격자 로딩 중...
@@ -1541,6 +1578,12 @@ export const MapViewerView: React.FC<Props> = ({
               rangeMode={rangeMode}
               isometric3D={isometric3D}
               simFrame={currentSimFrame}
+              simFrames={simResult?.frames ?? null}
+              simPlaying={simPlaying}
+              simSpeed={simSpeed}
+              simFrameIdx={simFrameIdx}
+              onSimTimeTick={handleSimTimeTick}
+              onSimPlaybackEnd={handleSimPlaybackEnd}
               manualPlaceActive={manualMode}
               onSelectTile={handleTileClick}
               onClickPlacement={handleRetreatPlacement}
@@ -1666,6 +1709,9 @@ export const MapViewerView: React.FC<Props> = ({
               display: "flex",
               flexDirection: "column",
               gap: 6,
+              maxHeight: "38vh",
+              overflowY: "auto",
+              flexShrink: 0,
             }}
           >
             <div
@@ -1705,8 +1751,9 @@ export const MapViewerView: React.FC<Props> = ({
                 <button
                   className="sf-btn sm"
                   onClick={() => setSimSpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : 1))}
+                  title="60fps 키프레임 보간 재생 배속"
                 >
-                  {simSpeed}x
+                  {simSpeed}x · 60fps
                 </button>
                 <button
                   className={`sf-btn sm ${showSimEvents ? "primary" : ""}`}
@@ -1816,7 +1863,10 @@ export const MapViewerView: React.FC<Props> = ({
                     );
                   })}
                 </div>
-                {(Object.keys(simSkillTimings).length > 0 || Object.keys(simRetreatPolicies).length > 0) && (
+                {(Object.keys(simSkillTimings).length > 0 ||
+                  Object.keys(simRetreatPolicies).length > 0 ||
+                  Object.keys(simRedeploySpecs).length > 0 ||
+                  Object.keys(simMineTimings).length > 0) && (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 5, fontSize: 10.5, color: "#d6d3d1" }}>
                     <span style={{ color: "#a8a29e" }}>적용된 전술:</span>
                     {Object.entries(simSkillTimings).map(([rc, policy]) => {
@@ -1824,11 +1874,16 @@ export const MapViewerView: React.FC<Props> = ({
                       const op = placements.find(
                         (p) => !p.is_token && p.row === Number(rStr) && p.col === Number(cStr)
                       );
+                      const pLow = policy.toLowerCase();
                       const pLabel =
-                        policy === "HOLD_FOR_BOSS"
+                        pLow === "wait_boss_p2"
+                          ? "보스 2페 대기"
+                          : pLow === "hold_for_boss" || pLow === "save_high_threat"
                           ? "보스 대기"
-                          : policy === "HOLD_FOR_WAVE"
+                          : pLow === "hold_for_wave" || pLow === "save_emergency"
                           ? "웨이브 대기"
+                          : pLow === "immediate"
+                          ? "즉시 발동"
                           : policy;
                       return (
                         <span
@@ -1849,7 +1904,11 @@ export const MapViewerView: React.FC<Props> = ({
                       const op = placements.find(
                         (p) => !p.is_token && p.row === Number(rStr) && p.col === Number(cStr)
                       );
-                      const pLabel = policy === "RETREAT_AFTER_SKILL" ? "스킬 후 퇴각" : policy;
+                      const pLow = policy.toLowerCase();
+                      const pLabel =
+                        pLow === "retreat_after_skill" || pLow === "after_skill"
+                          ? "스킬 후 퇴각"
+                          : policy;
                       return (
                         <span
                           key={`ret-${rc}`}
@@ -1864,6 +1923,46 @@ export const MapViewerView: React.FC<Props> = ({
                         </span>
                       );
                     })}
+                    {Object.entries(simRedeploySpecs).map(([rc, rd]) => {
+                      const [rStr, cStr] = rc.split(",");
+                      const op = placements.find(
+                        (p) => !p.is_token && p.row === Number(rStr) && p.col === Number(cStr)
+                      );
+                      return (
+                        <span
+                          key={`redep-${rc}`}
+                          style={{
+                            padding: "1px 6px",
+                            background: "rgba(192,132,252,0.16)",
+                            border: "1px solid rgba(192,132,252,0.45)",
+                            color: "#d8b4fe",
+                          }}
+                        >
+                          🔄 {op ? op.name : `(${cStr},${rStr})`} @{Math.round(rd.trigger_time_sec)}s → ({rd.new_col},{rd.new_row})
+                        </span>
+                      );
+                    })}
+                    {Object.keys(simMineTimings).length > 0 && (() => {
+                      const delayed = Object.values(simMineTimings).filter((t) => t > 0).sort((a, b) => a - b);
+                      if (delayed.length === 0) return null;
+                      const rangeTxt =
+                        delayed.length === 1
+                          ? `${Math.round(delayed[0])}s`
+                          : `${Math.round(delayed[0])}s~${Math.round(delayed[delayed.length - 1])}s`;
+                      return (
+                        <span
+                          key="mine-timings-chip"
+                          style={{
+                            padding: "1px 6px",
+                            background: "rgba(250,204,21,0.14)",
+                            border: "1px solid rgba(250,204,21,0.45)",
+                            color: "#fde047",
+                          }}
+                        >
+                          💣 시간차 지뢰 {delayed.length}개 ({rangeTxt})
+                        </span>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -1925,12 +2024,24 @@ export const MapViewerView: React.FC<Props> = ({
                       </span>
                     )}
                   </div>
-                  <span style={{ color: "#a8a29e" }}>
-                    총 시뮬 {evoResult.total_evals}회 (캐시 {evoResult.cache_hits}) · {evoResult.elapsed_sec}s
-                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span style={{ color: "#a8a29e" }}>
+                      총 시뮬 {evoResult.total_evals}회 (캐시 {evoResult.cache_hits}) · {evoResult.elapsed_sec}s
+                    </span>
+                    <button
+                      type="button"
+                      className="sf-btn sm"
+                      onClick={() => setShowEvoDetails((v) => !v)}
+                      style={{ padding: "1px 7px", fontSize: 10 }}
+                    >
+                      {showEvoDetails
+                        ? `세대 로그 접기 (${evoResult.history.length}세대) ▴`
+                        : `세대 로그 펼치기 (${evoResult.history.length}세대) ▾`}
+                    </button>
+                  </div>
                 </div>
 
-                {evoResult.difficulty && (
+                {showEvoDetails && evoResult.difficulty && (
                   <div
                     style={{
                       display: "grid",
@@ -1980,31 +2091,42 @@ export const MapViewerView: React.FC<Props> = ({
                   </div>
                 )}
 
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-                  {evoResult.history.map((g) => {
-                    const pct = Math.round((g.three_star_count / Math.max(1, g.population_size)) * 100);
-                    return (
-                      <span
-                        key={g.generation}
-                        style={{
-                          padding: "2px 6px",
-                          border:
-                            g.three_star_count >= (evoResult.difficulty?.threshold_count ?? 70)
-                              ? "1px solid rgba(250,204,21,0.7)"
-                              : g.three_star_count > 0
-                              ? "1px solid rgba(74,222,128,0.45)"
-                              : "1px solid rgba(255,255,255,0.14)",
-                          background:
-                            g.three_star_count > 0 ? "rgba(20,83,45,0.32)" : "rgba(18,18,22,0.8)",
-                          color: g.three_star_count > 0 ? "#86efac" : "#d6d3d1",
-                        }}
-                      >
-                        Gen {g.generation}: 3★ <b>{g.three_star_count}</b>/{g.population_size} ({pct}%) · 클리어{" "}
-                        {g.cleared_count} · 최고 {g.best_stars}★ {g.best_kills}/{g.total_enemies}
-                      </span>
-                    );
-                  })}
-                </div>
+                {showEvoDetails && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: 5,
+                      maxHeight: 112,
+                      overflowY: "auto",
+                      paddingRight: 2,
+                    }}
+                  >
+                    {evoResult.history.map((g) => {
+                      const pct = Math.round((g.three_star_count / Math.max(1, g.population_size)) * 100);
+                      return (
+                        <span
+                          key={g.generation}
+                          style={{
+                            padding: "2px 6px",
+                            border:
+                              g.three_star_count >= (evoResult.difficulty?.threshold_count ?? 70)
+                                ? "1px solid rgba(250,204,21,0.7)"
+                                : g.three_star_count > 0
+                                ? "1px solid rgba(74,222,128,0.45)"
+                                : "1px solid rgba(255,255,255,0.14)",
+                            background:
+                              g.three_star_count > 0 ? "rgba(20,83,45,0.32)" : "rgba(18,18,22,0.8)",
+                            color: g.three_star_count > 0 ? "#86efac" : "#d6d3d1",
+                          }}
+                        >
+                          Gen {g.generation}: 3★ <b>{g.three_star_count}</b>/{g.population_size} ({pct}%) · 클리어{" "}
+                          {g.cleared_count} · 최고 {g.best_stars}★ {g.best_kills}/{g.total_enemies}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
             {showSimEvents && (

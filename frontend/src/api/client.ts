@@ -545,6 +545,8 @@ export interface PatternOnlyResponse {
 }
 
 export interface SimFrameEnemy {
+  uid?: number;
+  enemy_id?: string;
   col: number;
   row: number;
   hp_ratio: number;
@@ -559,11 +561,17 @@ export interface SimFrameAlly {
   row: number;
   hp_ratio: number;
   skill_active: boolean;
+  has_skill?: boolean;
   sp_ratio: number;
   sp_ready: boolean;
+  skill_ratio?: number;
+  ammo_left?: number;
+  ammo_max?: number;
+  is_infinite_active?: boolean;
   is_token: boolean;
   label: string;
   direction: number;
+  icon_id?: string;
 }
 
 export interface SimFrameBlast {
@@ -572,6 +580,20 @@ export interface SimFrameBlast {
   radius: number;
   is_arts: boolean;
   actor: string;
+}
+
+export interface SimFrameProjectile {
+  id?: number;
+  from_col: number;
+  from_row: number;
+  from_z: number;
+  to_col: number;
+  to_row: number;
+  to_z: number;
+  progress: number;
+  dur?: number;
+  kind: string;
+  skill_boost?: boolean;
 }
 
 export interface SimFrame {
@@ -585,6 +607,7 @@ export interface SimFrame {
   enemies: SimFrameEnemy[];
   allies: SimFrameAlly[];
   blasts?: SimFrameBlast[];
+  projectiles?: SimFrameProjectile[];
 }
 
 export interface BattleSimResult {
@@ -664,12 +687,22 @@ export interface TacticDifficultyAssessment {
   explanation_kr: string;
 }
 
+export interface RedeploySpec {
+  trigger_time_sec: number;
+  trigger_kills?: number;
+  new_row: number;
+  new_col: number;
+  new_direction: number;
+}
+
 export interface DiscoveredClearVariant {
   rank: number;
   discovered_gen: number;
   sim_dt: number;
   skill_timings: Record<string, string>;
   retreat_policies: Record<string, string>;
+  redeploy_specs?: Record<string, RedeploySpec>;
+  mine_timings?: Record<string, number>;
   placements: PlacementHint[];
   sim: BattleSimResult;
 }
@@ -687,6 +720,8 @@ export interface BattleEvolutionResponse {
   difficulty: TacticDifficultyAssessment | null;
   skill_timings: Record<string, string>;
   retreat_policies: Record<string, string>;
+  redeploy_specs?: Record<string, RedeploySpec>;
+  mine_timings?: Record<string, number>;
   sim_dt?: number;
   discovered_clears?: DiscoveredClearVariant[];
   history: EvolutionGenerationStat[];
@@ -1181,6 +1216,8 @@ export const api = {
     tacticOpts?: {
       skill_timings?: Record<string, string>;
       retreat_policies?: Record<string, string>;
+      redeploy_specs?: Record<string, RedeploySpec>;
+      mine_timings?: Record<string, number>;
       dt?: number;
     }
   ) =>
@@ -1193,6 +1230,8 @@ export const api = {
         respect_input_order: respectInputOrder,
         skill_timings: tacticOpts?.skill_timings || undefined,
         retreat_policies: tacticOpts?.retreat_policies || undefined,
+        redeploy_specs: tacticOpts?.redeploy_specs || undefined,
+        mine_timings: tacticOpts?.mine_timings || undefined,
         dt: tacticOpts?.dt,
         roguelike_grade: isOpts?.grade || 0,
         roguelike_relic_ids: isOpts?.relicIds || [],
@@ -1258,10 +1297,10 @@ export const api = {
         population_size: opts?.populationSize ?? 100,
         elite_count: opts?.eliteCount ?? 10,
         offspring_per_elite: opts?.offspringPerElite ?? 9,
-        max_generations: opts?.maxGenerations ?? 8,
+        max_generations: opts?.maxGenerations ?? 25,
         maximize_clears: opts?.maximizeClears ?? true,
         target_clear_ratio: opts?.targetClearRatio ?? 0.7,
-        plateau_patience: opts?.plateauPatience ?? 2,
+        plateau_patience: opts?.plateauPatience ?? 4,
         polish_generations_after_3star: opts?.polishGenerations ?? 0,
         challenge_mode: opts?.challengeMode ?? false,
         seed: opts?.seed ?? 42,

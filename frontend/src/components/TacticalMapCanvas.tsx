@@ -1,8 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type PlacementHint,
   type SimFrame,
+  type SimFrameAlly,
+  type SimFrameBlast,
+  type SimFrameEnemy,
+  type SimFrameProjectile,
   type StageDetailResponse,
   type StageDevice,
   type TileCell,
@@ -22,6 +26,12 @@ interface Props {
   rangeMode?: RangeDisplayMode;
   isometric3D: boolean;
   simFrame: SimFrame | null;
+  simFrames?: SimFrame[] | null;
+  simPlaying?: boolean;
+  simSpeed?: number;
+  simFrameIdx?: number;
+  onSimTimeTick?: (frameIdx: number) => void;
+  onSimPlaybackEnd?: () => void;
   manualPlaceActive: boolean;
   onSelectTile: (cell: TileCell) => void;
   onClickPlacement?: (p: PlacementHint) => void;
@@ -30,8 +40,9 @@ interface Props {
   onRetreatPlacement?: (p: PlacementHint) => void;
 }
 
-// Shared avatar image cache for crisp clipped portraits on the 3D map
+// Shared avatar & enemy icon caches for crisp clipped portraits on the 3D map
 const AVATAR_IMG_CACHE = new Map<string, HTMLImageElement | "loading" | "missing">();
+const ENEMY_ICON_CACHE = new Map<string, HTMLImageElement | "loading" | "missing">();
 
 // ---------------------------------------------------------------------------
 // Exact Tile & Gimmick Catalog (1:1 port of src/gui_map_renderer.py)
@@ -1616,6 +1627,684 @@ function drawTileTopDetails(
 }
 
 // ---------------------------------------------------------------------------
+// 60fps Keyframe Interpolator & Dynamic Battle Layer Renderer
+// ---------------------------------------------------------------------------
+
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function interpolateSimFrames(f0: SimFrame, f1: SimFrame | null, rawAlpha: number): SimFrame {
+  const alpha = Math.max(0, Math.min(1, rawAlpha));
+  if (!f1 || alpha <= 1e-4) return f0;
+  if (alpha >= 1 - 1e-4) return f1;
+
+  const dtSpan = Math.max(0.05, f1.time_sec - f0.time_sec);
+
+  // 1) Interpolate allies (match by label + token flag + tile coordinate)
+  const a1Map = new Map<string, SimFrameAlly>();
+  for (const a1 of f1.allies) {
+    a1Map.set(`${a1.label}|${a1.is_token ? 1 : 0}|${a1.row},${a1.col}`, a1);
+  }
+  const allies: SimFrameAlly[] = [];
+  for (const a0 of f0.allies) {
+    const key = `${a0.label}|${a0.is_token ? 1 : 0}|${a0.row},${a0.col}`;
+    const a1 = a1Map.get(key);
+    if (a1) {
+      const sameSkillState = a0.skill_active === a1.skill_active;
+      allies.push({
+        ...a0,
+        hp_ratio: lerpNum(a0.hp_ratio, a1.hp_ratio, alpha),
+        sp_ratio: sameSkillState
+          ? lerpNum(a0.sp_ratio, a1.sp_ratio, alpha)
+          : alpha >= 0.5
+          ? a1.sp_ratio
+          : a0.sp_ratio,
+        skill_ratio: sameSkillState
+          ? lerpNum(a0.skill_ratio ?? 0, a1.skill_ratio ?? 0, alpha)
+          : alpha >= 0.5
+          ? (a1.skill_ratio ?? 0)
+          : (a0.skill_ratio ?? 0),
+        ammo_left: alpha >= 0.5 ? a1.ammo_left : a0.ammo_left,
+        is_infinite_active: alpha >= 0.5 ? a1.is_infinite_active : a0.is_infinite_active,
+        skill_active: alpha >= 0.5 ? a1.skill_active : a0.skill_active,
+        sp_ready: alpha >= 0.5 ? a1.sp_ready : a0.sp_ready,
+      });
+    } else if (alpha < 0.7) {
+      allies.push(a0);
+    }
+  }
+  if (alpha >= 0.55) {
+    const a0Keys = new Set(f0.allies.map((a) => `${a.label}|${a.is_token ? 1 : 0}|${a.row},${a.col}`));
+    for (const a1 of f1.allies) {
+      const key = `${a1.label}|${a1.is_token ? 1 : 0}|${a1.row},${a1.col}`;
+      if (!a0Keys.has(key)) allies.push(a1);
+    }
+  }
+
+  // 2) Interpolate enemies by stable `uid` (fallback: nearest same-name within 1.6 tiles)
+  const e1ByUid = new Map<number, SimFrameEnemy>();
+  const usedE1 = new Set<number>();
+  for (let i = 0; i < f1.enemies.length; i++) {
+    const e1 = f1.enemies[i];
+    if (typeof e1.uid === "number" && e1.uid >= 0) {
+      e1ByUid.set(e1.uid, e1);
+    }
+  }
+  const enemies: SimFrameEnemy[] = [];
+  for (const e0 of f0.enemies) {
+    let e1: SimFrameEnemy | undefined;
+    if (typeof e0.uid === "number" && e0.uid >= 0) {
+      e1 = e1ByUid.get(e0.uid);
+    } else {
+      let bestDist = 1.6;
+      let bestIdx = -1;
+      for (let i = 0; i < f1.enemies.length; i++) {
+        if (usedE1.has(i)) continue;
+        const cand = f1.enemies[i];
+        if (cand.name !== e0.name) continue;
+        const d = Math.hypot(cand.col - e0.col, cand.row - e0.row);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        usedE1.add(bestIdx);
+        e1 = f1.enemies[bestIdx];
+      }
+    }
+
+    if (e1) {
+      const jumpDist = Math.hypot(e1.col - e0.col, e1.row - e0.row);
+      if (jumpDist > 2.5) {
+        enemies.push(alpha < 0.5 ? e0 : e1);
+      } else {
+        enemies.push({
+          ...e0,
+          col: lerpNum(e0.col, e1.col, alpha),
+          row: lerpNum(e0.row, e1.row, alpha),
+          hp_ratio: lerpNum(e0.hp_ratio, e1.hp_ratio, alpha),
+        });
+      }
+    } else if (alpha < 0.5) {
+      enemies.push({
+        ...e0,
+        hp_ratio: Math.max(0, e0.hp_ratio * (1 - alpha * 2)),
+      });
+    }
+  }
+
+  // 3) Interpolate & extrapolate 3D projectiles for smooth 60fps flight
+  const p0List = f0.projectiles || [];
+  const p1List = f1.projectiles || [];
+  const p1ById = new Map<number, SimFrameProjectile>();
+  const p0Ids = new Set<number>();
+  for (const p1 of p1List) {
+    if (typeof p1.id === "number" && p1.id > 0) p1ById.set(p1.id, p1);
+  }
+  const projectiles: SimFrameProjectile[] = [];
+  for (const p0 of p0List) {
+    const pid = typeof p0.id === "number" && p0.id > 0 ? p0.id : 0;
+    if (pid > 0) p0Ids.add(pid);
+    const p1 = pid > 0 ? p1ById.get(pid) : undefined;
+    if (p1) {
+      projectiles.push({
+        ...p0,
+        progress: lerpNum(p0.progress, p1.progress, alpha),
+      });
+    } else {
+      const dur = Math.max(0.22, p0.dur || 0.40);
+      const nextProg = p0.progress + (alpha * dtSpan) / dur;
+      if (nextProg <= 1.06) {
+        projectiles.push({
+          ...p0,
+          progress: Math.min(1.0, nextProg),
+        });
+      }
+    }
+  }
+  for (const p1 of p1List) {
+    const pid = typeof p1.id === "number" && p1.id > 0 ? p1.id : 0;
+    if (pid > 0 && p0Ids.has(pid)) continue;
+    const dur = Math.max(0.22, p1.dur || 0.40);
+    const estProg = p1.progress - ((1 - alpha) * dtSpan) / dur;
+    if (estProg >= 0.02) {
+      projectiles.push({
+        ...p1,
+        progress: Math.max(0.04, Math.min(1.0, estProg)),
+      });
+    }
+  }
+
+  // 4) Gently expand shockwave blasts across the keyframe interval
+  const blasts: SimFrameBlast[] = (f0.blasts || []).map((b) => ({
+    ...b,
+    radius: b.radius * (0.90 + 0.16 * alpha),
+  }));
+
+  return {
+    time_sec: lerpNum(f0.time_sec, f1.time_sec, alpha),
+    dp: lerpNum(f0.dp, f1.dp, alpha),
+    life_points: alpha >= 0.5 ? f1.life_points : f0.life_points,
+    killed: alpha >= 0.5 ? f1.killed : f0.killed,
+    total_enemies: f0.total_enemies,
+    deploy_used: alpha >= 0.5 ? f1.deploy_used : f0.deploy_used,
+    deploy_limit: f0.deploy_limit,
+    enemies,
+    allies,
+    blasts,
+    projectiles,
+  };
+}
+
+function drawLiveBattleLayer(
+  ctx: CanvasRenderingContext2D,
+  cam: MapCamera3D,
+  elevCache: Map<string, number>,
+  simFrame: SimFrame
+): void {
+  // 1) Deployed Operators, Tokens & Stage Mines (with clipped avatar portraits!)
+  for (const a of simFrame.allies) {
+    const mz = (elevCache.get(`${a.row},${a.col}`) || 0) + 0.05;
+    const cPt = cam.tilePt(a.col + 0.5, a.row + 0.5, mz + 0.16);
+    const isMine = a.icon_id === "trap_012_mine" || a.icon_id === "trap_018_bomb";
+    const rad = Math.max(isMine ? 10 : 14, cam.approxCellPx * (isMine ? 0.24 : 0.34));
+
+    if (isMine) {
+      ctx.save();
+      if (a.sp_ready) {
+        ctx.beginPath();
+        ctx.arc(cPt[0], cPt[1], rad + 4, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(249,115,22,0.28)";
+        ctx.strokeStyle = "#fb923c";
+        ctx.lineWidth = 1.6;
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(cPt[0], cPt[1], rad, 0, Math.PI * 2);
+      ctx.fillStyle = a.sp_ready ? "#ea580c" : "#7c2d12";
+      ctx.strokeStyle = a.sp_ready ? "#fef08a" : "#fdba74";
+      ctx.lineWidth = 1.8;
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#09090c";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `900 ${Math.max(8, Math.round(rad * 0.72))}px "Malgun Gothic", sans-serif`;
+      ctx.fillText("지뢰", cPt[0], cPt[1] + 0.5);
+      ctx.restore();
+      continue;
+    }
+
+    // Subtle ground drop shadow
+    ctx.beginPath();
+    ctx.arc(cPt[0], cPt[1] + 3.5, rad * 0.92, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fill();
+
+    // Glowing skill-active aura halo
+    if (a.skill_active) {
+      ctx.beginPath();
+      ctx.arc(cPt[0], cPt[1], rad + 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(250,204,21,0.30)";
+      ctx.strokeStyle = "#fef08a";
+      ctx.lineWidth = 2.2;
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    const iconKey = a.icon_id || "";
+    const cachedAvatar = iconKey ? AVATAR_IMG_CACHE.get(iconKey) : undefined;
+    const hasImg = cachedAvatar instanceof HTMLImageElement;
+
+    if (hasImg) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cPt[0], cPt[1], rad, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.drawImage(cachedAvatar, cPt[0] - rad, cPt[1] - rad, rad * 2, rad * 2);
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(cPt[0], cPt[1], rad, 0, Math.PI * 2);
+      ctx.strokeStyle = a.skill_active ? "#fef08a" : a.is_token ? "#38bdf8" : "#facc15";
+      ctx.lineWidth = a.skill_active ? 2.8 : 2.2;
+      ctx.stroke();
+
+      // Rim directional pointer triangle
+      const dirAngle = [0, Math.PI / 2, Math.PI, -Math.PI / 2][a.direction % 4];
+      const px = cPt[0] + Math.cos(dirAngle) * (rad + 6);
+      const py = cPt[1] + Math.sin(dirAngle) * (rad + 6);
+      const lx = cPt[0] + Math.cos(dirAngle - 0.36) * (rad - 1);
+      const ly = cPt[1] + Math.sin(dirAngle - 0.36) * (rad - 1);
+      const rx = cPt[0] + Math.cos(dirAngle + 0.36) * (rad - 1);
+      const ry = cPt[1] + Math.sin(dirAngle + 0.36) * (rad - 1);
+      ctx.fillStyle = a.skill_active ? "#fef08a" : a.is_token ? "#7dd3fc" : "#facc15";
+      ctx.strokeStyle = "#09090c";
+      ctx.lineWidth = 1.2;
+      tracePoly(ctx, [
+        [px, py],
+        [lx, ly],
+        [rx, ry],
+      ]);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      tracePoly(ctx, [
+        [cPt[0], cPt[1] - rad],
+        [cPt[0] + rad, cPt[1]],
+        [cPt[0], cPt[1] + rad],
+        [cPt[0] - rad, cPt[1]],
+      ]);
+      ctx.fillStyle = a.skill_active ? "#fde047" : a.is_token ? "#38bdf8" : "#eab308";
+      ctx.strokeStyle = "#09090c";
+      ctx.lineWidth = 1.8;
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#09090c";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `800 ${Math.max(8, Math.round(rad * 0.50))}px "Malgun Gothic", sans-serif`;
+      ctx.fillText(a.label.slice(0, 3), cPt[0], cPt[1] - 2);
+      ctx.font = `900 ${Math.max(8, Math.round(rad * 0.52))}px sans-serif`;
+      ctx.fillText(DIR_ARROW[a.direction] || "→", cPt[0], cPt[1] + rad * 0.42);
+    }
+
+    // HP & SP / Skill Duration / Ammo Gauge (Arknights-accurate!)
+    const bw = Math.max(34, Math.round(rad * 2.15));
+    const bx = cPt[0] - bw / 2;
+    const hpY = cPt[1] + rad + 2;
+    ctx.fillStyle = "rgba(9,9,12,0.94)";
+    ctx.fillRect(bx - 0.5, hpY - 0.5, bw + 1, 5);
+    ctx.fillStyle = "#4ade80";
+    ctx.fillRect(bx, hpY, bw * Math.max(0, Math.min(1, a.hp_ratio)), 4);
+
+    const showSpBar = a.has_skill !== false && (!a.is_token || (a.sp_ratio ?? 0) > 0 || a.skill_active);
+    if (showSpBar) {
+      const spY = hpY + 5;
+      ctx.fillStyle = "rgba(9,9,12,0.94)";
+      ctx.fillRect(bx - 0.5, spY - 0.5, bw + 1, 5);
+
+      if (a.skill_active) {
+        const skVal = a.is_infinite_active
+          ? 1.0
+          : Math.max(0, Math.min(1, a.skill_ratio ?? (a.ammo_max ? (a.ammo_left ?? 0) / a.ammo_max : 1.0)));
+        ctx.fillStyle = a.is_infinite_active ? "#fde047" : "#fb923c";
+        ctx.fillRect(bx, spY, bw * skVal, 4);
+        // Segmented ammo ticks (e.g. Wiš'adel S3 6 rounds!)
+        const ammoMax = a.ammo_max || 0;
+        if (ammoMax > 1 && ammoMax <= 12) {
+          ctx.fillStyle = "rgba(9,9,12,0.85)";
+          for (let k = 1; k < ammoMax; k++) {
+            const tx = bx + (bw * k) / ammoMax;
+            ctx.fillRect(tx - 0.5, spY, 1, 4);
+          }
+        }
+      } else {
+        const spVal = a.sp_ready ? 1.0 : Math.max(0, Math.min(1, a.sp_ratio || 0));
+        ctx.fillStyle = a.sp_ready ? "#fef08a" : "#a3e635";
+        ctx.fillRect(bx, spY, bw * spVal, 4);
+      }
+    }
+  }
+
+  // 2) Live Enemies (with clipped enemy icons + boss halo + flying shadow!)
+  for (const e of simFrame.enemies) {
+    const zE = e.is_fly ? 0.58 : 0.1;
+    if (e.is_fly) {
+      const sh = cam.tilePt(e.col + 0.5, e.row + 0.5, 0.02);
+      ctx.beginPath();
+      ctx.ellipse(sh[0], sh[1], 9, 5.5, 0, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0,0,0,0.46)";
+      ctx.fill();
+    }
+    const ep = cam.tilePt(e.col + 0.5, e.row + 0.5, zE);
+    const eKey = e.enemy_id || "";
+    const cachedEnemyImg = eKey ? ENEMY_ICON_CACHE.get(eKey) : undefined;
+    const hasEnemyImg = cachedEnemyImg instanceof HTMLImageElement;
+    const rad = e.is_boss
+      ? Math.max(16, cam.approxCellPx * 0.36)
+      : hasEnemyImg
+      ? Math.max(11.5, cam.approxCellPx * 0.26)
+      : 9.0;
+
+    ctx.save();
+    if (e.is_stealth) ctx.globalAlpha = 0.55;
+
+    if (e.is_boss) {
+      ctx.beginPath();
+      ctx.arc(ep[0], ep[1], rad + 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(225,29,72,0.28)";
+      ctx.strokeStyle = "rgba(254,240,138,0.82)";
+      ctx.lineWidth = 1.8;
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    if (hasEnemyImg) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(ep[0], ep[1], rad, 0, Math.PI * 2);
+      ctx.fillStyle = "#18181b";
+      ctx.fill();
+      ctx.clip();
+      ctx.drawImage(cachedEnemyImg, ep[0] - rad, ep[1] - rad, rad * 2, rad * 2);
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(ep[0], ep[1], rad, 0, Math.PI * 2);
+      ctx.strokeStyle = e.is_boss ? "#fef08a" : e.is_fly ? "#38bdf8" : "#f43f5e";
+      ctx.lineWidth = e.is_boss ? 2.6 : 1.8;
+      ctx.stroke();
+
+      if (e.is_boss) {
+        // Boss badge at bottom-right rim
+        ctx.beginPath();
+        ctx.arc(ep[0] + rad * 0.72, ep[1] + rad * 0.72, 6.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#be123c";
+        ctx.strokeStyle = "#fef08a";
+        ctx.lineWidth = 1.4;
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#fef9c3";
+        ctx.font = "900 8px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("B", ep[0] + rad * 0.72, ep[1] + rad * 0.72 + 0.5);
+      }
+    } else {
+      ctx.beginPath();
+      ctx.arc(ep[0], ep[1], rad, 0, Math.PI * 2);
+      ctx.fillStyle = e.is_boss ? "#be123c" : e.is_fly ? "#0284c7" : "#ef4444";
+      ctx.strokeStyle = e.is_boss ? "#fef08a" : "#09090c";
+      ctx.lineWidth = e.is_boss ? 2.2 : 1.5;
+      ctx.fill();
+      ctx.stroke();
+      if (e.is_boss) {
+        ctx.fillStyle = "#fef9c3";
+        ctx.font = "900 9px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("B", ep[0], ep[1] + 0.5);
+      }
+    }
+
+    const bw = e.is_boss ? 36 : 26;
+    ctx.fillStyle = "rgba(9,9,12,0.92)";
+    ctx.fillRect(ep[0] - bw / 2, ep[1] - rad - 6.5, bw, 4);
+    ctx.fillStyle = e.is_boss ? "#f43f5e" : "#fb7185";
+    ctx.fillRect(ep[0] - bw / 2, ep[1] - rad - 6.5, bw * Math.max(0, Math.min(1, e.hp_ratio)), 4);
+    ctx.restore();
+  }
+
+  // 3) Live 3D battle projectiles (arrows, arts orbs, artillery shells, heals, melee slashes, Patriot spear!)
+  for (const proj of simFrame.projectiles || []) {
+    const u = Math.max(0.02, Math.min(1.0, proj.progress));
+    const dx = proj.to_col - proj.from_col;
+    const dy = proj.to_row - proj.from_row;
+    const dist = Math.hypot(dx, dy);
+    const kind = proj.kind || "ally_phys";
+    const boosted = Boolean(proj.skill_boost);
+
+    ctx.save();
+    if (kind === "ally_melee" || kind === "enemy_melee") {
+      const isAlly = kind === "ally_melee";
+      const midX = proj.from_col + 0.5 + dx * 0.68;
+      const midY = proj.from_row + 0.5 + dy * 0.68;
+      const midZ = (proj.from_z + proj.to_z) * 0.5 + 0.12;
+      const sPt = cam.tilePt(proj.from_col + 0.5, proj.from_row + 0.5, proj.from_z + 0.1);
+      const tPt = cam.tilePt(proj.to_col + 0.5, proj.to_row + 0.5, proj.to_z + 0.1);
+      const mPt = cam.tilePt(midX, midY, midZ);
+      const ang = Math.atan2(tPt[1] - sPt[1], tPt[0] - sPt[0]);
+      const slashR = Math.max(12, cam.approxCellPx * (boosted ? 0.42 : 0.30));
+      const alpha = Math.max(0.15, 1.0 - u * 0.72);
+      const sweep = -0.35 + u * 0.7;
+
+      ctx.globalAlpha = alpha;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.arc(mPt[0], mPt[1], slashR, ang - 0.90 + sweep, ang + 0.90 + sweep);
+      ctx.strokeStyle = isAlly
+        ? boosted
+          ? "rgba(253,224,71,0.58)"
+          : "rgba(250,204,21,0.44)"
+        : "rgba(244,63,94,0.52)";
+      ctx.lineWidth = boosted ? 7.5 : 5.0;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(mPt[0], mPt[1], slashR, ang - 0.76 + sweep, ang + 0.76 + sweep);
+      ctx.strokeStyle = isAlly ? "#fef9c3" : "#fda4af";
+      ctx.lineWidth = boosted ? 3.0 : 2.0;
+      ctx.stroke();
+      ctx.restore();
+      continue;
+    }
+
+    const arcH =
+      kind === "enemy_spear"
+        ? Math.min(1.8, 0.65 + dist * 0.18)
+        : kind === "ally_splash"
+        ? Math.min(1.3, 0.42 + dist * 0.15)
+        : kind === "ally_true"
+        ? 0.06
+        : kind === "ally_arts" || kind === "enemy_arts" || kind === "ally_heal"
+        ? Math.min(0.60, 0.18 + dist * 0.06)
+        : Math.min(0.45, 0.14 + dist * 0.05);
+
+    const ptAt = (t: number): [number, number] => {
+      const x = proj.from_col + 0.5 + dx * t;
+      const y = proj.from_row + 0.5 + dy * t;
+      const z = proj.from_z + (proj.to_z - proj.from_z) * t + arcH * 4 * t * (1 - t);
+      return cam.tilePt(x, y, z);
+    };
+
+    const tailSpan =
+      kind === "enemy_spear"
+        ? 0.42
+        : kind === "ally_true"
+        ? 0.65
+        : kind === "ally_splash"
+        ? 0.36
+        : kind === "ally_heal"
+        ? 0.38
+        : 0.30;
+    const uTail = Math.max(0.0, u - tailSpan);
+    const headPt = ptAt(u);
+    const tailPt = ptAt(uTail);
+    const prevPt = ptAt(Math.max(0.0, u - 0.06));
+    const ang = Math.atan2(headPt[1] - prevPt[1], headPt[0] - prevPt[0]);
+
+    if (kind === "enemy_spear" || kind === "ally_splash") {
+      const gx = proj.from_col + 0.5 + dx * u;
+      const gy = proj.from_row + 0.5 + dy * u;
+      const shPt = cam.tilePt(gx, gy, 0.03);
+      ctx.beginPath();
+      ctx.ellipse(shPt[0], shPt[1], kind === "enemy_spear" ? 9 : 6, 4, 0, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0,0,0,0.42)";
+      ctx.fill();
+    }
+
+    if (kind === "enemy_spear") {
+      const dstPt = cam.tilePt(proj.to_col + 0.5, proj.to_row + 0.5, proj.to_z + 0.02);
+      const pulseR = 14 + (1 - u) * 14;
+      ctx.beginPath();
+      ctx.ellipse(dstPt[0], dstPt[1], pulseR, pulseR * 0.6, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(244,63,94,0.85)";
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+    }
+
+    const segs = 6;
+    const grad = ctx.createLinearGradient(tailPt[0], tailPt[1], headPt[0], headPt[1]);
+    let headColor = "#fef08a";
+    let glowColor = "rgba(250,204,21,0.55)";
+    let trailWidth = boosted ? 3.2 : 2.2;
+    if (kind === "enemy_spear") {
+      grad.addColorStop(0, "rgba(225,29,72,0.0)");
+      grad.addColorStop(0.55, "rgba(244,63,94,0.75)");
+      grad.addColorStop(1, "rgba(254,240,138,0.98)");
+      headColor = "#fef08a";
+      glowColor = "rgba(244,63,94,0.85)";
+      trailWidth = 5.0;
+    } else if (kind === "ally_splash") {
+      grad.addColorStop(0, "rgba(249,115,22,0.0)");
+      grad.addColorStop(0.6, "rgba(251,146,60,0.78)");
+      grad.addColorStop(1, "rgba(254,249,195,0.98)");
+      headColor = "#fffbeb";
+      glowColor = boosted ? "rgba(251,146,60,0.85)" : "rgba(249,115,22,0.65)";
+      trailWidth = boosted ? 4.4 : 3.2;
+    } else if (kind === "ally_true") {
+      grad.addColorStop(0, "rgba(254,249,195,0.0)");
+      grad.addColorStop(0.5, "rgba(255,255,255,0.88)");
+      grad.addColorStop(1, "#ffffff");
+      headColor = "#ffffff";
+      glowColor = "rgba(253,224,71,0.90)";
+      trailWidth = 4.0;
+    } else if (kind === "ally_arts") {
+      grad.addColorStop(0, "rgba(56,189,248,0.0)");
+      grad.addColorStop(0.6, boosted ? "rgba(192,132,252,0.80)" : "rgba(56,189,248,0.75)");
+      grad.addColorStop(1, boosted ? "#f3e8ff" : "#e0f2fe");
+      headColor = boosted ? "#e9d5ff" : "#bae6fd";
+      glowColor = boosted ? "rgba(192,132,252,0.80)" : "rgba(56,189,248,0.75)";
+      trailWidth = boosted ? 3.8 : 2.8;
+    } else if (kind === "ally_heal") {
+      grad.addColorStop(0, "rgba(52,211,153,0.0)");
+      grad.addColorStop(0.6, "rgba(52,211,153,0.72)");
+      grad.addColorStop(1, "#d1fae5");
+      headColor = "#a7f3d0";
+      glowColor = "rgba(52,211,153,0.75)";
+      trailWidth = 3.0;
+    } else if (kind === "enemy_arts") {
+      grad.addColorStop(0, "rgba(147,51,234,0.0)");
+      grad.addColorStop(0.6, "rgba(192,38,211,0.78)");
+      grad.addColorStop(1, "#f5d0fe");
+      headColor = "#f0abfc";
+      glowColor = "rgba(192,38,211,0.78)";
+      trailWidth = 3.0;
+    } else if (kind === "enemy_phys") {
+      grad.addColorStop(0, "rgba(239,68,68,0.0)");
+      grad.addColorStop(0.6, "rgba(248,113,113,0.78)");
+      grad.addColorStop(1, "#fecdd3");
+      headColor = "#fda4af";
+      glowColor = "rgba(239,68,68,0.72)";
+      trailWidth = 2.4;
+    } else {
+      grad.addColorStop(0, "rgba(250,204,21,0.0)");
+      grad.addColorStop(0.6, boosted ? "rgba(253,224,71,0.85)" : "rgba(251,191,36,0.72)");
+      grad.addColorStop(1, "#fefce8");
+      headColor = "#fef9c3";
+      glowColor = boosted ? "rgba(253,224,71,0.82)" : "rgba(251,191,36,0.60)";
+    }
+
+    ctx.beginPath();
+    for (let i = 0; i <= segs; i++) {
+      const st = uTail + ((u - uTail) * i) / segs;
+      const sp = ptAt(st);
+      if (i === 0) ctx.moveTo(sp[0], sp[1]);
+      else ctx.lineTo(sp[0], sp[1]);
+    }
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = trailWidth;
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    if (kind === "enemy_spear") {
+      ctx.translate(headPt[0], headPt[1]);
+      ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.moveTo(-18, 0);
+      ctx.lineTo(10, 0);
+      ctx.strokeStyle = "#fb7185";
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(14, 0);
+      ctx.lineTo(4, -5);
+      ctx.lineTo(6, 0);
+      ctx.lineTo(4, 5);
+      ctx.closePath();
+      ctx.fillStyle = "#fef08a";
+      ctx.fill();
+    } else if (kind === "ally_heal") {
+      ctx.beginPath();
+      ctx.arc(headPt[0], headPt[1], 7.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(52,211,153,0.32)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(headPt[0], headPt[1], 4.0, 0, Math.PI * 2);
+      ctx.fillStyle = headColor;
+      ctx.fill();
+      ctx.strokeStyle = "#065f46";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(headPt[0] - 2.6, headPt[1]);
+      ctx.lineTo(headPt[0] + 2.6, headPt[1]);
+      ctx.moveTo(headPt[0], headPt[1] - 2.6);
+      ctx.lineTo(headPt[0], headPt[1] + 2.6);
+      ctx.stroke();
+    } else if (kind === "ally_arts" || kind === "enemy_arts" || kind === "ally_splash") {
+      const orbR = kind === "ally_splash" ? (boosted ? 6.2 : 4.8) : boosted ? 4.8 : 3.8;
+      ctx.beginPath();
+      ctx.arc(headPt[0], headPt[1], orbR * 2.1, 0, Math.PI * 2);
+      ctx.fillStyle = glowColor;
+      ctx.globalAlpha = 0.38;
+      ctx.fill();
+      ctx.globalAlpha = 1.0;
+      ctx.beginPath();
+      ctx.arc(headPt[0], headPt[1], orbR, 0, Math.PI * 2);
+      ctx.fillStyle = headColor;
+      ctx.fill();
+      if (kind === "ally_splash" && u >= 0.85) {
+        ctx.beginPath();
+        ctx.arc(headPt[0], headPt[1], orbR * 3.0, 0, Math.PI * 2);
+        ctx.strokeStyle = "#fef08a";
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+      }
+    } else {
+      ctx.translate(headPt[0], headPt[1]);
+      ctx.rotate(ang);
+      const len = kind === "ally_true" ? 11 : boosted ? 9 : 7;
+      const wid = kind === "ally_true" ? 4.2 : 3.2;
+      ctx.beginPath();
+      ctx.moveTo(len * 0.55, 0);
+      ctx.lineTo(-len * 0.45, -wid);
+      ctx.lineTo(-len * 0.20, 0);
+      ctx.lineTo(-len * 0.45, wid);
+      ctx.closePath();
+      ctx.fillStyle = headColor;
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // 4) Live blast / shockwave / spear strike rings
+  for (const b of simFrame.blasts || []) {
+    const bp = cam.tilePt(b.col + 0.5, b.row + 0.5, 0.12);
+    const rx = Math.max(18, b.radius * cam.approxCellPx);
+    const ry = rx * (cam.pitchDeg < 88 ? 0.62 : 1.0);
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(bp[0], bp[1], rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = b.is_arts ? "rgba(168,85,247,0.18)" : "rgba(251,146,60,0.22)";
+    ctx.strokeStyle = b.is_arts ? "#c084fc" : "#fb923c";
+    ctx.lineWidth = 2.2;
+    ctx.fill();
+    ctx.stroke();
+    if (b.actor) {
+      ctx.fillStyle = b.is_arts ? "#e9d5ff" : "#fed7aa";
+      ctx.font = "800 10px 'Malgun Gothic', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(b.actor, bp[0], bp[1] - ry - 4);
+    }
+    ctx.restore();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Interactive Component
 // ---------------------------------------------------------------------------
 
@@ -1631,6 +2320,12 @@ export const TacticalMapCanvas: React.FC<Props> = ({
   rangeMode = "smart",
   isometric3D,
   simFrame,
+  simFrames = null,
+  simPlaying = false,
+  simSpeed = 1,
+  simFrameIdx = 0,
+  onSimTimeTick,
+  onSimPlaybackEnd,
   manualPlaceActive,
   onSelectTile,
   onClickPlacement,
@@ -1640,8 +2335,26 @@ export const TacticalMapCanvas: React.FC<Props> = ({
 }) => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const staticMapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sceneMetaRef = useRef<{
+    cam: MapCamera3D;
+    elevCache: Map<string, number>;
+    dpr: number;
+    W: number;
+    H: number;
+  } | null>(null);
   const hitPolysRef = useRef<{ row: number; col: number; poly: Pt[] }[]>([]);
   const placementHitsRef = useRef<{ p: PlacementHint; cx: number; cy: number; rad: number }[]>([]);
+  const simSpeedRef = useRef<number>(simSpeed);
+  simSpeedRef.current = simSpeed;
+  const onSimTimeTickRef = useRef(onSimTimeTick);
+  onSimTimeTickRef.current = onSimTimeTick;
+  const onSimPlaybackEndRef = useRef(onSimPlaybackEnd);
+  onSimPlaybackEndRef.current = onSimPlaybackEnd;
+  const simFrameIdxRef = useRef<number>(simFrameIdx);
+  simFrameIdxRef.current = simFrameIdx;
+  const lastInterpFrameRef = useRef<SimFrame | null>(null);
+  const [staticMapRev, setStaticMapRev] = useState(0);
 
   const [size, setSize] = useState({ w: 800, h: 520 });
   const [zoom, setZoom] = useState(1.0);
@@ -1665,24 +2378,68 @@ export const TacticalMapCanvas: React.FC<Props> = ({
   } | null>(null);
   const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
 
-  // Preload operator avatar portraits for placed units
+  // Preload operator avatar portraits & enemy icons for placed units + live simulation frames
   useEffect(() => {
+    const avatarIds = new Set<string>();
+    const enemyIds = new Set<string>();
+
     for (const p of placements) {
-      if (p.is_token || !p.char_id) continue;
-      if (AVATAR_IMG_CACHE.has(p.char_id)) continue;
-      AVATAR_IMG_CACHE.set(p.char_id, "loading");
+      if (!p.is_token && p.char_id) avatarIds.add(p.char_id);
+    }
+    for (const en of stage.enemies || []) {
+      if (en.enemy_id) enemyIds.add(en.enemy_id);
+    }
+    if (simFrame) {
+      for (const a of simFrame.allies) {
+        if (a.icon_id && !a.icon_id.startsWith("trap_")) avatarIds.add(a.icon_id);
+      }
+      for (const e of simFrame.enemies) {
+        if (e.enemy_id) enemyIds.add(e.enemy_id);
+      }
+    }
+    if (simFrames && simFrames.length > 0) {
+      const step = Math.max(1, Math.floor(simFrames.length / 40));
+      for (let i = 0; i < simFrames.length; i += step) {
+        const fr = simFrames[i];
+        for (const a of fr.allies) {
+          if (a.icon_id && !a.icon_id.startsWith("trap_")) avatarIds.add(a.icon_id);
+        }
+        for (const e of fr.enemies) {
+          if (e.enemy_id) enemyIds.add(e.enemy_id);
+        }
+      }
+    }
+
+    for (const cid of avatarIds) {
+      if (AVATAR_IMG_CACHE.has(cid)) continue;
+      AVATAR_IMG_CACHE.set(cid, "loading");
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => {
-        AVATAR_IMG_CACHE.set(p.char_id, img);
+        AVATAR_IMG_CACHE.set(cid, img);
         setAvatarRev((v) => v + 1);
       };
       img.onerror = () => {
-        AVATAR_IMG_CACHE.set(p.char_id, "missing");
+        AVATAR_IMG_CACHE.set(cid, "missing");
       };
-      img.src = api.assetUrl(`/api/avatar/${encodeURIComponent(p.char_id)}`) || "";
+      img.src = api.assetUrl(`/api/avatar/${encodeURIComponent(cid)}`) || "";
     }
-  }, [placements]);
+
+    for (const eid of enemyIds) {
+      if (ENEMY_ICON_CACHE.has(eid)) continue;
+      ENEMY_ICON_CACHE.set(eid, "loading");
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        ENEMY_ICON_CACHE.set(eid, img);
+        setAvatarRev((v) => v + 1);
+      };
+      img.onerror = () => {
+        ENEMY_ICON_CACHE.set(eid, "missing");
+      };
+      img.src = api.assetUrl(`/api/enemy-icon/${encodeURIComponent(eid)}`) || "";
+    }
+  }, [placements, stage.enemies, simFrame, simFrames]);
 
   // Reset pan/zoom/popups when stage changes
   useEffect(() => {
@@ -1774,18 +2531,24 @@ export const TacticalMapCanvas: React.FC<Props> = ({
     return { flatDevs: flat, tallDevs: tall, devByKey: all };
   }, [stage.devices, stage.rows, stage.cols]);
 
-  // Main 3D Painter's Algorithm Render Loop
+  // LAYER 1: Static 3D Map Geometry Cache (PASS 1..6 rendered ONCE offscreen!)
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const W = Math.max(100, size.w);
     const H = Math.max(100, size.h);
-    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
-      canvas.width = Math.round(W * dpr);
-      canvas.height = Math.round(H * dpr);
+    const pixW = Math.round(W * dpr);
+    const pixH = Math.round(H * dpr);
+
+    let off = staticMapCanvasRef.current;
+    if (!off) {
+      off = document.createElement("canvas");
+      staticMapCanvasRef.current = off;
     }
-    const ctx = canvas.getContext("2d");
+    if (off.width !== pixW || off.height !== pixH) {
+      off.width = pixW;
+      off.height = pixH;
+    }
+    const ctx = off.getContext("2d");
     if (!ctx) return;
 
     ctx.save();
@@ -2169,250 +2932,10 @@ export const TacticalMapCanvas: React.FC<Props> = ({
       }
     }
 
-    // PASS 7: 3D Placed Operator Markers (or Live Battle Sim Units)
-    const placementHits: { p: PlacementHint; cx: number; cy: number; rad: number }[] = [];
-    if (!simFrame) {
-      placements.forEach((p, idx) => {
-        if (p.row < 0 || p.row >= rows || p.col < 0 || p.col >= cols) return;
-        const mz = (elevCache.get(`${p.row},${p.col}`) || 0) + 0.03;
-        const [vx, vy] = DIR_VECTORS[p.direction % 4];
-        const centerP = cam.tilePt(p.col + 0.5, p.row + 0.5, mz);
-        const coneL = cam.tilePt(
-          p.col + 0.5 + vx * 1.25 - vy * 0.48,
-          p.row + 0.5 + vy * 1.25 + vx * 0.48,
-          mz
-        );
-        const coneR = cam.tilePt(
-          p.col + 0.5 + vx * 1.25 + vy * 0.48,
-          p.row + 0.5 + vy * 1.25 - vx * 0.48,
-          mz
-        );
-        ctx.fillStyle = p.is_token ? "rgba(56,189,248,0.28)" : "rgba(250,204,21,0.28)";
-        tracePoly(ctx, [centerP, coneL, coneR]);
-        ctx.fill();
-
-        const discC = cam.tilePt(p.col + 0.5, p.row + 0.5, mz + 0.16);
-        const rad = Math.max(14, cam.approxCellPx * 0.34);
-        const isHov = hoveredOpIdx === idx;
-        const isMineCard = p.char_id === "trap_012_mine" || p.char_id === "trap_018_bomb";
-        const cachedAvatar = !p.is_token ? AVATAR_IMG_CACHE.get(p.char_id) : undefined;
-        const hasImg = !isMineCard && cachedAvatar instanceof HTMLImageElement;
-
-        if (isMineCard) {
-          // Tactical Mine / Bomb marker
-          const mRad = Math.max(11, cam.approxCellPx * 0.27);
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(discC[0], discC[1], mRad, 0, Math.PI * 2);
-          ctx.fillStyle = isHov ? "#fb923c" : "#ea580c";
-          ctx.strokeStyle = isHov ? "#ffffff" : "#fef08a";
-          ctx.lineWidth = isHov ? 2.4 : 1.8;
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = "#09090c";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.font = `900 ${Math.max(8, Math.round(mRad * 0.72))}px "Malgun Gothic", sans-serif`;
-          ctx.fillText("지뢰", discC[0], discC[1] + 0.5);
-          ctx.restore();
-        } else if (hasImg) {
-          // Clipped circular operator portrait + glossy Obsidian-Gold rim + direction pointer
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(discC[0], discC[1], rad, 0, Math.PI * 2);
-          ctx.clip();
-          ctx.drawImage(cachedAvatar, discC[0] - rad, discC[1] - rad, rad * 2, rad * 2);
-          ctx.restore();
-
-          ctx.beginPath();
-          ctx.arc(discC[0], discC[1], rad, 0, Math.PI * 2);
-          ctx.strokeStyle = isHov ? "#ffffff" : "#facc15";
-          ctx.lineWidth = isHov ? 2.8 : 2.2;
-          ctx.stroke();
-
-          // Rim direction pointer triangle
-          const dirAngle = [0, Math.PI / 2, Math.PI, -Math.PI / 2][p.direction % 4];
-          const px = discC[0] + Math.cos(dirAngle) * (rad + 6);
-          const py = discC[1] + Math.sin(dirAngle) * (rad + 6);
-          const lx = discC[0] + Math.cos(dirAngle - 0.38) * (rad - 1);
-          const ly = discC[1] + Math.sin(dirAngle - 0.38) * (rad - 1);
-          const rx = discC[0] + Math.cos(dirAngle + 0.38) * (rad - 1);
-          const ry = discC[1] + Math.sin(dirAngle + 0.38) * (rad - 1);
-          ctx.fillStyle = "#fef08a";
-          ctx.strokeStyle = "#09090c";
-          ctx.lineWidth = 1.2;
-          tracePoly(ctx, [
-            [px, py],
-            [lx, ly],
-            [rx, ry],
-          ]);
-          ctx.fill();
-          ctx.stroke();
-        } else {
-          const grad = ctx.createLinearGradient(
-            discC[0] - rad,
-            discC[1] - rad,
-            discC[0] + rad,
-            discC[1] + rad
-          );
-          if (p.is_token) {
-            grad.addColorStop(0, "#7dd3fc");
-            grad.addColorStop(1, "#0284c7");
-          } else {
-            grad.addColorStop(0, "#fef08a");
-            grad.addColorStop(1, "#ca8a04");
-          }
-          tracePoly(ctx, [
-            [discC[0], discC[1] - rad],
-            [discC[0] + rad, discC[1]],
-            [discC[0], discC[1] + rad],
-            [discC[0] - rad, discC[1]],
-          ]);
-          ctx.fillStyle = grad;
-          ctx.strokeStyle = isHov ? "#ffffff" : "#09090c";
-          ctx.lineWidth = isHov ? 2.4 : 1.8;
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.fillStyle = "#09090c";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.font = `800 ${Math.max(9, Math.round(rad * 0.55))}px "Malgun Gothic", sans-serif`;
-          ctx.fillText((p.is_token && p.token_name ? p.token_name : p.name).slice(0, 3), discC[0], discC[1] - 3);
-          ctx.font = `900 ${Math.max(9, Math.round(rad * 0.6))}px sans-serif`;
-          ctx.fillText(DIR_ARROW[p.direction] || "→", discC[0], discC[1] + rad * 0.42);
-        }
-        placementHits.push({ p, cx: discC[0], cy: discC[1], rad });
-      });
-    } else {
-      // Live 3D Battle Sim Frame!
-      for (const a of simFrame.allies) {
-        const mz = (elevCache.get(`${a.row},${a.col}`) || 0) + 0.05;
-        const cPt = cam.tilePt(a.col + 0.5, a.row + 0.5, mz + 0.16);
-        const rad = Math.max(12, cam.approxCellPx * 0.30);
-
-        if (a.skill_active) {
-          ctx.beginPath();
-          ctx.arc(cPt[0], cPt[1], rad + 5, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(250,204,21,0.28)";
-          ctx.strokeStyle = "#fef08a";
-          ctx.lineWidth = 2.0;
-          ctx.fill();
-          ctx.stroke();
-        }
-        tracePoly(ctx, [
-          [cPt[0], cPt[1] - rad],
-          [cPt[0] + rad, cPt[1]],
-          [cPt[0], cPt[1] + rad],
-          [cPt[0] - rad, cPt[1]],
-        ]);
-        ctx.fillStyle = a.skill_active ? "#fde047" : a.is_token ? "#38bdf8" : "#eab308";
-        ctx.strokeStyle = "#09090c";
-        ctx.lineWidth = 1.8;
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = "#09090c";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.font = `800 ${Math.max(8, Math.round(rad * 0.52))}px "Malgun Gothic", sans-serif`;
-        ctx.fillText(a.label.slice(0, 3), cPt[0], cPt[1] - 2);
-        ctx.font = `900 ${Math.max(8, Math.round(rad * 0.55))}px sans-serif`;
-        ctx.fillText(DIR_ARROW[a.direction] || "→", cPt[0], cPt[1] + rad * 0.42);
-
-        // HP & SP bars
-        const bw = 34;
-        ctx.fillStyle = "#09090c";
-        ctx.fillRect(cPt[0] - bw / 2, cPt[1] + rad + 2, bw, 4);
-        ctx.fillStyle = "#4ade80";
-        ctx.fillRect(cPt[0] - bw / 2, cPt[1] + rad + 2, bw * Math.max(0, Math.min(1, a.hp_ratio)), 4);
-        ctx.fillStyle = "#09090c";
-        ctx.fillRect(cPt[0] - bw / 2, cPt[1] + rad + 7, bw, 3);
-        ctx.fillStyle = a.skill_active ? "#fef08a" : "#f59e0b";
-        ctx.fillRect(cPt[0] - bw / 2, cPt[1] + rad + 7, bw * Math.max(0, Math.min(1, a.sp_ratio)), 3);
-      }
-
-      for (const e of simFrame.enemies) {
-        const zE = e.is_fly ? 0.58 : 0.1;
-        if (e.is_fly) {
-          const sh = cam.tilePt(e.col + 0.5, e.row + 0.5, 0.02);
-          ctx.beginPath();
-          ctx.ellipse(sh[0], sh[1], 8, 5, 0, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(0,0,0,0.45)";
-          ctx.fill();
-        }
-        const ep = cam.tilePt(e.col + 0.5, e.row + 0.5, zE);
-        const rad = e.is_boss ? 13 : 8.5;
-        ctx.save();
-        if (e.is_stealth) ctx.globalAlpha = 0.55;
-        ctx.beginPath();
-        ctx.arc(ep[0], ep[1], rad, 0, Math.PI * 2);
-        ctx.fillStyle = e.is_boss ? "#be123c" : e.is_fly ? "#0284c7" : "#ef4444";
-        ctx.strokeStyle = e.is_boss ? "#fef08a" : "#09090c";
-        ctx.lineWidth = e.is_boss ? 2.2 : 1.5;
-        ctx.fill();
-        ctx.stroke();
-        if (e.is_boss) {
-          ctx.fillStyle = "#fef9c3";
-          ctx.font = "900 9px sans-serif";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("B", ep[0], ep[1] + 0.5);
-        }
-        const bw = 26;
-        ctx.fillStyle = "#09090c";
-        ctx.fillRect(ep[0] - bw / 2, ep[1] - rad - 6, bw, 3.5);
-        ctx.fillStyle = "#fb7185";
-        ctx.fillRect(ep[0] - bw / 2, ep[1] - rad - 6, bw * Math.max(0, Math.min(1, e.hp_ratio)), 3.5);
-        ctx.restore();
-      }
-
-      // Live blast / shockwave / spear strike rings (Originium Altar, Mines, Patriot Spear, Boss AoE)
-      for (const b of simFrame.blasts || []) {
-        const bp = cam.tilePt(b.col + 0.5, b.row + 0.5, 0.12);
-        const rx = Math.max(18, b.radius * cam.approxCellPx);
-        const ry = rx * (cam.pitchDeg < 88 ? 0.62 : 1.0);
-        ctx.save();
-        ctx.beginPath();
-        ctx.ellipse(bp[0], bp[1], rx, ry, 0, 0, Math.PI * 2);
-        ctx.fillStyle = b.is_arts ? "rgba(168,85,247,0.18)" : "rgba(251,146,60,0.22)";
-        ctx.strokeStyle = b.is_arts ? "#c084fc" : "#fb923c";
-        ctx.lineWidth = 2.2;
-        ctx.fill();
-        ctx.stroke();
-        if (b.actor) {
-          ctx.fillStyle = b.is_arts ? "#e9d5ff" : "#fed7aa";
-          ctx.font = "800 10px 'Malgun Gothic', sans-serif";
-          ctx.textAlign = "center";
-          ctx.fillText(b.actor, bp[0], bp[1] - ry - 4);
-        }
-        ctx.restore();
-      }
-    }
-
-    // Aiming overlay when dragging/deploying a unit onto a tile
-    if (aimState) {
-      const az = (elevCache.get(`${aimState.row},${aimState.col}`) || 0) + 0.05;
-      const center = cam.tilePt(aimState.col + 0.5, aimState.row + 0.5, az);
-      const [vx, vy] = DIR_VECTORS[aimState.dir % 4];
-      const tip = cam.tilePt(aimState.col + 0.5 + vx * 1.4, aimState.row + 0.5 + vy * 1.4, az);
-      ctx.save();
-      ctx.strokeStyle = "#fde047";
-      ctx.lineWidth = 3.2;
-      ctx.beginPath();
-      ctx.arc(center[0], center[1], Math.max(24, cam.approxCellPx * 0.55), 0, Math.PI * 2);
-      ctx.stroke();
-      drawLine(ctx, center, tip);
-      ctx.fillStyle = "#fef08a";
-      ctx.font = "800 12px 'Malgun Gothic', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(`${aimState.name} ${DIR_ARROW[aimState.dir]} (클릭 확정 · ESC 취소)`, center[0], center[1] - 34);
-      ctx.restore();
-    }
-
     hitPolysRef.current = hitPolys;
-    placementHitsRef.current = placementHits;
+    sceneMetaRef.current = { cam, elevCache, dpr, W, H };
     ctx.restore();
+    setStaticMapRev((v) => v + 1);
   }, [
     stage,
     size,
@@ -2427,16 +2950,254 @@ export const TacticalMapCanvas: React.FC<Props> = ({
     skillRangeSet,
     selectedTile,
     hoverRc,
-    hoveredOpIdx,
-    placements,
-    simFrame,
-    manualPlaceActive,
     tileCommentCounts,
     flatDevs,
     tallDevs,
-    avatarRev,
-    aimState,
   ]);
+
+  // Helper: GPU-blit cached PASS 1..6 static map + draw PASS 7 (placements or live 60fps battle layer)
+  const compositeScene = useCallback(
+    (frameToDraw: SimFrame | null) => {
+      const canvas = canvasRef.current;
+      const staticOff = staticMapCanvasRef.current;
+      const meta = sceneMetaRef.current;
+      if (!canvas || !staticOff || !meta) return;
+      const { cam, elevCache, dpr, W, H } = meta;
+      const pixW = Math.round(W * dpr);
+      const pixH = Math.round(H * dpr);
+      if (canvas.width !== pixW || canvas.height !== pixH) {
+        canvas.width = pixW;
+        canvas.height = pixH;
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(staticOff, 0, 0);
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      const rows = stage.rows;
+      const cols = stage.cols;
+      const placementHits: { p: PlacementHint; cx: number; cy: number; rad: number }[] = [];
+
+      if (!frameToDraw) {
+        placements.forEach((p, idx) => {
+          if (p.row < 0 || p.row >= rows || p.col < 0 || p.col >= cols) return;
+          const mz = (elevCache.get(`${p.row},${p.col}`) || 0) + 0.03;
+          const [vx, vy] = DIR_VECTORS[p.direction % 4];
+          const centerP = cam.tilePt(p.col + 0.5, p.row + 0.5, mz);
+          const coneL = cam.tilePt(
+            p.col + 0.5 + vx * 1.25 - vy * 0.48,
+            p.row + 0.5 + vy * 1.25 + vx * 0.48,
+            mz
+          );
+          const coneR = cam.tilePt(
+            p.col + 0.5 + vx * 1.25 + vy * 0.48,
+            p.row + 0.5 + vy * 1.25 - vx * 0.48,
+            mz
+          );
+          ctx.fillStyle = p.is_token ? "rgba(56,189,248,0.28)" : "rgba(250,204,21,0.28)";
+          tracePoly(ctx, [centerP, coneL, coneR]);
+          ctx.fill();
+
+          const discC = cam.tilePt(p.col + 0.5, p.row + 0.5, mz + 0.16);
+          const rad = Math.max(14, cam.approxCellPx * 0.34);
+          const isHov = hoveredOpIdx === idx;
+          const isMineCard = p.char_id === "trap_012_mine" || p.char_id === "trap_018_bomb";
+          const cachedAvatar = !p.is_token ? AVATAR_IMG_CACHE.get(p.char_id) : undefined;
+          const hasImg = !isMineCard && cachedAvatar instanceof HTMLImageElement;
+
+          if (isMineCard) {
+            const mRad = Math.max(11, cam.approxCellPx * 0.27);
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(discC[0], discC[1], mRad, 0, Math.PI * 2);
+            ctx.fillStyle = isHov ? "#fb923c" : "#ea580c";
+            ctx.strokeStyle = isHov ? "#ffffff" : "#fef08a";
+            ctx.lineWidth = isHov ? 2.4 : 1.8;
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = "#09090c";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.font = `900 ${Math.max(8, Math.round(mRad * 0.72))}px "Malgun Gothic", sans-serif`;
+            ctx.fillText("지뢰", discC[0], discC[1] + 0.5);
+            ctx.restore();
+          } else if (hasImg) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(discC[0], discC[1], rad, 0, Math.PI * 2);
+            ctx.clip();
+            ctx.drawImage(cachedAvatar, discC[0] - rad, discC[1] - rad, rad * 2, rad * 2);
+            ctx.restore();
+
+            ctx.beginPath();
+            ctx.arc(discC[0], discC[1], rad, 0, Math.PI * 2);
+            ctx.strokeStyle = isHov ? "#ffffff" : "#facc15";
+            ctx.lineWidth = isHov ? 2.8 : 2.2;
+            ctx.stroke();
+
+            const dirAngle = [0, Math.PI / 2, Math.PI, -Math.PI / 2][p.direction % 4];
+            const px = discC[0] + Math.cos(dirAngle) * (rad + 6);
+            const py = discC[1] + Math.sin(dirAngle) * (rad + 6);
+            const lx = discC[0] + Math.cos(dirAngle - 0.38) * (rad - 1);
+            const ly = discC[1] + Math.sin(dirAngle - 0.38) * (rad - 1);
+            const rx = discC[0] + Math.cos(dirAngle + 0.38) * (rad - 1);
+            const ry = discC[1] + Math.sin(dirAngle + 0.38) * (rad - 1);
+            ctx.fillStyle = "#fef08a";
+            ctx.strokeStyle = "#09090c";
+            ctx.lineWidth = 1.2;
+            tracePoly(ctx, [
+              [px, py],
+              [lx, ly],
+              [rx, ry],
+            ]);
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            const grad = ctx.createLinearGradient(
+              discC[0] - rad,
+              discC[1] - rad,
+              discC[0] + rad,
+              discC[1] + rad
+            );
+            if (p.is_token) {
+              grad.addColorStop(0, "#7dd3fc");
+              grad.addColorStop(1, "#0284c7");
+            } else {
+              grad.addColorStop(0, "#fef08a");
+              grad.addColorStop(1, "#ca8a04");
+            }
+            tracePoly(ctx, [
+              [discC[0], discC[1] - rad],
+              [discC[0] + rad, discC[1]],
+              [discC[0], discC[1] + rad],
+              [discC[0] - rad, discC[1]],
+            ]);
+            ctx.fillStyle = grad;
+            ctx.strokeStyle = isHov ? "#ffffff" : "#09090c";
+            ctx.lineWidth = isHov ? 2.4 : 1.8;
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = "#09090c";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.font = `800 ${Math.max(9, Math.round(rad * 0.55))}px "Malgun Gothic", sans-serif`;
+            ctx.fillText((p.is_token && p.token_name ? p.token_name : p.name).slice(0, 3), discC[0], discC[1] - 3);
+            ctx.font = `900 ${Math.max(9, Math.round(rad * 0.6))}px sans-serif`;
+            ctx.fillText(DIR_ARROW[p.direction] || "→", discC[0], discC[1] + rad * 0.42);
+          }
+          placementHits.push({ p, cx: discC[0], cy: discC[1], rad });
+        });
+      } else {
+        drawLiveBattleLayer(ctx, cam, elevCache, frameToDraw);
+      }
+
+      // Aiming overlay when dragging/deploying a unit onto a tile
+      if (aimState) {
+        const az = (elevCache.get(`${aimState.row},${aimState.col}`) || 0) + 0.05;
+        const center = cam.tilePt(aimState.col + 0.5, aimState.row + 0.5, az);
+        const [vx, vy] = DIR_VECTORS[aimState.dir % 4];
+        const tip = cam.tilePt(aimState.col + 0.5 + vx * 1.4, aimState.row + 0.5 + vy * 1.4, az);
+        ctx.save();
+        ctx.strokeStyle = "#fde047";
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.arc(center[0], center[1], Math.max(24, cam.approxCellPx * 0.55), 0, Math.PI * 2);
+        ctx.stroke();
+        drawLine(ctx, center, tip);
+        ctx.fillStyle = "#fef08a";
+        ctx.font = "800 12px 'Malgun Gothic', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(
+          `${aimState.name} ${DIR_ARROW[aimState.dir]} (클릭 확정 · ESC 취소)`,
+          center[0],
+          center[1] - 34
+        );
+        ctx.restore();
+      }
+
+      placementHitsRef.current = placementHits;
+      ctx.restore();
+    },
+    [stage.rows, stage.cols, placements, hoveredOpIdx, aimState]
+  );
+
+  // LAYER 2A: Composite on static/paused/hover/zoom/icon updates
+  useEffect(() => {
+    if (simPlaying && simFrames && simFrames.length > 1) {
+      if (lastInterpFrameRef.current) {
+        compositeScene(lastInterpFrameRef.current);
+      }
+      return;
+    }
+    lastInterpFrameRef.current = simFrame;
+    compositeScene(simFrame);
+  }, [staticMapRev, compositeScene, simFrame, simPlaying, simFrames, avatarRev]);
+
+  // LAYER 2B: True 60fps requestAnimationFrame Keyframe Interpolation Loop!
+  useEffect(() => {
+    if (!simPlaying || !simFrames || simFrames.length === 0) return;
+    if (simFrames.length === 1) {
+      lastInterpFrameRef.current = simFrames[0];
+      compositeScene(simFrames[0]);
+      onSimPlaybackEndRef.current?.();
+      return;
+    }
+
+    const startIdx = Math.max(0, Math.min(simFrameIdxRef.current, simFrames.length - 1));
+    let curIdx = startIdx >= simFrames.length - 1 ? 0 : startIdx;
+    let playTime = simFrames[curIdx].time_sec;
+    const endTime = simFrames[simFrames.length - 1].time_sec;
+    let lastNow = performance.now();
+    let lastHudSync = lastNow;
+    let lastReportedIdx = curIdx;
+    let rafId = 0;
+    let alive = true;
+
+    const tick = (now: number) => {
+      if (!alive) return;
+      const dtReal = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
+      lastNow = now;
+      playTime += dtReal * (simSpeedRef.current || 1) * 2.0;
+
+      if (playTime >= endTime) {
+        const finalFr = simFrames[simFrames.length - 1];
+        lastInterpFrameRef.current = finalFr;
+        compositeScene(finalFr);
+        onSimTimeTickRef.current?.(simFrames.length - 1);
+        onSimPlaybackEndRef.current?.();
+        return;
+      }
+
+      while (curIdx + 1 < simFrames.length - 1 && simFrames[curIdx + 1].time_sec <= playTime) {
+        curIdx += 1;
+      }
+      const f0 = simFrames[curIdx];
+      const f1 = simFrames[curIdx + 1] ?? null;
+      const span = f1 ? Math.max(1e-4, f1.time_sec - f0.time_sec) : 1.0;
+      const alpha = f1 ? Math.max(0, Math.min(1, (playTime - f0.time_sec) / span)) : 0;
+
+      const interp = interpolateSimFrames(f0, f1, alpha);
+      lastInterpFrameRef.current = interp;
+      compositeScene(interp);
+
+      if (now - lastHudSync >= 120 && curIdx !== lastReportedIdx) {
+        lastHudSync = now;
+        lastReportedIdx = curIdx;
+        onSimTimeTickRef.current?.(curIdx);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      alive = false;
+      cancelAnimationFrame(rafId);
+    };
+  }, [simPlaying, simFrames, compositeScene]);
 
   const getLocalXY = (e: React.MouseEvent<HTMLCanvasElement>): [number, number] => {
     const rect = e.currentTarget.getBoundingClientRect();

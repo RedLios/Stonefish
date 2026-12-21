@@ -162,6 +162,7 @@ pub enum SkillTiming {
     Immediate,
     SaveHighThreat,
     SaveEmergency,
+    WaitBossP2,
 }
 
 impl SkillTiming {
@@ -170,6 +171,7 @@ impl SkillTiming {
             "immediate" => Self::Immediate,
             "save_high_threat" => Self::SaveHighThreat,
             "save_emergency" => Self::SaveEmergency,
+            "wait_boss_p2" => Self::WaitBossP2,
             _ => Self::Auto,
         }
     }
@@ -757,6 +759,40 @@ pub struct CardDeviceDeploySpec {
     pub arm_sec: f64,
     #[serde(default)]
     pub scripted: bool,
+    #[serde(default)]
+    pub min_kills: i32,
+    #[serde(default)]
+    pub min_time_sec: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RedeploySpec {
+    pub trigger_time_sec: f64,
+    pub trigger_kills: i32,
+    pub new_row: i32,
+    pub new_col: i32,
+    pub new_direction: i32,
+    pub new_base_cells: Vec<(i32, i32)>,
+    pub new_skill_cells: Vec<(i32, i32)>,
+}
+
+impl RedeploySpec {
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let nr = ji(v, "new_row", -1);
+        let nc = ji(v, "new_col", -1);
+        if nr < 0 || nc < 0 {
+            return None;
+        }
+        Some(Self {
+            trigger_time_sec: jf(v, "trigger_time_sec", 0.0),
+            trigger_kills: ji(v, "trigger_kills", 0),
+            new_row: nr,
+            new_col: nc,
+            new_direction: ji(v, "new_direction", 0),
+            new_base_cells: parse_cells(v, "new_base_cells"),
+            new_skill_cells: parse_cells(v, "new_skill_cells"),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -1210,6 +1246,7 @@ pub struct AllySpec {
     pub anchor_impact_radius: f64,
     pub excluded: bool,
     pub auto_spawn: Option<AutoSpawnSpec>,
+    pub redeploy: Option<RedeploySpec>,
 }
 
 fn parse_cells(v: &Value, k: &str) -> Vec<(i32, i32)> {
@@ -1497,6 +1534,7 @@ impl AllySpec {
             anchor_impact_radius: jf(v, "anchor_impact_radius", 1.8),
             excluded: jb(v, "excluded", false),
             auto_spawn: v.get("auto_spawn").and_then(AutoSpawnSpec::from_value),
+            redeploy: v.get("redeploy").and_then(RedeploySpec::from_value),
         }
     }
 }
@@ -1564,6 +1602,7 @@ pub struct SimEventOut {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SimFrameEnemyOut {
+    pub uid: i32,
     pub col: f64,
     pub row: f64,
     pub hp_ratio: f64,
@@ -1609,6 +1648,21 @@ pub struct SimFrameBlastOut {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct SimFrameProjectileOut {
+    pub id: u32,
+    pub from_col: f64,
+    pub from_row: f64,
+    pub from_z: f64,
+    pub to_col: f64,
+    pub to_row: f64,
+    pub to_z: f64,
+    pub progress: f64,
+    pub dur: f64,
+    pub kind: String,
+    pub skill_boost: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct SimFrameOut {
     pub time_sec: f64,
     pub dp: f64,
@@ -1623,6 +1677,7 @@ pub struct SimFrameOut {
     pub next_deploy_cost: i32,
     pub retreat_count: i32,
     pub blasts: Vec<SimFrameBlastOut>,
+    pub projectiles: Vec<SimFrameProjectileOut>,
     pub cooldowns: Vec<(String, f64)>,
     pub danger_cells: Vec<(i32, i32, f64, f64)>,
 }

@@ -240,6 +240,30 @@ def create_api_server(
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()
                     self.wfile.write(raw)
+                elif path.startswith("/api/enemy-icon/"):
+                    from src.core.config import ENEMY_ICON_CACHE_DIR
+
+                    eid = urllib.parse.unquote(path[len("/api/enemy-icon/") :]).strip()
+                    if "/" in eid or "\\" in eid or ".." in eid or not eid:
+                        self._send_json({"error": "invalid enemy_id"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    candidates = [
+                        ENEMY_ICON_CACHE_DIR / f"{eid}.png",
+                        ENEMY_ICON_CACHE_DIR / f"{eid.rsplit('_', 1)[0]}.png",
+                        svc.avatar_dir / f"{eid}.png",
+                    ]
+                    fp = next((p for p in candidates if p.is_file()), None)
+                    if fp is None:
+                        self._send_json({"error": "enemy icon not cached"}, HTTPStatus.NOT_FOUND)
+                        return
+                    raw = fp.read_bytes()
+                    self.send_response(HTTPStatus.OK)
+                    self._send_cors()
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
                 else:
                     self._send_json({"error": f"Unknown endpoint: {path}"}, HTTPStatus.NOT_FOUND)
             except Exception as exc:

@@ -233,6 +233,7 @@ class SimFrameEnemy:
     name: str
     is_reviving: bool = False
     enemy_id: str = ""
+    uid: int = -1
 
 
 @dataclass(frozen=True)
@@ -269,6 +270,21 @@ class SimFrameBlast:
 
 
 @dataclass(frozen=True)
+class SimFrameProjectile:
+    from_col: float
+    from_row: float
+    from_z: float
+    to_col: float
+    to_row: float
+    to_z: float
+    progress: float
+    kind: str
+    skill_boost: bool = False
+    id: int = 0
+    dur: float = 0.40
+
+
+@dataclass(frozen=True)
 class SimFrameSnapshot:
     time_sec: float
     dp: float
@@ -283,6 +299,7 @@ class SimFrameSnapshot:
     next_deploy_cost: int = 0
     retreat_count: int = 0
     blasts: tuple[SimFrameBlast, ...] = ()
+    projectiles: tuple[SimFrameProjectile, ...] = ()
     cooldowns: tuple[tuple[str, float], ...] = ()
     # Dynamic per-frame Danger Zone cells: (row, col, threat_norm, exposure_norm)
     danger_cells: tuple[tuple[int, int, float, float], ...] = ()
