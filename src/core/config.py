@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+FAST_SIM_CPP = PROJECT_ROOT / "src" / "sim" / "fast_sim.cpp"
+_FAST_SIM_EXT = ".dll" if sys.platform == "win32" else (".dylib" if sys.platform == "darwin" else ".so")
+FAST_SIM_LIB = PROJECT_ROOT / "src" / "sim" / f"libstonefish_sim{_FAST_SIM_EXT}"
 
 LOCK_FILE = PROJECT_ROOT / "gamedata.lock.json"
 DATA_DIR = PROJECT_ROOT / "data"
