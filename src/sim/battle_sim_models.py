@@ -200,6 +200,7 @@ class StageRuneModifiers:
     global_periodic_true_dps: float = 0.0
     global_kill_dp_gain: float = 0.0
     disable_natural_dp: bool = False
+    enabled_hidden_groups: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

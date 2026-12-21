@@ -45,11 +45,17 @@ records/*.migrated.bak
 local_tools/
 records/contributors/zoot_plus.jsonl
 records/placement_dataset_zoot.jsonl
+records/zoot_full_actions.jsonl
 
 # Web / Electron frontend build artifacts
 frontend/node_modules/
 frontend/dist/
 frontend/release/
 *.tsbuildinfo
+
+# Rust native simulation extension build artifacts
+rust/*/target/
+*.pyd
+
 
 

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Collection, Sequence
 
 from src.ml.clear_records import ClearPlacement, ClearRecord, ClearSquadMember
 from src.core.models import OperatorLookupError
-from src.core.operator_names import OperatorNameIndex
+from src.core.operator_names import OperatorNameIndex, TokenTrapNameIndex
 from src.sim.stage import StageProfile, StageRepository
 
 # Stonefish direction ints: Right=0, Down=1, Left=2, Up=3.
@@ -20,6 +21,10 @@ _DIR_PARSE = {
     "none": 0, "无": 0, "": 0,
 }
 _DEPLOY_TYPES = {"deploy", "部署"}
+_RETREAT_TYPES = {"retreat", "撤退"}
+_SKILL_TYPES = {"skill", "技能"}
+_SKILL_USAGE_TYPES = {"skillusage", "技能用法"}
+_SKILL_DAEMON_TYPES = {"skilldaemon", "摆完挂机"}
 
 DEFAULT_PHASE = 2
 DEFAULT_LEVEL = 90
@@ -182,6 +187,15 @@ def parse_copilot(
             continue
         if name not in group_first and name.casefold() in non_playable_set:
             continue
+        # Disambiguate `Mon3tr` (Kal'tsit token vs playable char_4179_monstr): if Kal'tsit is in
+        # the declared squad and playable Mon3tr is not, treat `Deploy Mon3tr` as Kal'tsit's summon.
+        if (
+            name not in group_first
+            and name.casefold() == "mon3tr"
+            and "char_003_kalts" in members
+            and "char_4179_monstr" not in members
+        ):
+            continue
         char_id = group_first[name] if name in group_first else add_member(name, None)
         loc = action.get("location")
         if not isinstance(loc, (list, tuple)) or len(loc) != 2:
@@ -329,3 +343,393 @@ def export_action_plan_to_copilot(
         "opers": opers,
         "actions": actions,
     }
+
+
+# ------------------------------------------------------------------ Full Action Timeline Copilot Parser
+@dataclass(frozen=True)
+class FullSquadMember:
+    char_id: str
+    skill_slot: int = 1
+    skill_usage: int = 0  # 0=manual, 1=auto when ready, 2=cast skill_times
+    skill_times: int = 1
+    phase: int = DEFAULT_PHASE
+    level: int = DEFAULT_LEVEL
+
+
+@dataclass(frozen=True)
+class CopilotActionStep:
+    kind: str  # "deploy" | "retreat" | "skill" | "skill_usage" | "skill_daemon"
+    unit_id: str = ""  # char_id | token_id | trap_id | "" (location-only)
+    owner_char_id: str = ""  # owner char_id when is_token=True
+    is_token: bool = False
+    is_trap: bool = False
+    row: int | None = None
+    col: int | None = None
+    direction: int = 0
+    kills: int | None = None
+    costs: int | None = None
+    cost_changes: int | None = None
+    pre_delay_sec: float = 0.0
+    rear_delay_sec: float = 0.0
+    skill_usage: int | None = None
+    skill_times: int | None = None
+
+
+@dataclass(frozen=True)
+class FullCopilotRecord:
+    stage_id: str
+    stage_code: str
+    challenge_mode: bool
+    squad: list[FullSquadMember]
+    actions: list[CopilotActionStep]
+    source: str = "copilot"
+    notes: str = ""
+    has_tokens: bool = False
+    has_traps: bool = False
+    has_retreat: bool = False
+    has_manual_skill: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage_id": self.stage_id,
+            "stage_code": self.stage_code,
+            "challenge_mode": self.challenge_mode,
+            "source": self.source,
+            "notes": self.notes,
+            "has_tokens": self.has_tokens,
+            "has_traps": self.has_traps,
+            "has_retreat": self.has_retreat,
+            "has_manual_skill": self.has_manual_skill,
+            "squad": [asdict(m) for m in self.squad],
+            "actions": [asdict(a) for a in self.actions],
+        }
+
+
+def _opt_int(val: Any) -> int | None:
+    if val is None or val == "":
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _delay_ms_to_sec(val: Any) -> float:
+    if val is None or val == "":
+        return 0.0
+    try:
+        ms = float(val)
+    except (TypeError, ValueError):
+        return 0.0
+    if ms <= 0.0:
+        return 0.0
+    # MAA stores pre_delay/rear_delay in milliseconds (e.g. 4000 = 4.0s).
+    return round(min(180.0, ms / 1000.0), 3)
+
+
+def parse_copilot_full(
+    data: dict,
+    *,
+    names: OperatorNameIndex,
+    token_index: TokenTrapNameIndex,
+    char_to_token_ids: dict[str, list[str]],
+    stage_repo: StageRepository,
+    source_path: str | Path | None = None,
+    skip_story_mode: bool = True,
+    verify_tiles: bool = True,
+    source_label: str = "zoot_plus_full",
+) -> FullCopilotRecord:
+    """Parse an MAA Copilot JSON preserving full Deploy (ops + tokens + traps), Retreat, Skill & triggers."""
+    stage_query = str(data.get("stage_name") or "").strip()
+    if not stage_query:
+        raise ValueError("copilot JSON에 stage_name이 없습니다.")
+
+    is_challenge, is_story_easy = _infer_difficulty_flags(data, source_path=source_path)
+    if skip_story_mode and is_story_easy:
+        raise ValueError("스토리(简单) 난이도 작전은 건너뜁니다.")
+
+    stage_repo._ensure_stage_table()
+    meta = stage_repo.resolve_stage_meta(stage_query)
+    stage_id = str(meta["stageId"])
+    stage_code = str(meta.get("code") or stage_id)
+    level_id = str(meta.get("levelId") or "")
+
+    rows = 0
+    cols = 0
+    if verify_tiles and level_id:
+        layout = stage_repo.load_stage_layout(stage_id, level_id=level_id, code=stage_code)
+        rows = len(layout.tile_grid)
+        cols = len(layout.tile_grid[0]) if rows else 0
+
+    members: dict[str, FullSquadMember] = {}
+    declared_ids: set[str] = set()
+
+    def _safe_int(val: Any, default: int = 0) -> int:
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return default
+
+    def add_member(name: str, spec: dict | None, *, declared: bool = False) -> str:
+        char_id = names.resolve(name)
+        if declared:
+            declared_ids.add(char_id)
+        if char_id not in members:
+            spec = spec or {}
+            skill = _safe_int(spec.get("skill"), 0)
+            if not (0 <= skill <= 3):
+                skill = 1
+            su_raw = spec.get("skill_usage")
+            skill_usage = _safe_int(su_raw, -1) if su_raw is not None else -1
+            skill_times = max(1, _safe_int(spec.get("skill_times"), 1))
+            req = spec.get("requirements") if isinstance(spec.get("requirements"), dict) else {}
+            elite = _safe_int(req.get("elite"), 0)
+            level = _safe_int(req.get("level"), 0)
+            phase = min(2, max(0, elite)) if elite > 0 else DEFAULT_PHASE
+            lvl = min(90, max(1, level)) if level > 0 else DEFAULT_LEVEL
+            members[char_id] = FullSquadMember(
+                char_id=char_id,
+                skill_slot=skill if skill > 0 else 1,
+                skill_usage=skill_usage,
+                skill_times=skill_times,
+                phase=phase,
+                level=lvl,
+            )
+        return char_id
+
+    for oper in data.get("opers") or []:
+        if not isinstance(oper, dict):
+            continue
+        raw_name = str(oper.get("name", "")).strip()
+        if not raw_name:
+            continue
+        try:
+            add_member(raw_name, oper, declared=True)
+        except OperatorLookupError:
+            continue
+
+    group_first: dict[str, str] = {}
+    for group in data.get("groups") or []:
+        if not isinstance(group, dict):
+            continue
+        gname = str(group.get("name", "")).strip()
+        for oper in group.get("opers") or []:
+            if not isinstance(oper, dict):
+                continue
+            try:
+                group_first[gname] = add_member(str(oper.get("name", "")), oper, declared=True)
+            except OperatorLookupError:
+                continue
+            break
+
+    def _resolve_action_unit(raw_name: str, *, allow_add_member: bool) -> tuple[str, str, bool, bool] | None:
+        """Return `(unit_id, owner_char_id, is_token, is_trap)` or None if unresolved."""
+        if not raw_name:
+            return None
+        if raw_name in group_first:
+            return (group_first[raw_name], "", False, False)
+
+        squad_order = list(members.keys())
+        # 1) If raw_name matches a playable operator ALREADY declared in opers/groups, use it first!
+        try:
+            cand_cid = names.resolve(raw_name)
+        except OperatorLookupError:
+            cand_cid = None
+
+        if cand_cid is not None and cand_cid in declared_ids:
+            return (cand_cid, "", False, False)
+
+        # 2) Check tokens belonging to squad operators BEFORE resolving undeclared playable collisions
+        #    (e.g. `Mon3tr` in a Kal'tsit squad -> Kal'tsit's `token_10002_kalts_mon3tr`, not char_4179_monstr).
+        tok_hit = token_index.resolve_token_for_squad(raw_name, squad_order, char_to_token_ids)
+        if tok_hit is not None:
+            owner_cid, tok_id = tok_hit
+            return (tok_id, owner_cid, True, False)
+
+        # 3) Check deployable stage traps / crates / mines (e.g. `障碍物`, `干扰地雷`)
+        trap_id = token_index.resolve_trap(raw_name)
+        if trap_id is not None:
+            return (trap_id, "", False, True)
+
+        # 4) Fallback: undeclared playable operator (e.g. support/inline deploy)
+        if cand_cid is not None:
+            if allow_add_member:
+                add_member(raw_name, None, declared=False)
+            return (cand_cid, "", False, False)
+
+        return None
+
+    actions: list[CopilotActionStep] = []
+    deployed_ids: list[str] = []
+    has_tokens = False
+    has_traps = False
+    has_retreat = False
+    has_manual_skill = False
+
+    for act in data.get("actions") or []:
+        if not isinstance(act, dict):
+            continue
+        atype = str(act.get("type", "Deploy")).strip().lower()
+        name = str(act.get("name", "")).strip()
+        kills = _opt_int(act.get("kills"))
+        costs = _opt_int(act.get("costs"))
+        cost_changes = _opt_int(act.get("cost_changes"))
+        pre_delay = _delay_ms_to_sec(act.get("pre_delay"))
+        rear_delay = _delay_ms_to_sec(act.get("rear_delay") or act.get("post_delay"))
+
+        loc = act.get("location")
+        row: int | None = None
+        col: int | None = None
+        if isinstance(loc, (list, tuple)) and len(loc) == 2:
+            try:
+                r0, c0 = maa_to_grid(loc[0], loc[1], rows)
+                if r0 >= 0 and c0 >= 0 and (rows == 0 or (0 <= r0 < rows and 0 <= c0 < cols)):
+                    row, col = r0, c0
+            except (TypeError, ValueError):
+                row, col = None, None
+
+        if atype in _DEPLOY_TYPES:
+            if row is None or col is None:
+                continue
+            resolved = _resolve_action_unit(name, allow_add_member=True)
+            if resolved is None:
+                continue
+            uid_s, owner_cid, is_tok, is_trp = resolved
+            try:
+                direction = _parse_direction(act.get("direction"))
+            except ValueError:
+                direction = 0
+            if is_tok:
+                has_tokens = True
+            if is_trp:
+                has_traps = True
+            if not is_tok and not is_trp and uid_s not in deployed_ids:
+                deployed_ids.append(uid_s)
+            actions.append(
+                CopilotActionStep(
+                    kind="deploy",
+                    unit_id=uid_s,
+                    owner_char_id=owner_cid,
+                    is_token=is_tok,
+                    is_trap=is_trp,
+                    row=row,
+                    col=col,
+                    direction=direction,
+                    kills=kills,
+                    costs=costs,
+                    cost_changes=cost_changes,
+                    pre_delay_sec=pre_delay,
+                    rear_delay_sec=rear_delay,
+                )
+            )
+        elif atype in _RETREAT_TYPES:
+            resolved = _resolve_action_unit(name, allow_add_member=False) if name else None
+            if resolved is None and (row is None or col is None):
+                continue
+            uid_s, owner_cid, is_tok, is_trp = resolved if resolved else ("", "", False, False)
+            has_retreat = True
+            actions.append(
+                CopilotActionStep(
+                    kind="retreat",
+                    unit_id=uid_s,
+                    owner_char_id=owner_cid,
+                    is_token=is_tok,
+                    is_trap=is_trp,
+                    row=row,
+                    col=col,
+                    kills=kills,
+                    costs=costs,
+                    cost_changes=cost_changes,
+                    pre_delay_sec=pre_delay,
+                    rear_delay_sec=rear_delay,
+                )
+            )
+        elif atype in _SKILL_TYPES:
+            resolved = _resolve_action_unit(name, allow_add_member=False) if name else None
+            if resolved is None and (row is None or col is None):
+                continue
+            uid_s, owner_cid, is_tok, is_trp = resolved if resolved else ("", "", False, False)
+            has_manual_skill = True
+            actions.append(
+                CopilotActionStep(
+                    kind="skill",
+                    unit_id=uid_s,
+                    owner_char_id=owner_cid,
+                    is_token=is_tok,
+                    is_trap=is_trp,
+                    row=row,
+                    col=col,
+                    kills=kills,
+                    costs=costs,
+                    cost_changes=cost_changes,
+                    pre_delay_sec=pre_delay,
+                    rear_delay_sec=rear_delay,
+                )
+            )
+        elif atype in _SKILL_USAGE_TYPES:
+            resolved = _resolve_action_unit(name, allow_add_member=False) if name else None
+            if resolved is None:
+                continue
+            uid_s, owner_cid, is_tok, is_trp = resolved
+            su = _opt_int(act.get("skill_usage"))
+            st = _opt_int(act.get("skill_times"))
+            if su is None:
+                continue
+            actions.append(
+                CopilotActionStep(
+                    kind="skill_usage",
+                    unit_id=uid_s,
+                    owner_char_id=owner_cid,
+                    is_token=is_tok,
+                    is_trap=is_trp,
+                    kills=kills,
+                    costs=costs,
+                    cost_changes=cost_changes,
+                    pre_delay_sec=pre_delay,
+                    rear_delay_sec=rear_delay,
+                    skill_usage=su,
+                    skill_times=st,
+                )
+            )
+        elif atype in _SKILL_DAEMON_TYPES:
+            actions.append(
+                CopilotActionStep(
+                    kind="skill_daemon",
+                    kills=kills,
+                    costs=costs,
+                    cost_changes=cost_changes,
+                    pre_delay_sec=pre_delay,
+                    rear_delay_sec=rear_delay,
+                )
+            )
+
+    if not members or not any(a.kind == "deploy" for a in actions):
+        raise ValueError(f"유효한 편성 또는 배치 동작이 없습니다 (스테이지 {stage_code}).")
+
+    squad_list = list(members.values())
+    if len(squad_list) > MAX_SQUAD_SIZE:
+        prioritized = [members[cid] for cid in deployed_ids if cid in members]
+        seen_cids = {m.char_id for m in prioritized}
+        for m in squad_list:
+            if len(prioritized) >= MAX_SQUAD_SIZE:
+                break
+            if m.char_id not in seen_cids:
+                prioritized.append(m)
+                seen_cids.add(m.char_id)
+        squad_list = prioritized[:MAX_SQUAD_SIZE]
+
+    doc = data.get("doc")
+    title = str(doc.get("title", "")) if isinstance(doc, dict) else ""
+    return FullCopilotRecord(
+        stage_id=stage_id,
+        stage_code=stage_code,
+        challenge_mode=is_challenge,
+        squad=squad_list,
+        actions=actions,
+        source=source_label,
+        notes=title,
+        has_tokens=has_tokens,
+        has_traps=has_traps,
+        has_retreat=has_retreat,
+        has_manual_skill=has_manual_skill,
+    )

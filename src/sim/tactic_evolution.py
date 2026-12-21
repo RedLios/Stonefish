@@ -36,6 +36,7 @@ from src.sim.battle_sim_models import (
     compute_clear_speed_bonus,
     compute_sim_total_score,
 )
+from src.sim.danger_zone import score_enemy_threat_weight
 from src.sim.stage import HAZARD_TILE_KEYS, StageProfile, StageRepository
 
 
@@ -243,6 +244,95 @@ def _evolution_fitness(
 
 def _is_clean_3star(res: BattleSimResult) -> bool:
     return bool(res.cleared and int(res.stars) >= 3 and int(res.leaked_count) == 0)
+
+
+class _AdaptiveThreatScorer:
+    """Dynamic per-enemy Threat weighting that escalates leaked enemies across generations.
+
+    Eliminates the 2★ boss-leak local optimum naturally:
+      - Every 3★ clear (all countable enemies killed, 0 leaks) collects 100.0% of total Threat.
+      - Any run that leaks an enemy scores strictly < 100.0; as an enemy leaks repeatedly across
+        generations, its Threat weight rises (1x..8x base), allowing mutations that damage/kill
+        that bottleneck enemy to outscore stagnant 2★ clears and bridge into 3★.
+    """
+
+    def __init__(self, stage: StageProfile) -> None:
+        self.base_w: dict[str, float] = {}
+        self.cur_w: dict[str, float] = {}
+        self.spawn_counts: dict[str, int] = {}
+        self.boss_names: set[str] = set()
+        self.boss_max_prog: float = 0.0
+        for ent in stage.enemies.entries:
+            if ent.not_count_in_total:
+                continue
+            name = ent.name
+            bw = max(1.0, float(score_enemy_threat_weight(ent)))
+            self.base_w[name] = max(self.base_w.get(name, 0.0), bw)
+            self.cur_w[name] = self.base_w[name]
+            cnt = max(1, int(ent.count))
+            self.spawn_counts[name] = self.spawn_counts.get(name, 0) + cnt
+            if ent.level_type == "BOSS":
+                self.boss_names.add(name)
+                self.boss_max_prog += cnt * (2.0 if ent.has_phase_revive else 1.0)
+        self.avg_mob_w = (
+            sum(self.base_w[n] * c for n, c in self.spawn_counts.items() if n not in self.boss_names)
+            / max(1, sum(c for n, c in self.spawn_counts.items() if n not in self.boss_names))
+        ) if self.spawn_counts else 1.0
+
+    def score_tuple(
+        self, res: BattleSimResult, last_spawn_t: float
+    ) -> tuple[float, int, float]:
+        if _is_clean_3star(res):
+            spd = compute_clear_speed_bonus(res, last_spawn_t)
+            return (100.0, -int(res.ally_deaths), float(spd) - 0.01 * float(res.duration_sec))
+
+        total_w = sum(self.cur_w.get(n, 1.0) * c for n, c in self.spawn_counts.items())
+        if total_w <= 0.0:
+            total_w = max(1.0, float(res.total_enemies))
+        boss_w = sum(self.cur_w.get(n, 1.0) * self.spawn_counts.get(n, 1) for n in self.boss_names)
+        mob_w = max(0.0, total_w - boss_w)
+
+        leaked_boss_w = 0.0
+        leaked_mob_w = 0.0
+        for ev in res.events:
+            if ev.kind == "LEAK":
+                w = self.cur_w.get(ev.actor, self.avg_mob_w)
+                if ev.actor in self.boss_names:
+                    leaked_boss_w += w
+                else:
+                    leaked_mob_w += w
+
+        boss_earned = 0.0
+        boss_killed_cnt = 0.0
+        if boss_w > 0.0 and self.boss_max_prog > 0.0:
+            b_prog = min(self.boss_max_prog, max(0.0, float(res.boss_damage_progress)))
+            boss_killed = leaked_boss_w <= 0.0 and b_prog >= self.boss_max_prog - 0.01
+            if boss_killed:
+                boss_killed_cnt = float(sum(self.spawn_counts.get(n, 1) for n in self.boss_names))
+            boss_earned = boss_w * (0.75 * (b_prog / self.boss_max_prog) + (0.25 if boss_killed else 0.0))
+
+        n_boss_tot = sum(self.spawn_counts.get(n, 1) for n in self.boss_names)
+        n_mob = max(1, int(res.total_enemies) - n_boss_tot)
+        mob_killed = max(0.0, float(res.enemies_killed) - boss_killed_cnt)
+        mob_dmg = max(0.0, float(res.unkilled_damage_progress))
+        mob_ratio = min(1.0, (mob_killed + 0.75 * mob_dmg) / n_mob)
+        mob_earned = max(0.0, mob_w * mob_ratio - 0.25 * leaked_mob_w)
+
+        pct = min(99.99, max(0.0, 100.0 * (boss_earned + mob_earned) / total_w))
+        return (round(pct, 4), -int(res.ally_deaths), 0.05 * float(res.duration_sec))
+
+    def update_from_elites(self, elite_results: Sequence[BattleSimResult]) -> None:
+        if not elite_results:
+            return
+        n = float(len(elite_results))
+        leaked_sets = [
+            {ev.actor for ev in r.events if ev.kind == "LEAK"}
+            for r in elite_results
+        ]
+        for name, bw in self.base_w.items():
+            r_leak = sum(1.0 for s in leaked_sets if name in s) / n
+            nxt = self.cur_w[name] * (1.0 + 0.35 * r_leak - 0.08 * (1.0 - r_leak))
+            self.cur_w[name] = max(bw, min(8.0 * bw, nxt))
 
 
 def _build_templates(
@@ -968,6 +1058,7 @@ def evolve_placements_with_simulator(
     locked_rcs: set[tuple[int, int]] | None = None,
     eval_dt: float = 0.25,
     on_generation: Callable[[EvolutionGenerationStats], None] | None = None,
+    use_native: bool = True,
 ) -> EvolutionaryPlacementResult:
     """Discover winning placements and assess stage+squad difficulty via `(mu + lambda)` evolution.
 
@@ -985,6 +1076,9 @@ def evolve_placements_with_simulator(
         extract_battle_schedule,
         simulate_stage_battle,
     )
+    from src.sim.native_bridge import is_native_sim_available, simulate_batch_native
+
+    native_enabled = bool(use_native) and is_native_sim_available()
 
     t_start = time.perf_counter()
     pop_size = max(4, int(population_size))
@@ -1095,6 +1189,7 @@ def evolve_placements_with_simulator(
     peak_progress_seen = -1.0
     stagnant_gens = 0
     stop_reason = "max_generations"
+    threat_scorer = _AdaptiveThreatScorer(stage)
 
     # Distributed mutation schedule for each elite's `n_children` (9 by default) offspring
     base_modes = ("local", "local", "local", "medium", "medium", "medium", "multi", "multi", "crossover")
@@ -1105,12 +1200,52 @@ def evolve_placements_with_simulator(
         gen_hits = 0
         scored: list[tuple[tuple[Any, ...], PlacementGenome, BattleSimResult]] = []
 
+        # Evaluate all uncached genomes in this generation (batched in Rust rayon when available!)
+        if native_enabled:
+            uncached_sigs: list[tuple[Any, ...]] = []
+            uncached_batches: list[
+                tuple[list[TilePlacementHint], dict[tuple[int, int], str] | None, dict[tuple[int, int], str] | None]
+            ] = []
+            seen_batch: set[tuple[Any, ...]] = set()
+            for genome in population:
+                sig = genome.signature()
+                if sig not in eval_cache and sig not in seen_batch:
+                    seen_batch.add(sig)
+                    hints, sk_map, ret_map = _decode_genome(stage, genome, templates, eff_roster)
+                    uncached_sigs.append(sig)
+                    uncached_batches.append((hints, sk_map or None, ret_map or None))
+            if uncached_batches:
+                batch_results = simulate_batch_native(
+                    stage,
+                    uncached_batches,
+                    level_json=level_json,
+                    roster=eff_roster,
+                    challenge_mode=challenge_mode,
+                    respect_input_order=True,
+                    dt=eval_dt,
+                    record_events=True,
+                    _schedule=schedule,
+                )
+                for sig, res in zip(uncached_sigs, batch_results):
+                    eval_cache[sig] = (_evolution_fitness(res, last_spawn_t), res)
+                    total_evals += 1
+                    gen_evals += 1
+
+        seen_in_gen: set[tuple[Any, ...]] = set()
         for genome in population:
-            fit, res, was_hit = _eval_genome(genome)
-            if was_hit:
-                gen_hits += 1
+            sig = genome.signature()
+            if native_enabled and sig in eval_cache:
+                fit, res = eval_cache[sig]
+                if sig in seen_in_gen or sig not in seen_batch:
+                    total_cache_hits += 1
+                    gen_hits += 1
+                seen_in_gen.add(sig)
             else:
-                gen_evals += 1
+                fit, res, was_hit = _eval_genome(genome)
+                if was_hit:
+                    gen_hits += 1
+                else:
+                    gen_evals += 1
             scored.append((fit, genome, res))
             if res.cleared:
                 g_sig = genome.signature()
@@ -1119,23 +1254,40 @@ def evolve_placements_with_simulator(
 
         scored.sort(key=lambda item: item[0], reverse=True)
 
-        # Select top `n_elites` prioritizing distinct placement signatures so elites stay diverse
+        # Dual-Archive Elitism: ~70% selected by Dynamic Adaptive Threat score (bridges out of
+        # 2★ boss-leak local optima) + ~30% by true unweighted objective (preserves mob lanes).
+        scored_by_threat = sorted(
+            scored,
+            key=lambda item: threat_scorer.score_tuple(item[2], last_spawn_t),
+            reverse=True,
+        )
         elites: list[tuple[tuple[Any, ...], PlacementGenome, BattleSimResult]] = []
         seen_elite_sigs: set[tuple[Any, ...]] = set()
-        for item in scored:
+        n_threat_elites = max(1, (n_elites * 7) // 10)
+        for item in scored_by_threat:
             sig = item[1].signature()
             if sig not in seen_elite_sigs:
                 seen_elite_sigs.add(sig)
                 elites.append(item)
-                if len(elites) >= n_elites:
+                if len(elites) >= n_threat_elites:
                     break
+        for item in scored:
+            if len(elites) >= n_elites:
+                break
+            sig = item[1].signature()
+            if sig not in seen_elite_sigs:
+                seen_elite_sigs.add(sig)
+                elites.append(item)
         if len(elites) < n_elites:
             for item in scored:
                 if len(elites) >= n_elites:
                     break
                 elites.append(item)
 
-        top_fit, top_genome, top_res = elites[0]
+        # Escalate Threat weights of enemies still leaking among current elites
+        threat_scorer.update_from_elites([r for _, _, r in elites])
+
+        top_fit, top_genome, top_res = scored[0]
         if best_fit is None or top_fit > best_fit:
             best_fit = top_fit
             best_genome = top_genome
@@ -1174,16 +1326,15 @@ def evolve_placements_with_simulator(
         if _is_clean_3star(top_res) and first_3star_gen is None:
             first_3star_gen = gen
 
-        # Track saturation / improvement across generations (including continuous boss/enemy HP damage progress)
-        top_progress = (
-            float(top_res.enemies_killed)
-            + float(top_res.unkilled_damage_progress)
-            + 3.0 * float(top_res.boss_damage_progress)
+        # Track saturation / improvement across generations (keep evolving past 2★ leaks while boss/damage progress rises!)
+        top_progress = max(
+            float(r.enemies_killed) + float(r.unkilled_damage_progress) + 3.0 * float(r.boss_damage_progress)
+            for _, _, r in elites
         )
         improved_peak = (
             star3_cnt > peak_3star_seen
             or (peak_3star_seen <= 0 and cleared_cnt > peak_cleared_seen)
-            or (peak_cleared_seen <= 0 and top_progress > peak_progress_seen + 0.05)
+            or (peak_3star_seen <= 0 and top_progress > peak_progress_seen + 0.05)
         )
         if star3_cnt > peak_3star_seen:
             peak_3star_seen = star3_cnt

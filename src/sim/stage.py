@@ -215,7 +215,7 @@ class StageEnemyEntry(BaseModel):
     aoe_skill_cooldown: float = Field(default=0.0, ge=0.0)
     # Extended authentic Arknights enemy traits & skills
     taunt_level: int = Field(default=0)
-    hp_recovery_per_sec: float = Field(default=0.0, ge=0.0)
+    hp_recovery_per_sec: float = Field(default=0.0, ge=-10000.0)
     phys_hitrate: float = Field(default=1.0, ge=0.1, le=1.0)
     arts_hitrate: float = Field(default=1.0, ge=0.1, le=1.0)
     block_cost: int = Field(default=1, ge=0, le=5)  # 0 = unblockable (Wraith), 2/3 = heavy multi-block
@@ -232,7 +232,9 @@ class StageEnemyEntry(BaseModel):
     aura_dps: float = Field(default=0.0, ge=0.0)
     aura_radius: float = Field(default=0.0, ge=0.0)
     refraction_res: float = Field(default=0.0, ge=0.0)
-    damage_reduction: float = Field(default=0.0, ge=0.0, le=0.85)
+    damage_reduction: float = Field(default=0.0, ge=0.0, le=0.95)
+    dmg_red_only_unblocked: bool = False
+    grants_blocker_block: bool = False
     death_spawn_count: int = Field(default=0, ge=0, le=4)
     # Full data-driven enemy attributes, stances, elemental/cold/heal/bind/summon skills
     attack_speed: float = Field(default=100.0, gt=0.0)
@@ -1363,7 +1365,7 @@ def _resolve_stage_enemy_entry(
 
     # Cold / Freeze / Death-freeze / Frozen bonus damage
     cold_duration = 0.0
-    freeze_on_death_sec = max(0.0, min(15.0, float(bb_map.get("boom.freeze") or 0.0)))
+    freeze_on_death_sec = max(0.0, min(5.0, float(bb_map.get("boom.freeze") or 0.0)))
     frozen_target_atk_mult = 1.0
     if "빙결된" in ability_text and ("대미지" in ability_text or "공격력" in ability_text):
         frozen_target_atk_mult = 2.5 if "3배" not in ability_text else 3.0
@@ -1418,6 +1420,7 @@ def _resolve_stage_enemy_entry(
         if not isinstance(sk, dict):
             continue
         pkey = str(sk.get("prefabKey") or "").lower()
+        is_phase2_sk_variant = any(tag in pkey for tag in ("[half]", "[phase2]", "[rage]"))
         cd = float(sk.get("cooldown") or 0.0)
         init_cd = float(sk.get("initCooldown") or 0.0)
         s_bb: dict[str, float] = {}
@@ -1449,7 +1452,7 @@ def _resolve_stage_enemy_entry(
         if "cold" in pkey or "freeze" in s_bb:
             f_dur = float(s_bb.get("freeze") or s_bb.get("duration") or 5.0)
             if f_dur > 0.0:
-                cold_duration = max(cold_duration, min(15.0, f_dur))
+                cold_duration = max(cold_duration, min(5.0, f_dur))
         if "multiattack" in pkey:
             multi_target_count = max(multi_target_count, int(round(float(s_bb.get("max_target") or 2.0))))
         if pkey in ("boom", "boomb") or "boom" in pkey:
@@ -1459,7 +1462,7 @@ def _resolve_stage_enemy_entry(
             if float(s_bb.get("range_radius") or 0.0) > 0.0:
                 death_boom_radius = max(death_boom_radius, float(s_bb["range_radius"]))
             if float(s_bb.get("freeze") or 0.0) > 0.0:
-                freeze_on_death_sec = max(freeze_on_death_sec, min(15.0, float(s_bb["freeze"])))
+                freeze_on_death_sec = max(freeze_on_death_sec, min(5.0, float(s_bb["freeze"])))
         if "charge" in pkey:
             charge_speed_bonus = max(charge_speed_bonus, float(s_bb.get("move_speed") or 0.6))
             charge_atk_scale = max(charge_atk_scale, float(s_bb.get("atk_scale") or 1.6))
@@ -1485,13 +1488,13 @@ def _resolve_stage_enemy_entry(
             if cd > 1.0:
                 enemy_shield_cooldown = max(enemy_shield_cooldown, cd)
         if "dragon_fire.basedamage" in s_bb and 0.5 < cd < 600.0:
-            # Periodic burning DoT skill (e.g., Talulah DragonFire)
-            if dot_skill_dps <= 0.0 or cd < dot_skill_cooldown:
+            # Periodic burning DoT skill (e.g., Talulah DragonFire); do not let [Half] overwrite Phase-1 CDs!
+            if dot_skill_dps <= 0.0 or ((not is_phase2_sk_variant) and cd < dot_skill_cooldown):
                 dot_skill_dps = max(dot_skill_dps, float(s_bb.get("dragon_fire.basedamage") or 50.0))
                 dot_skill_duration = max(dot_skill_duration, min(35.0, float(s_bb.get("dragon_fire.duration") or 15.0)))
                 dot_skill_burst_dmg = max(dot_skill_burst_dmg, float(s_bb.get("dragon_fire.addondamage") or 0.0))
-                dot_skill_cooldown = cd if dot_skill_cooldown <= 0.0 else min(dot_skill_cooldown, cd)
-                dot_skill_init_cd = init_cd if init_cd > 0.0 else cd
+                dot_skill_cooldown = cd if (dot_skill_cooldown <= 0.0 or not is_phase2_sk_variant) else dot_skill_cooldown
+                dot_skill_init_cd = (init_cd if init_cd > 0.0 else cd) if (dot_skill_init_cd <= 0.0 or not is_phase2_sk_variant) else dot_skill_init_cd
         if ("summon" in pkey or pkey == "spawn") and s_str.get("enemy_key") and 1.0 < cd < 600.0:
             summon_enemy_id = s_str["enemy_key"]
             summon_count = max(1, min(4, int(round(float(s_bb.get("cnt") or 1.0)))))
@@ -1506,7 +1509,10 @@ def _resolve_stage_enemy_entry(
         )
         s_scale = max(float(s_bb.get("atk_scale") or 0.0), float(s_bb.get("magic_atk_scale") or 0.0))
         if s_rad >= 0.8 and s_scale >= 0.5:
-            if s_scale > aoe_skill_atk_scale or (s_scale == aoe_skill_atk_scale and (aoe_skill_cooldown <= 0.0 or cd < aoe_skill_cooldown)):
+            if s_scale > aoe_skill_atk_scale or (
+                s_scale == aoe_skill_atk_scale
+                and (aoe_skill_cooldown <= 0.0 or ((not is_phase2_sk_variant) and cd < aoe_skill_cooldown))
+            ):
                 aoe_skill_radius = s_rad
                 aoe_skill_atk_scale = s_scale
                 aoe_skill_cooldown = cd
@@ -1532,7 +1538,22 @@ def _resolve_stage_enemy_entry(
     for bk, bv in bb_map.items():
         if "taunt_level" in bk and bv != 0.0:
             e_taunt = max(e_taunt, int(round(bv)))
-    e_hp_rec = max(0.0, float(_extract_mval(attrs.get("hpRecoveryPerSec"), 0.0) or 0.0))
+    e_hp_rec = float(_extract_mval(attrs.get("hpRecoveryPerSec"), 0.0) or 0.0)
+    # Self-HP-draining enemies (Possessed Soldiers/Throwers, Bloodwitches, Sarkaz Drones):
+    # `talentBlackboard.periodic_damage.damage` drains their own HP every second!
+    is_self_hp_drain = False
+    pd_self_dmg = float(bb_map.get("periodic_damage.damage") or 0.0)
+    if (
+        pd_self_dmg > 0.0
+        and "musqrl" not in eid.lower()
+        and (
+            any(k in combined_text for k in ("지속적으로", "HP를 잃", "HP가 감소", "체력을 잃"))
+            or any(k in eid.lower() for k in ("rager", "rageth", "ltlntc", "dair", "dqger", "mugnfu"))
+        )
+    ):
+        pd_int = max(0.5, float(bb_map.get("periodic_damage.interval") or 1.0))
+        e_hp_rec -= pd_self_dmg / pd_int
+        is_self_hp_drain = True
     raw_p_hit = float(_extract_mval(attrs.get("damageHitratePhysical"), 1.0) or 1.0)
     raw_m_hit = float(_extract_mval(attrs.get("damageHitrateMagical"), 1.0) or 1.0)
     evade_p = min(0.75, max(0.0, float(bb_map.get("evade.prob") or 0.0)))
@@ -1561,7 +1582,7 @@ def _resolve_stage_enemy_entry(
     if reflect_scale <= 0.0 and "반사" in ability_text:
         reflect_scale = 0.25
 
-    aura_dps = max(0.0, float(bb_map.get("periodic_damage.damage") or 0.0))
+    aura_dps = 0.0 if (is_self_hp_drain and "aura.range_radius" not in bb_map) else max(0.0, float(bb_map.get("periodic_damage.damage") or 0.0))
     aura_radius = max(0.0, float(bb_map.get("aura.range_radius") or (1.5 if aura_dps > 0.0 else 0.0)))
     # Patriot Phase 2 & Revive burning aura (`immo_trigger[rage].interval` + `Immo[Rage]` atk_scale=0.0521 -> ~125 True DPS)
     if aura_dps <= 0.0 and "immo_trigger[rage].interval" in bb_map:
@@ -1578,10 +1599,13 @@ def _resolve_stage_enemy_entry(
             aura_dps = max(60.0, e_atk * 0.08)
         aura_radius = 1.6
     refraction_res = max(0.0, float(bb_map.get("refracting.magic_resistance") or 0.0))
+    grants_blocker_block = float(bb_map.get("buff_to_blocker.block_cnt") or 0.0) > 0.0
+    dmg_red_only_unblocked = grants_blocker_block
     dmg_red = min(0.80, max(0.0, float(bb_map.get("weakness.damage_resistance") or 0.0)))
     for bk, bv in bb_map.items():
         if bk.endswith(".damage_resistance") and 0.0 < bv < 0.95:
-            dmg_red = max(dmg_red, min(0.80, bv))
+            cap_dr = 0.90 if dmg_red_only_unblocked else 0.80
+            dmg_red = max(dmg_red, min(cap_dr, bv))
 
     death_spawn_enemy_id = (
         bb_str_map.get("deadspawn.enemy_key")
@@ -1698,6 +1722,8 @@ def _resolve_stage_enemy_entry(
         aura_radius=round(aura_radius, 2),
         refraction_res=round(refraction_res, 1),
         damage_reduction=round(dmg_red, 3),
+        dmg_red_only_unblocked=dmg_red_only_unblocked,
+        grants_blocker_block=grants_blocker_block,
         death_spawn_count=death_spawn_cnt,
         attack_speed=round(e_aspd, 1),
         not_count_in_total=not_count,

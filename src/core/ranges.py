@@ -243,8 +243,11 @@ def resolve_auto_spawn_token_spec(lo: OperatorLoadout) -> AutoSpawnTokenSpec | N
     sbb = (lo.skill.blackboard if lo.skill else None) or {}
     sub = op.sub_profession_id or ""
 
-    # 1) Return-position markers (Ulpianus S3 `헷갈리지 않는 방향`, Bellone S3 `결속`, etc.):
-    #    NEVER manually deployed — left behind automatically at origin when operator dashes!
+    # 1) Return-position markers (Ulpianus S3 `헷갈리지 않는 방향`, Bellone S3 `결속`, etc.)
+    #    and passive Defense Point freeze overlays (Pramanix Alter `방어 포인트 (빙결 상태)`):
+    #    NEVER spawned as ground-tile combat blockers!
+    if tok.token_id == "token_10058_sbell2_icetgt" or "방어 포인트" in tok.name:
+        return None
     if (
         tok.token_id in ("token_10039_ulpia_block", "token_10065_demetr_dmtpos")
         or ("복귀" in tdesc and "배치 불가" in tdesc)

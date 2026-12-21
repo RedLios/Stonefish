@@ -111,6 +111,14 @@ def build_operator_names(
     return len(names)
 
 
+def _normalize_unit_alias(raw: str) -> str:
+    """Casefold and strip decorative Chinese/ASCII quotation marks around token names (e.g. `“弦惊”`)."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    return s.strip('"\'“”‘’「」『』').strip().casefold()
+
+
 def load_non_playable_unit_names(
     *,
     data_dir: Path = DATA_DIR,
@@ -118,9 +126,11 @@ def load_non_playable_unit_names(
 ) -> set[str]:
     """Collect casefolded names of TOKEN / TRAP / non-obtainable units from cached character tables.
 
-    Used by copilot batch import to distinguish summons/stage devices from unknown operators.
+    Excludes names that collide with genuinely playable operators (e.g. `阿米娅` / `Mon3tr`) so
+    playable operator deploys are never accidentally stripped during copilot ingestion.
     """
-    out: set[str] = set()
+    playable_names: set[str] = set()
+    non_playable: set[str] = set()
     for srv in servers:
         path = data_dir / srv / "gamedata" / "excel" / "character_table.json"
         if not path.exists():
@@ -129,13 +139,132 @@ def load_non_playable_unit_names(
         for char_id, entry in tbl.items():
             if not isinstance(entry, dict):
                 continue
-            if _playable(char_id, entry):
-                continue
+            target = playable_names if _playable(char_id, entry) else non_playable
             for field in ("name", "appellation"):
                 val = str(entry.get(field) or "").strip()
                 if val:
-                    out.add(val.casefold())
-    return out
+                    target.add(val.casefold())
+    return non_playable - playable_names
+
+
+# Canonical stage-deployable trap IDs prioritized when multiple event variants share the same CN name
+_CANONICAL_TRAP_IDS: tuple[str, ...] = (
+    "trap_001_crate",
+    "trap_012_mine",
+    "trap_018_bomb",
+    "trap_020_roadblock",
+)
+
+
+class TokenTrapNameIndex:
+    """Multilingual lookup for `token_*` summons and `trap_*` stage devices from `character_table.json`."""
+
+    def __init__(
+        self,
+        token_names_by_id: dict[str, set[str]],
+        trap_id_by_name: dict[str, str],
+        token_ids_by_name: dict[str, list[str]],
+    ) -> None:
+        self.token_names_by_id = token_names_by_id
+        self.trap_id_by_name = trap_id_by_name
+        self.token_ids_by_name = token_ids_by_name
+
+    @classmethod
+    def load(
+        cls,
+        *,
+        data_dir: Path = DATA_DIR,
+        servers: Sequence[str] = ("cn", "kr"),
+    ) -> "TokenTrapNameIndex":
+        token_names_by_id: dict[str, set[str]] = {}
+        token_ids_by_name: dict[str, list[str]] = {}
+        trap_candidates: dict[str, list[str]] = {}
+
+        for srv in servers:
+            path = data_dir / srv / "gamedata" / "excel" / "character_table.json"
+            if not path.exists():
+                continue
+            tbl = json.loads(path.read_text(encoding="utf-8"))
+            for unit_id, entry in tbl.items():
+                if not isinstance(entry, dict):
+                    continue
+                prof = str(entry.get("profession") or "").upper()
+                is_tok = unit_id.startswith("token_") or prof == "TOKEN"
+                is_trp = unit_id.startswith("trap_") or prof == "TRAP"
+                if not (is_tok or is_trp):
+                    continue
+                aliases: set[str] = set()
+                for field in ("name", "appellation"):
+                    raw = str(entry.get(field) or "").strip()
+                    if raw:
+                        aliases.add(raw.casefold())
+                        norm = _normalize_unit_alias(raw)
+                        if norm:
+                            aliases.add(norm)
+                if is_tok:
+                    s = token_names_by_id.setdefault(unit_id, set())
+                    s.update(aliases)
+                    for a in aliases:
+                        lst = token_ids_by_name.setdefault(a, [])
+                        if unit_id not in lst:
+                            lst.append(unit_id)
+                elif is_trp:
+                    for a in aliases:
+                        lst = trap_candidates.setdefault(a, [])
+                        if unit_id not in lst:
+                            lst.append(unit_id)
+
+        trap_id_by_name: dict[str, str] = {}
+        for alias, cands in trap_candidates.items():
+            chosen = next((cid for cid in _CANONICAL_TRAP_IDS if cid in cands), cands[0])
+            trap_id_by_name[alias] = chosen
+
+        return cls(
+            token_names_by_id=token_names_by_id,
+            trap_id_by_name=trap_id_by_name,
+            token_ids_by_name=token_ids_by_name,
+        )
+
+    def resolve_token_for_squad(
+        self,
+        raw_name: str,
+        squad_char_ids: Sequence[str],
+        char_to_token_ids: dict[str, list[str]],
+    ) -> tuple[str, str] | None:
+        """Resolve a summon deploy name against the tokens owned by operators in `squad_char_ids`."""
+        keys = []
+        low = (raw_name or "").strip().casefold()
+        if low:
+            keys.append(low)
+        norm = _normalize_unit_alias(raw_name)
+        if norm and norm not in keys:
+            keys.append(norm)
+        if not keys:
+            return None
+
+        cand_token_ids: set[str] = set()
+        for k in keys:
+            for tid in self.token_ids_by_name.get(k, ()):
+                cand_token_ids.add(tid)
+        if not cand_token_ids:
+            return None
+
+        for owner_cid in squad_char_ids:
+            owned = char_to_token_ids.get(owner_cid) or ()
+            for tid in owned:
+                if tid in cand_token_ids:
+                    return (owner_cid, tid)
+        return None
+
+    def resolve_trap(self, raw_name: str) -> str | None:
+        """Resolve a deployable stage device/trap name (e.g. `障碍物`, `干扰地雷`) to a canonical `trap_*` ID."""
+        low = (raw_name or "").strip().casefold()
+        if low in self.trap_id_by_name:
+            return self.trap_id_by_name[low]
+        norm = _normalize_unit_alias(raw_name)
+        if norm in self.trap_id_by_name:
+            return self.trap_id_by_name[norm]
+        return None
 
 
 class OperatorNameIndex:

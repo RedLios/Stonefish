@@ -87,18 +87,55 @@ def _compute_route_cum_dist(steps: Sequence[SimRouteStep]) -> tuple[float, ...]:
     return tuple(dists)
 
 
+_PROF_BIT_NAMES: tuple[tuple[int, str], ...] = (
+    (1, "PIONEER"),
+    (2, "WARRIOR"),
+    (4, "TANK"),
+    (8, "SNIPER"),
+    (16, "CASTER"),
+    (32, "MEDIC"),
+    (64, "SUPPORT"),
+    (128, "SPECIAL"),
+)
+
+
+def _decode_profession_mask(raw_pmask: Any) -> str:
+    """Decode Arknights `professionMask` (integer bitmask or string) into 'ALL' or pipe-separated profession names."""
+    if raw_pmask is None:
+        return "ALL"
+    s = str(raw_pmask).strip().upper()
+    if s in ("", "ALL", "NONE", "1023", "255"):
+        return "ALL"
+    if s.isdigit():
+        bits = int(s)
+        if bits <= 0 or (bits & 255) == 255:
+            return "ALL"
+        profs = [pname for bit, pname in _PROF_BIT_NAMES if bits & bit]
+        return "|".join(profs) if profs else "ALL"
+    return s
+
+
+def _matches_profession_mask(pmask: str, profession: str) -> bool:
+    if not pmask or pmask == "ALL":
+        return True
+    if "|" in pmask:
+        return profession in pmask.split("|")
+    return pmask == profession
+
+
 def _parse_stage_runes(
     level_json: dict[str, Any] | None,
     *,
     challenge_mode: bool = False,
     map_rows: int = 0,
 ) -> StageRuneModifiers:
-    """Parse stage-wide `runes` & `globalBuffs` from `level_*.json` (Normal + optional FOUR_STAR Challenge Mode)."""
+    """Parse stage-wide `runes` & `globalBuffs` from `level_*.json` (Normal + optional FOUR_STAR/SIX_STAR Challenge Mode)."""
     if not level_json:
         return StageRuneModifiers()
     allowed_masks = {"ALL", "NORMAL", "THREE_STAR"}
     if challenge_mode:
         allowed_masks.add("FOUR_STAR")
+        allowed_masks.add("SIX_STAR")
 
     g_lp: int | None = None
     cost_mul = 1.0
@@ -118,6 +155,7 @@ def _parse_stage_runes(
     e_add: dict[str, dict[str, float]] = {}
     e_rng: dict[str, float] = {}
     e_boom_mul = 1.0
+    enabled_hg: set[str] = set()
 
     for r in level_json.get("runes") or []:
         if not isinstance(r, dict):
@@ -126,9 +164,7 @@ def _parse_stage_runes(
         if mask not in allowed_masks:
             continue
         key = str(r.get("key") or "")
-        pmask = str(r.get("professionMask") or "ALL").upper()
-        if pmask in ("1023", "NONE", ""):
-            pmask = "ALL"
+        pmask = _decode_profession_mask(r.get("professionMask"))
         bmask = str(r.get("buildableMask") or "ALL").upper()
         bb_num: dict[str, float] = {}
         bb_str: dict[str, str] = {}
@@ -169,7 +205,9 @@ def _parse_stage_runes(
                     if cid_x.strip():
                         excl_cids.add(cid_x.strip())
             elif pmask != "ALL":
-                excl_profs.add(pmask)
+                for p_part in pmask.split("|"):
+                    if p_part:
+                        excl_profs.add(p_part)
         elif key in ("char_cost_mul", "cbuff_char_cost"):
             sc = bb_num.get("scale", 1.0)
             if sc > 0.05 and abs(sc - 1.0) > 1e-4:
@@ -209,6 +247,10 @@ def _parse_stage_runes(
             for bk, bv in bb_num.items():
                 if "boom" in bk and "atk_scale" in bk and bv > 0.1:
                     e_boom_mul *= bv
+        elif key == "level_hidden_group_enable":
+            hg_k = bb_str.get("key", "").strip()
+            if hg_k:
+                enabled_hg.add(hg_k)
 
     # Parse `globalBuffs` (toxic mist `periodic_damage`, DP-on-kill `kill_to_add_cost`)
     g_toxic_dps = 0.0
@@ -255,6 +297,7 @@ def _parse_stage_runes(
         global_periodic_true_dps=g_toxic_dps,
         global_kill_dp_gain=g_kill_dp,
         disable_natural_dp=disable_nat_dp,
+        enabled_hidden_groups=frozenset(enabled_hg),
     )
 
 
@@ -385,7 +428,7 @@ def extract_battle_schedule(
                         )
                     continue
                 if ctype in ("WAIT_FOR_SECONDS", "WAIT_CURRENT_FRAGMENT_TIME", "WAIT_CURRENT_WAVE_TIME"):
-                    w_sec = min(120.0, t_val) if ctype == "WAIT_FOR_SECONDS" else min(25.0, t_val)
+                    w_sec = min(300.0, t_val)
                     if disappeared:
                         pending_disappear_wait += w_sec
                     elif steps:
@@ -493,6 +536,9 @@ def extract_battle_schedule(
                             frag_end_rel = rel_frag_t + act_pre
                         continue
                     if act.get("isUnharmfulAndAlwaysCountAsKilled"):
+                        continue
+                    hg_act = str(act.get("hiddenGroup") or "").strip()
+                    if hg_act and hg_act not in runes.enabled_hidden_groups:
                         continue
                     rgrp = act.get("randomSpawnGroupKey")
                     if rgrp:
@@ -680,6 +726,12 @@ class _AllyUnit:
     requires_owner_range: bool = False
     is_kaltsit: bool = False
     is_mon3tr: bool = False
+    is_ling_owner: bool = False
+    is_ling_dragon: bool = False
+    is_skadi2_seaborn: bool = False
+    token_duration_sec: float = 0.0
+    skill_usage_mode: int = -1  # -1=Stonefish heuristic, 0=MAA manual, 1=MAA auto, 2=MAA cast N times
+    skill_times_limit: int = 1
     is_wandering_medic: bool = False
     # Authentic SP recovery, sub-profession traits, talent & skill mechanics
     sp_type: str = "INCREASE_WITH_TIME"
@@ -723,6 +775,7 @@ class _AllyUnit:
     skill_undying: bool = False
     skill_hp_bonus: float = 0.0
     skill_hp_drain_hps: float = 0.0
+    skill_hp_drain_ramp_sec: float = 0.0
     skill_zone_dps_ratio: float = 0.0
     skill_invuln_startup: float = 0.0
     # Extended authentic sub-profession, talent & skill combat parameters (all 71 branches!)
@@ -798,7 +851,26 @@ class _AllyUnit:
     # Special talent / passive / on-deploy mechanics
     talent_dmg_threshold: float = 0.0  # Lin T1 glass shield (negates hits <= 200; S3 3x = 600!)
     skill_dmg_threshold_mult: float = 1.0
-    talent_reflect_atk_scale: float = 0.0  # Mlynar T2 (0.18 * ATK Arts reflect!)
+    talent_reflect_atk_scale: float = 0.0  # Mlynar T2 (0.18 * ATK Arts reflect) / Hoshiguma S2 (1.0 * ATK Physical reflect)
+    talent_reflect_is_physical: bool = False
+    skill_reflect_atk_scale: float = 0.0  # Active/infinite skill thorns reflect (Hoshiguma Alt S1, Nian S2, Bubble S2)
+    skill_reflect_is_physical: bool = False
+    skill_reflect_uses_def: bool = False
+    second_cast_infinite: bool = False  # 2nd-cast permanent skills (Thorns S3, Typhon S2, Haruka S2, Poncirus S2, Zima Alt S2)
+    second_cast_atk: float = 0.0
+    second_cast_def: float = 0.0
+    second_cast_bat: float = 0.0
+    infinite_dp_per_sec: float = 0.0  # Ongoing DP/s while infinite_on (Poncirus S2 2nd cast)
+    heal_barrier_atk_scale: float = 0.0  # Nightingale S2 power-strike barrier
+    heal_counter_atk_scale: float = 0.0  # Haruka S2 heal-triggered Arts counter
+    heal_counter_targets: int = 3
+    heal_counter_radius: float = 1.7
+    ammo_per_attack: int = 1  # Chen Alter S3 consumes 2 ammo per 2-hit attack
+    ammo_only_on_status_heal: bool = False  # Lumen S3 consumes ammo only when cleansing status
+    spreadshooter_full_range_skill: bool = False  # Chen Alter S3 applies 1.5x trait to whole range
+    skill_fragile_pct: float = 0.0  # Direct skill fragile on hit (SilverAsh Alter S3 +30%)
+    passive_zone_dps_ratio: float = 0.0  # Passive ground Arts zone DPS even off-skill (Pramanix Alter T1 Snowfall)
+    skill_bonus_true_atk_scale: float = 0.0  # Bonus True damage on skill hit (Mlynar S3 +12% True)
     talent_revive_once: bool = False  # Horn T2 second-life revive (-50% max HP, +ASPD, +DEF)
     talent_revive_hp_mult: float = 0.5
     talent_revive_aspd: float = 0.0
@@ -832,6 +904,7 @@ class _AllyUnit:
     last_paid_cost: float = 0.0
     deployed_at_sec: float = 0.0
     has_cast_skill: bool = False
+    skill_cast_count: int = 0
     retreat_count: int = 0
     permanently_retired: bool = False
     cooldown_left: float = 0.0
@@ -1453,11 +1526,22 @@ def _build_ally_unit(
     tile_camo = tk in CAMOUFLAGE_TILE_KEYS
 
     if hint.is_token:
-        tok = op.token_for_skill(lo.skill_slot)
+        tok = None
+        if hint.token_name:
+            tkey = hint.token_name.strip().lower()
+            for cand in op.tokens:
+                if cand.token_id.lower() == tkey or cand.name.strip().lower() == tkey:
+                    tok = cand
+                    break
+        if tok is None:
+            tok = op.token_for_skill(lo.skill_slot)
         assert tok is not None
         is_trap = tok.kind == "TRAP"
         is_tactician_tok = op.sub_profession_id == "tactician"
-        hp = float(max(200, tok.max_hp)) if not is_trap else 99999.0
+        is_skadi2_seaborn = tok.token_id == "token_10017_skadi2_dedant"
+        is_ling_dragon = tok.token_id == "token_10020_ling_soul3"
+        is_cgbird_cage = tok.token_id == "token_10003_cgbird_bird"
+        hp = float(max(200, tok.max_hp)) if not (is_trap or is_skadi2_seaborn) else 99999.0
         atk = float(tok.atk)
         if is_trap and lo.skill is not None:
             # Trap detonation scales from operator ATK & skill multiplier
@@ -1467,24 +1551,32 @@ def _build_ally_unit(
         is_mon3tr = "mon3tr" in tok.name.lower() or op.char_id == "char_003_kalts"
         can_rev = "촬영" in tok.name or "lens" in tok.token_id.lower()
         tok_cost = 0.0 if is_tactician_tok else float(max(0, tok.cost))
+        if tok.token_id.startswith("token_10020_ling_soul"):
+            # Authentic Ling Module Y (`LIN-Y` Stage 3): -5 DP cost on all Ling summons (23->18 for S3 dragon!)
+            spec_ling = resolve_operator_spec(op, roster)
+            if spec_ling.phase >= 2 and spec_ling.level >= 60:
+                tok_cost = float(max(4, int(tok.cost) - 5))
+        tok_dur = 25.0 if is_skadi2_seaborn else (33.0 if is_cgbird_cage else 0.0)
+        tok_taunt = max(1, int(tok.taunt_level)) if is_cgbird_cage else int(tok.taunt_level)
+        tok_uses_lim = False if (is_skadi2_seaborn or is_cgbird_cage or is_trap or is_tactician_tok) else bool(hint.uses_deploy_limit)
         return _AllyUnit(
             uid=uid,
             hint=hint,
             label=hint.token_name or tok.name,
             is_token=True,
-            uses_deploy_limit=hint.uses_deploy_limit,
+            uses_deploy_limit=tok_uses_lim,
             deploy_cost=tok_cost,
             max_hp=hp,
             hp=hp,
-            base_atk=atk,
-            active_atk=atk,
+            base_atk=0.0 if is_skadi2_seaborn else atk,
+            active_atk=0.0 if is_skadi2_seaborn else atk,
             base_def=float(tok.defense),
             active_def=float(tok.defense),
             res=float(tok.magic_resistance),
             base_bat=max(0.4, float(tok.base_attack_time)),
             active_bat=max(0.4, float(tok.base_attack_time)),
-            base_block=int(tok.block_cnt),
-            active_block=int(tok.block_cnt),
+            base_block=0 if is_skadi2_seaborn else int(tok.block_cnt),
+            active_block=0 if is_skadi2_seaborn else int(tok.block_cnt),
             base_targets=3 if tok.is_aoe else 1,
             active_targets=3 if tok.is_aoe else 1,
             hit_count=1,
@@ -1501,7 +1593,7 @@ def _build_ally_unit(
             dp_gen_amount=0.0,
             self_hps=0.0,
             respawn_time=float(tok.respawn_time) if tok.respawn_time and tok.respawn_time > 0 else (5.0 if is_trap else 20.0),
-            taunt=int(tok.taunt_level),
+            taunt=tok_taunt,
             sp_cost=0.0,
             init_sp=0.0,
             duration=0.0,
@@ -1513,9 +1605,12 @@ def _build_ally_unit(
             skill_cells=frozenset(hint.skill_range_cells or hint.base_range_cells or ((hint.row, hint.col),)),
             requires_owner_range=is_mon3tr,
             is_mon3tr=is_mon3tr,
+            is_ling_dragon=is_ling_dragon,
+            is_skadi2_seaborn=is_skadi2_seaborn,
+            token_duration_sec=tok_dur,
             tile_def_mult=tile_def_m,
             tile_regen_hps=tile_regen,
-            tile_hazard_dps=0.0 if is_trap else tile_haz,
+            tile_hazard_dps=0.0 if (is_trap or is_skadi2_seaborn) else tile_haz,
             tile_air_atk_mult=tile_air_m,
             tile_camouflage=tile_camo,
         )
@@ -1604,6 +1699,16 @@ def _build_ally_unit(
 
     b_dmg = op.basic_damage_type
     a_dmg = b_dmg if no_skill_forced else act.damage_type
+    # Guard Medics (Nightingale S2, RoseSalt S2, Kal'tsit S1) against false ARTS/PHYSICAL override from shield/DR text
+    if (
+        (not no_skill_forced)
+        and op.profession == "MEDIC"
+        and op.sub_profession_id != "incantationmedic"
+        and op.char_id != "char_4179_monstr"
+        and not (op.char_id == "char_003_kalts" and lo.skill_slot == 3)
+        and (sk is None or "적 우선 선택" not in (sk.description or ""))
+    ):
+        a_dmg = "HEAL"
     is_pure_heal = (b_dmg == "HEAL") and (a_dmg == "HEAL")
     is_hybrid_heal = (not is_pure_heal) and (f["hybrid_healer"] >= 0.5 or a_dmg == "HEAL" or b_dmg == "HEAL")
 
@@ -1620,7 +1725,13 @@ def _build_ally_unit(
         )
         if has_dp_skill:
             dp_gen = float(bb.get("value") or bb.get("cost") or (14.0 if op.sub_profession_id == "bearer" else 9.0))
-            dp_gen = max(4.0, min(22.0, dp_gen))
+            if "svash2_s_3[start_cost].cost" in bb:
+                sc0 = float(bb.get("svash2_s_3[start_cost].cost") or 9.0)
+                sc_tick = float(bb.get("svash2_s_3[cost].cost") or 1.0)
+                sc_iv = max(0.5, float(bb.get("svash2_s_3[cost].interval") or 2.0))
+                dp_gen = sc0 + (sc_tick / sc_iv) * max(0.0, float(sk.duration or 48.0))
+            else:
+                dp_gen = max(4.0, min(22.0, dp_gen))
 
     # Gate talents & blackboards accurately by (phase, level, potential_rank) + merge fixed Module `parts` overrides!
     mod_trait_bb: dict[str, float] = {}
@@ -1746,8 +1857,14 @@ def _build_ally_unit(
                 if lv_ammo >= 1:
                     ammo_max = lv_ammo
             if has_dp_skill:
-                lv_dp = float(bb_lv.get("value") or bb_lv.get("cost") or dp_gen)
-                dp_gen = max(4.0, min(22.0, lv_dp))
+                if "svash2_s_3[start_cost].cost" in bb_lv:
+                    sc0 = float(bb_lv.get("svash2_s_3[start_cost].cost") or 9.0)
+                    sc_tick = float(bb_lv.get("svash2_s_3[cost].cost") or 1.0)
+                    sc_iv = max(0.5, float(bb_lv.get("svash2_s_3[cost].interval") or 2.0))
+                    dp_gen = sc0 + (sc_tick / sc_iv) * max(0.0, dur)
+                else:
+                    lv_dp = float(bb_lv.get("value") or bb_lv.get("cost") or dp_gen)
+                    dp_gen = max(4.0, min(22.0, lv_dp))
 
     # --- Data-driven extraction of Sub-Profession Traits, Talents (blackboard), and Skill Modifiers ---
     subp = op.sub_profession_id or ""
@@ -1868,10 +1985,13 @@ def _build_ally_unit(
     heal_sp_b = 0.0
     tal_dmg_thresh = 0.0
     tal_reflect_sc = 0.0
+    tal_reflect_phys = False
     tal_revive_once = False
     tal_revive_hp_m = 0.5
     tal_revive_aspd = 0.0
     tal_revive_def_p = 0.0
+    passive_zone_dps_r = 0.0
+    sk_bonus_true_sc = 0.0
     per_sp_gain = 0.0
     per_sp_int = 0.0
     t_stk_int = 0.0
@@ -2038,11 +2158,14 @@ def _build_ally_unit(
             for bk, bv in tbb.items():
                 if "interval" in bk.lower() and bv > 0.0:
                     talent_undying_dur = max(talent_undying_dur, float(bv))
-        if "쓰러져도 퇴각하지 않으며" in td and float(tbb.get("hp_ratio", 0.0)) >= 0.5:
+        if ("쓰러져도 퇴각하지 않으며" in td or "치명상을 입을 시" in td) and float(tbb.get("hp_ratio", 0.0)) >= 0.5:
             tal_revive_once = True
-            tal_revive_hp_m = max(0.3, float(tbb.get("max_hp", 0.5)))
+            tal_revive_hp_m = max(0.3, float(tbb.get("max_hp", tbb.get("hp_ratio", 0.5))))
             tal_revive_aspd = max(0.0, float(tbb.get("attack_speed", 0.0)))
             tal_revive_def_p = max(0.0, float(tbb.get("def", 0.0)))
+        if float(tbb.get("talent_magic_scale", 0.0)) > 0.0 and float(tbb.get("interval", 0.0)) >= 1.0:
+            # Passive periodic ground Arts zone (e.g., Pramanix Alter T1 Snowfall: 0.85 * ATK every 5.5s!)
+            passive_zone_dps_r = max(passive_zone_dps_r, float(tbb["talent_magic_scale"]) / float(tbb["interval"]))
 
         # 12) Redeploy cooldown & cost modifiers
         if "respawn_time" in tbb:
@@ -2164,6 +2287,7 @@ def _build_ally_unit(
     sk_dmg_red = 0.0
     sk_undying = False
     sk_hp_drain = 0.0
+    sk_hp_drain_ramp = 0.0
     sk_invuln_start = 0.0
     sk_sluggish = 0.0
     sk_cold = 0.0
@@ -2183,6 +2307,22 @@ def _build_ally_unit(
     sk_range_ally_heal_r = 0.0
     sk_dmg_thresh_m = 1.0
     sk_stealth = False
+    sk_reflect_sc = 0.0
+    sk_reflect_phys = False
+    sk_reflect_def = False
+    sec_cast_inf = False
+    sec_cast_atk = 0.0
+    sec_cast_def = 0.0
+    sec_cast_bat = 0.0
+    inf_dp_ps = 0.0
+    heal_bar_sc = 0.0
+    heal_cnt_sc = 0.0
+    heal_cnt_tgts = 3
+    heal_cnt_rad = 1.7
+    ammo_per_atk = 1
+    ammo_only_status = False
+    spread_full_rng = False
+    sk_fragile_pct = 0.0
     dep_aoe_sc = 0.0
     dep_aoe_hits = 1
     dep_stun = 0.0
@@ -2222,7 +2362,9 @@ def _build_ally_unit(
             sk_regen_hps += hp * float(sbb["hp_recovery_per_sec_by_max_hp_ratio"])
         if float(sbb.get("hp_recovery_per_sec", 0.0)) > 0.0:
             sk_regen_hps += float(sbb["hp_recovery_per_sec"])
-        if ("회복" in sdesc) and float(sbb.get("hp_ratio", 0.0)) > 0.0 and ("감소" not in sdesc):
+        if "즉시 HP 전부 회복" in sdesc or "HP를 전부 회복" in sdesc:
+            sk_cast_heal = max(sk_cast_heal, 1.0)
+        elif ("회복" in sdesc) and float(sbb.get("hp_ratio", 0.0)) > 0.0 and ("감소" not in sdesc):
             sk_cast_heal = float(sbb["hp_ratio"])
         if ("보호막" in sdesc) and float(sbb.get("hp_ratio", 0.0)) > 0.0:
             if "배치 즉시" in sdesc:
@@ -2237,7 +2379,12 @@ def _build_ally_unit(
         if "HP가 1 미만으로" in sdesc or "전투 불능 상태가 되지" in sdesc or "HP가 최소 1 유지" in sdesc:
             sk_undying = True
         if ("HP가 점차 감소" in sdesc or "초당 최대 HP의" in sdesc or "초당 HP" in sdesc) and ("감소" in sdesc) and float(sbb.get("hp_ratio", 0.0)) > 0.0:
-            sk_hp_drain = (hp + sk_hp_bonus) * min(0.12, float(sbb["hp_ratio"]) * 0.5)
+            if "점차 감소" in sdesc:
+                # Authentic Surtr S3 linear ramp: 0 -> hp_ratio (20%/s) over duration (60s)
+                sk_hp_drain = (hp + sk_hp_bonus) * min(0.30, float(sbb["hp_ratio"]))
+                sk_hp_drain_ramp = max(10.0, float(sbb.get("duration", 60.0)))
+            else:
+                sk_hp_drain = (hp + sk_hp_bonus) * min(0.12, float(sbb["hp_ratio"]) * 0.5)
         if ("무적" in sdesc or "공격하지 않으며" in sdesc) and float(sbb.get("sleep", 0.0)) > 0.0:
             sk_invuln_start = float(sbb["sleep"])
 
@@ -2284,7 +2431,7 @@ def _build_ally_unit(
                 sk_sluggish = max(sk_sluggish, float(sbb[bk]))
         if float(sbb.get("cold", 0.0)) > 0.0:
             sk_cold = max(sk_cold, float(sbb["cold"]))
-        for bk in ("stun", "attack@stun", "attack@s3_stun"):
+        for bk in ("stun", "attack@stun", "attack@s3_stun", "stun_duration"):
             if float(sbb.get(bk, 0.0)) > 0.0:
                 sk_stun = max(sk_stun, min(8.0, float(sbb[bk])))
         if sk_stun > 0.0 and 0.0 < float(sbb.get("attack@prob", sbb.get("prob", 0.0))) < 1.0:
@@ -2427,6 +2574,178 @@ def _build_ally_unit(
             if not no_skill_forced:
                 a_atk_pct_u = float(sbb.get("atk", 2.6))
                 a_atk = max(b_atk * 0.5, b_atk * (1.0 + max(-0.5, a_atk_pct_u)))
+
+        # Permanent PASSIVE skills (e.g., Hoshiguma S2 +30% DEF & 100% Physical Thorns, Verdant S1, Ethan S1)
+        is_fast_redep_probe = (op.sub_profession_id == "executor") or (eff_respawn <= 22.0)
+        if eff_skill_type == "PASSIVE" and sp_cost <= 0.0 and dur <= 0.0 and not is_fast_redep_probe and not no_skill_forced:
+            is_inf = True
+            if float(sbb.get("atk_scale", 0.0)) > 0.0 and any(
+                k in sdesc for k in ("반사", "되돌려", "공격한 적에게", "공격을 받을 때마다", "공격받을 때마다")
+            ):
+                tal_reflect_sc = max(tal_reflect_sc, float(sbb["atk_scale"]))
+                tal_reflect_phys = ("물리" in sdesc)
+
+        # Guardian / Healing Defender instant charge-heal skills (Saria S1/S2, Shu S1, Nearl S1, Gummy S1, Blemishine S1)
+        h_sc_sk = float(sbb.get("heal_scale", 0.0))
+        if (not is_pure_heal) and (not no_skill_forced) and h_sc_sk > 0.0 and dur <= 0.0 and sp_cost > 0.0:
+            is_hybrid_heal = True
+            is_ps = True
+            a_dmg = "HEAL"
+            a_atk = max(b_atk * 0.8, b_atk * h_sc_sk)
+            if any(k in sdesc for k in ("주변의 모든 아군", "범위 내 모든 아군", "범위 내의 모든 아군")):
+                eff_active_targets = max(eff_active_targets, 8)
+
+        # --- Patch 2: Systemic skill parsing (multi-target, multi-hit, active reflect, 2nd-cast infinite, special kits) ---
+        if not no_skill_forced:
+            # 1) Missed extra-target descriptions (Eyja Alt S1, Lappland S2, Typhon S2, Narantuya S1, Lemuen S1, Whisperain S1, Warmy S2)
+            m_add_t = re.search(
+                r"(?:추가로\s*(?:아군\s*유닛|적|목표)\s*(\d+)명|(\d+)명을\s*추가로\s*(?:공격|치료)|(?:치료|공격)\s*목표\s*수\s*\+(\d+))",
+                sdesc,
+            )
+            if m_add_t:
+                add_n = int(next(g for g in m_add_t.groups() if g is not None))
+                eff_active_targets = max(eff_active_targets, eff_base_targets + add_n)
+            m_sim_t = re.search(r"동시에\s*목표\s*(\d+)개", sdesc)
+            if m_sim_t:
+                eff_active_targets = max(eff_active_targets, int(m_sim_t.group(1)))
+            m_arr_t = re.search(r"화살\s*(\d+)발\s*발사", sdesc)
+            if m_arr_t:
+                eff_active_targets = max(eff_active_targets, int(m_arr_t.group(1)))
+            if "회 튕김" in sdesc and float(sbb.get("attack@times", 0.0)) >= 1.0:
+                bnc_n = int(round(float(sbb["attack@times"])))
+                eff_active_targets = max(eff_active_targets, 1 + bnc_n)
+                eff_hit_count = 1
+            if "직선 범위 내 적에게" in sdesc:
+                eff_active_targets = max(eff_active_targets, 4)
+
+            # 2) Missed multi-hit descriptions (Chen Alter S3, Ascalon S1, Pallas S1)
+            m_hits = re.search(r"(?:연속\s*([2-9])회\s*공격|공격이\s*([2-9])회\s*대미지|([2-9])연타|([2-9])회\s*연속\s*공격)", sdesc)
+            if m_hits:
+                h_n = int(next(g for g in m_hits.groups() if g is not None))
+                eff_hit_count = max(eff_hit_count, h_n)
+
+            # 3) Chen Alter S3 & attack@def / attack@move_speed / 2-ammo-per-attack / full-range trait
+            if float(sbb.get("attack@def", 0.0)) < 0.0:
+                adv = abs(float(sbb["attack@def"]))
+                if adv > 1.0:
+                    sk_def_flat = max(sk_def_flat, adv)
+                else:
+                    sk_def_pct = max(sk_def_pct, min(0.85, adv))
+            if float(sbb.get("attack@move_speed", 0.0)) < 0.0:
+                sk_range_slow = max(sk_range_slow, min(0.80, abs(float(sbb["attack@move_speed"]))))
+            if is_ammo_sk and ("공격당 탄약 2발" in sdesc or "탄약 2발씩" in sdesc):
+                ammo_per_atk = 2
+            if is_spreadshooter and "공격 범위 내 모든 적에게 특성 효과 적용" in sdesc:
+                spread_full_rng = True
+
+            # 4) Nightingale S2 shield on power-strike heal (keep full 100% heal ATK; atk_scale=0.9 is Arts barrier!)
+            if is_pure_heal and "보호막은" in sdesc and "흡수" in sdesc and float(sbb.get("atk_scale", 0.0)) > 0.0:
+                heal_bar_sc = max(heal_bar_sc, float(sbb["atk_scale"]))
+                a_atk = max(b_atk, b_atk * (1.0 + max(-0.5, float(sbb.get("atk", 0.0)))))
+
+            # 5) Lumen S3 conditional ammo (only consumes ammo when cleansing status!)
+            if is_ammo_sk and is_pure_heal and "때만 탄약을 소모" in sdesc:
+                ammo_only_status = True
+
+            # 6) Direct skill fragile on hit (SilverAsh Alter S3 +30% fragile)
+            if "취약 효과 부여" in sdesc and float(sbb.get("damage_scale_display", 0.0)) > 0.0:
+                sk_fragile_pct = max(sk_fragile_pct, min(0.80, float(sbb["damage_scale_display"])))
+            elif "취약 효과 부여" in sdesc and float(sbb.get("damage_scale", 0.0)) > 1.0:
+                sk_fragile_pct = max(sk_fragile_pct, min(0.80, float(sbb["damage_scale"]) - 1.0))
+
+            # 7) Active / Infinite skill thorns reflect (Hoshiguma Alt S1, Nian S2, Bubble S2)
+            if (
+                tal_reflect_sc <= 0.0
+                and any(k in sdesc for k in ("공격을 받을 때마다", "공격받을 때마다"))
+                and "대미지를 입힘" in sdesc
+            ):
+                r_sc = float(sbb.get("atk_scale", 0.0))
+                if r_sc <= 0.0 and "방어력의" in sdesc:
+                    m_dr = re.search(r"방어력의\s*(\d+)%", sdesc)
+                    if m_dr:
+                        r_sc = float(m_dr.group(1)) / 100.0
+                        sk_reflect_def = True
+                if r_sc > 0.0:
+                    sk_reflect_sc = max(sk_reflect_sc, r_sc)
+                    sk_reflect_phys = ("물리" in sdesc)
+                    # Do not inflate normal active_atk by the reflect-only atk_scale!
+                    if not sk_reflect_def and "atk_scale" in sbb and "공격 시" not in sdesc and "공격할 때마다" not in sdesc:
+                        a_atk = max(b_atk * 0.5, b_atk * (1.0 + max(-0.5, float(sbb.get("atk", 0.0)))))
+
+            # 8) Abjurer heal-counter kit (Haruka S2: heals 2 allies & blasts 3 enemies within 1.7 tiles for 200% heal!)
+            if is_abjurer and "치료받을 시" in sdesc and float(sbb.get("atk_scale_extra", 0.0)) > 0.0:
+                is_hybrid_heal = True
+                a_dmg = "HEAL"
+                eff_active_targets = max(eff_active_targets, eff_base_targets + int(round(float(sbb.get("attack@max_target_heal_add", 1.0)))))
+                heal_cnt_sc = float(sbb.get("atk_scale_extra", 2.0))
+                heal_cnt_tgts = max(1, int(round(float(sbb.get("max_target_extra", 3.0)))))
+                heal_cnt_rad = max(0.8, float(sbb.get("ability_range_radius", 1.7)))
+
+            # 9) 2nd-Cast Infinite skills (Thorns S3, Typhon S2, Haruka S2, Poncirus S2, Zima Alter S2)
+            if ("2회차부터" in sdesc or "두 번째" in sdesc) and "무한 지속" in sdesc and (not is_inf) and (not is_ammo_sk):
+                sec_cast_inf = True
+                if "thorns_s_3[b].atk" in sbb:
+                    atk1 = float(sbb.get("atk", 0.6))
+                    aspd1 = float(sbb.get("attack_speed", 25.0))
+                    atk2 = float(sbb.get("thorns_s_3[b].atk", 1.2))
+                    aspd2 = float(sbb.get("thorns_s_3[b].attack_speed", 50.0))
+                    a_atk = max(b_atk * 0.5, b_atk * (1.0 + atk1))
+                    a_bat = max(0.25, b_bat / max(0.2, 1.0 + aspd1 / 100.0))
+                    sec_cast_atk = max(b_atk * 0.5, b_atk * (1.0 + atk2))
+                    sec_cast_bat = max(0.25, b_bat / max(0.2, 1.0 + aspd2 / 100.0))
+                elif "haruka_s_2[first].atk" in sbb:
+                    a_atk = max(b_atk * 0.5, b_atk * (1.0 + float(sbb.get("haruka_s_2[first].atk", 0.0))))
+                    sec_cast_atk = max(b_atk * 0.5, b_atk * (1.0 + float(sbb.get("atk", 0.4))))
+                elif "초기 상태의 2배" in sdesc:
+                    atk1 = float(sbb.get("atk", 0.0))
+                    def1 = float(sbb.get("def", 0.0))
+                    if atk1 > 0.0:
+                        a_atk = max(b_atk * 0.5, b_atk * (1.0 + atk1))
+                        sec_cast_atk = max(b_atk * 0.5, b_atk * (1.0 + 2.0 * atk1))
+                    if def1 > 0.0:
+                        a_def = max(0.0, b_def * (1.0 + def1))
+                        sec_cast_def = max(0.0, b_def * (1.0 + 2.0 * def1))
+                elif "4초당 배치 코스트 1" in sdesc:
+                    inf_dp_ps = 0.25
+
+            # 10) Patch 3: Pramanix Alter S2 Snowfall zone + Cold, Lumen S1 AoE HoT burst, Mlynar S3 bonus True dmg
+            if float(sbb.get("talent@s2_magic_scale", 0.0)) > 0.0:
+                # Pramanix Alter S2 `active_atk` is 3.8x base_atk, while `talent@s2_magic_scale=0.2` is 0.2 * base_atk/s
+                sk_zone_ratio = max(sk_zone_ratio, float(sbb["talent@s2_magic_scale"]) * (b_atk / max(1.0, a_atk)))
+            if float(sbb.get("talent@cold", 0.0)) > 0.0:
+                sk_cold = max(sk_cold, min(5.0, float(sbb["talent@cold"])))
+            if is_pure_heal and float(sbb.get("aura.heal_scale", 0.0)) > 0.0:
+                # Lumen S1: direct heal + 5s AoE HoT around target
+                eff_active_targets = max(eff_active_targets, 3)
+                a_atk = max(a_atk, b_atk * (1.0 + float(sbb["aura.heal_scale"]) * 2.5))
+            if is_liberator and "트루 대미지를 받음" in sdesc and float(sbb.get("atk_scale", 0.0)) > 0.0:
+                sk_bonus_true_sc = max(sk_bonus_true_sc, min(0.50, float(sbb["atk_scale"])))
+
+            # 11) Patch 4: Power-Strike DP gain (Ines S1), Hoshiguma Alter S2 spinning shield + T1/T2,
+            #     Togawa Sakiko S2 infinite Piano/Organ toggle, Wiš'adel Camouflage & S1 aftershock splash
+            if is_ps and "배치 코스트" in sdesc and float(sbb.get("cost", 0.0)) > 0.0:
+                dp_gen = max(dp_gen, float(sbb["cost"]))
+            if op.char_id == "char_1044_hsgma2":
+                # T1 (`업화` / 아집): undying state when HP hits 0; T2 (`오니의 자세`): up to +50 RES & +35% ATK
+                talent_undying_dur = max(talent_undying_dur, 10.0)
+                res = min(95.0, res + 25.0)
+                if float(sbb.get("shield_atk_scale", 0.0)) > 0.0:
+                    # S2: 3x 90% cleave + spinning shield ~4x 130% Arts AoE + Sluggish + 15% self-heal
+                    a_atk = max(a_atk, b_atk * 1.15)
+                    eff_hit_count = max(eff_hit_count, 6)
+                    eff_active_targets = max(eff_active_targets, 4)
+                    sk_sluggish = max(sk_sluggish, 2.5)
+                    sk_cast_heal = max(sk_cast_heal, float(sbb.get("heal_ratio", 0.15)))
+            if op.char_id == "char_4182_oblvns" and is_inf and float(sbb.get("attack@atk", 0.0)) > 0.0:
+                # Togawa Sakiko S2 Piano/Organ infinite mode: +110% ATK piercing notes
+                a_atk = max(a_atk, b_atk * (1.0 + float(sbb["attack@atk"])))
+                eff_active_targets = max(eff_active_targets, 3)
+            if op.char_id == "char_1035_wisdel":
+                # T2 (`레버넌트의 잔천`): spawns Revenant's Shadow on deploy -> Camouflage
+                innate_stealth = True
+                if lo.skill_slot == 1:
+                    a_atk = max(a_atk, b_atk * 1.15)
+                    ally_splash_r = max(ally_splash_r, 1.65)
     else:
         shift_mode_val = ""
         shift_force_lv = -99
@@ -2514,6 +2833,7 @@ def _build_ally_unit(
         no_redeploy_cost_inflation=no_redep_cost_inc,
         token_respawn_delta=tok_rsp_delta,
         is_kaltsit=(op.char_id == "char_003_kalts"),
+        is_ling_owner=(op.char_id == "char_2023_ling"),
         is_wandering_medic=(op.sub_profession_id == "wandermedic"),
         sp_type=sp_type,
         cannot_be_healed_by_allies=cannot_be_healed,
@@ -2556,6 +2876,7 @@ def _build_ally_unit(
         skill_undying=sk_undying,
         skill_hp_bonus=sk_hp_bonus,
         skill_hp_drain_hps=sk_hp_drain,
+        skill_hp_drain_ramp_sec=sk_hp_drain_ramp,
         skill_zone_dps_ratio=sk_zone_ratio,
         skill_invuln_startup=sk_invuln_start,
         sub_profession_id=subp,
@@ -2624,6 +2945,25 @@ def _build_ally_unit(
         talent_dmg_threshold=tal_dmg_thresh,
         skill_dmg_threshold_mult=sk_dmg_thresh_m,
         talent_reflect_atk_scale=tal_reflect_sc,
+        talent_reflect_is_physical=tal_reflect_phys,
+        skill_reflect_atk_scale=sk_reflect_sc,
+        skill_reflect_is_physical=sk_reflect_phys,
+        skill_reflect_uses_def=sk_reflect_def,
+        second_cast_infinite=sec_cast_inf,
+        second_cast_atk=sec_cast_atk,
+        second_cast_def=sec_cast_def,
+        second_cast_bat=sec_cast_bat,
+        infinite_dp_per_sec=inf_dp_ps,
+        heal_barrier_atk_scale=heal_bar_sc,
+        heal_counter_atk_scale=heal_cnt_sc,
+        heal_counter_targets=heal_cnt_tgts,
+        heal_counter_radius=heal_cnt_rad,
+        ammo_per_attack=ammo_per_atk,
+        ammo_only_on_status_heal=ammo_only_status,
+        spreadshooter_full_range_skill=spread_full_rng,
+        skill_fragile_pct=sk_fragile_pct,
+        passive_zone_dps_ratio=passive_zone_dps_r,
+        skill_bonus_true_atk_scale=sk_bonus_true_sc,
         talent_revive_once=tal_revive_once,
         talent_revive_hp_mult=tal_revive_hp_m,
         talent_revive_aspd=tal_revive_aspd,
@@ -3018,8 +3358,30 @@ def simulate_stage_battle(
     dt: float = 0.20,
     snapshot_interval: float = 0.60,
     _schedule: StageBattleSchedule | None = None,
+    use_native: bool | None = None,
 ) -> BattleSimResult:
-    """Run a 0.2s-tick tactical battle simulation with DP economy, dynamic wave gating, runes, and enemy abilities."""
+    """Run a tactical battle simulation using the Rust `stonefish_sim` kernel by default (Python fallback if unavailable)."""
+    if use_native is not False and redeploy_targets is None:
+        from src.sim.native_bridge import is_native_sim_available, simulate_stage_battle_native
+
+        if is_native_sim_available():
+            return simulate_stage_battle_native(
+                stage,
+                placements,
+                level_json=level_json,
+                stage_repo=stage_repo,
+                roster=roster,
+                challenge_mode=challenge_mode,
+                respect_input_order=respect_input_order,
+                retreat_policies=retreat_policies,
+                skill_timings=skill_timings,
+                pre_deployed_rcs=pre_deployed_rcs,
+                dt=dt,
+                snapshot_interval=snapshot_interval,
+                record_events=True,
+                _schedule=_schedule,
+            )
+
     if _schedule is not None:
         schedule = _schedule
     else:
@@ -3078,6 +3440,11 @@ def simulate_stage_battle(
                 else (5.0 if pdev.device_id in ("trap_050_blizzard", "trap_019_electric") else 0.0)
             )
         )
+        init_charge = (
+            (60.0 if pdev.level >= 3 else (40.0 if pdev.level == 2 else 0.0))
+            if pdev.device_id == "trap_058_gunctrl"
+            else 0.0
+        )
         battle_devices.append(
             _BattleDevice(
                 device_id=pdev.device_id,
@@ -3089,6 +3456,7 @@ def simulate_stage_battle(
                 active=(not pdev.hidden) or (unl_t <= 0.0 and pdev.alias not in schedule.predef_unlock_times),
                 unlock_at_sec=unl_t if pdev.hidden else 0.0,
                 cd_left=init_cd,
+                charge=init_charge,
                 blackboard=dict(pdev.blackboard),
             )
         )
@@ -3165,10 +3533,10 @@ def simulate_stage_battle(
             # Apply profession/buildable-scoped cost & block runes (e.g. Caster 3x DP, -1 block)
             b_side = "RANGED" if unit.is_ranged else "MELEE"
             for pm_r, bm_r, sc_r in runes.char_cost_rules:
-                if (pm_r == "ALL" or pm_r == unit.profession) and (bm_r == "ALL" or bm_r == b_side):
+                if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
                     unit.deploy_cost = float(max(0, int(round(unit.deploy_cost * sc_r))))
             for pm_r, bm_r, dv_r in runes.char_block_rules:
-                if (pm_r == "ALL" or pm_r == unit.profession) and (bm_r == "ALL" or bm_r == b_side):
+                if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
                     unit.base_block = max(0, unit.base_block + dv_r)
                     unit.active_block = max(0, unit.active_block + dv_r)
             # Honor scripted ACTIVATE_PREDEFINED unlock timestamps for hidden predefined cards
@@ -3278,7 +3646,7 @@ def simulate_stage_battle(
     peak_dp_wait = 0.0
 
     last_spawn_t = schedule.spawns[-1].spawn_time if schedule.spawns else 30.0
-    max_t = min(480.0, max(120.0, last_spawn_t + 200.0))
+    max_t = min(1800.0, max(120.0, last_spawn_t + 240.0))
 
     def _active_deploy_used() -> int:
         return sum(1 for a in allies if a.deployed and a.uses_deploy_limit)
@@ -4165,7 +4533,7 @@ def simulate_stage_battle(
                         (sp.rel_spawn_time for sp in schedule.spawns[next_spawn_idx:] if sp.wave_idx == active_wave_idx),
                         default=0.0,
                     )
-                    max_t = max(max_t, min(900.0, wave_start_t + rem_rel + 120.0))
+                    max_t = max(max_t, min(2200.0, wave_start_t + rem_rel + 180.0))
 
             while next_spawn_idx < scheduled_spawns_count:
                 sp_ev = schedule.spawns[next_spawn_idx]
@@ -4518,11 +4886,48 @@ def simulate_stage_battle(
                 continue
             if u.is_token and (u.owner_uid < 0 or not allies[u.owner_uid].deployed):
                 continue
+            req_cost = u.current_deploy_cost()
+
+            # Explicit same-tile operator swap (e.g., early Vanguard/bait replaced by Carry on identical `(row, col)`!)
+            prev_rc_before_dep = (u.hint.row, u.hint.col)
+            if (
+                (not u.is_token)
+                and (not u.is_trap)
+                and u.deploy_count == 0
+                and prev_rc_before_dep in occupied_now
+            ):
+                occ_u = next(
+                    (
+                        a_o
+                        for a_o in allies
+                        if a_o.deployed
+                        and (not a_o.is_trap)
+                        and (not a_o.is_token)
+                        and (a_o.hint.row, a_o.hint.col) == prev_rc_before_dep
+                        and a_o is not u
+                    ),
+                    None,
+                )
+                if occ_u is not None:
+                    min_stay = 6.0 if (occ_u.profession == "PIONEER" or occ_u.has_cast_skill) else 10.0
+                    slot_after = _active_deploy_used() - (1 if occ_u.uses_deploy_limit else 0) + (1 if u.uses_deploy_limit else 0)
+                    if (
+                        (t - occ_u.deployed_at_sec) >= min_stay
+                        and (dp + occ_u.retreat_refund_dp()) >= req_cost
+                        and slot_after <= char_limit
+                    ):
+                        _finish_tactical_retreat(occ_u, f"동일 타일 교대 ({u.label} 투입)", allow_retire=True)
+                        occupied_now.discard(prev_rc_before_dep)
+                        deployed_snapshot_3 = [a for a in deployed_snapshot_3 if a is not occ_u]
+                    else:
+                        if respect_input_order:
+                            break
+                        continue
+
             if u.uses_deploy_limit and _active_deploy_used() >= char_limit:
                 if not u.is_token:
                     break
                 continue
-            req_cost = u.current_deploy_cost()
             if dp < req_cost:
                 # Wait for DP for the next queued operator before spending DP on later units
                 if not u.is_token:
@@ -4531,7 +4936,6 @@ def simulate_stage_battle(
 
             # Dynamic Multi-Tile Redeployment (for ALL redeploys OR when planned tile is occupied/forbidden!)
             # Honor an explicit caller-provided `redeploy_hint` on its first execution if that tile is free.
-            prev_rc_before_dep = (u.hint.row, u.hint.col)
             explicit_planned_ok = (
                 u.redeploy_hint is not None
                 and u.relocated_once
@@ -4575,6 +4979,7 @@ def simulate_stage_battle(
                 u.deploy_count += 1
                 u.deployed_at_sec = t
                 u.has_cast_skill = False
+                u.skill_cast_count = 0
                 if u.skill_hp_applied > 0.0:
                     u.max_hp = max(300.0, u.max_hp - u.skill_hp_applied)
                     u.skill_hp_applied = 0.0
@@ -4582,7 +4987,7 @@ def simulate_stage_battle(
                 u.sp = u.init_sp
                 u.skill_left = 0.0
                 u.ammo_left = 0
-                u.infinite_on = False
+                u.infinite_on = (u.skill_type == "PASSIVE" and u.is_infinite and u.sp_cost <= 0.0)
                 u.shield_stacks = u.shield_init_stacks
                 u.shield_timer = u.shield_interval
                 u.barrier_hp = u.max_hp * u.barrier_on_deploy_ratio if u.barrier_on_deploy_ratio > 0.0 else 0.0
@@ -5030,7 +5435,8 @@ def simulate_stage_battle(
 
         def _ally_eff_def(al: _AllyUnit) -> float:
             sk_on_al = al.skill_left > 0.0 or al.infinite_on or al.ammo_left > 0
-            d_val = (al.active_def if sk_on_al else al.base_def) * al.tile_def_mult
+            eff_act_def = al.second_cast_def if (al.infinite_on and al.second_cast_def > 0.0) else al.active_def
+            d_val = (eff_act_def if sk_on_al else al.base_def) * al.tile_def_mult
             # Phalanx Caster trait: +200% DEF while skill is INACTIVE!
             if al.is_phalanx and not sk_on_al:
                 d_val *= 3.0
@@ -5075,8 +5481,11 @@ def simulate_stage_battle(
         def _apply_cold_to_ally(al: _AllyUnit, dur: float) -> None:
             if al.is_trap or not al.deployed or dur <= 0.0:
                 return
-            eff_dur = dur * (0.5 if al.status_res_left > 0.0 else 1.0)
-            if al.cold_left > 0.0 or al.frozen_left > 0.0:
+            # Authentic Arknights: Cold does NOT refresh or extend an active Freeze!
+            if al.frozen_left > 0.0:
+                return
+            eff_dur = min(5.0, dur) * (0.5 if al.status_res_left > 0.0 else 1.0)
+            if al.cold_left > 0.0:
                 # Cold + Cold -> Frozen (drops block, cannot attack, -15 RES!)
                 al.frozen_left = max(al.frozen_left, eff_dur)
                 al.cold_left = 0.0
@@ -5122,11 +5531,21 @@ def simulate_stage_battle(
                 eff_thresh = al.talent_dmg_threshold * (al.skill_dmg_threshold_mult if sk_on_al else 1.0)
                 if dmg <= eff_thresh:
                     return
-            # 2.6) Passive Arts reflect on hit (e.g., Mlynar T2 18% ATK Arts reflect!)
-            if al.talent_reflect_atk_scale > 0.0 and attacker is not None and attacker.alive:
-                _ra, _rd, r_res, _rb, _rs = _enemy_eff_stats(attacker)
-                r_atk_base = al.base_atk * (1.0 + 2.0 * al.liberator_charge) if al.is_liberator else al.base_atk
-                attacker.hp -= _calc_damage(r_atk_base * al.talent_reflect_atk_scale, "ARTS", 0.0, r_res)
+            # 2.6) Passive & Active/Infinite skill reflect on hit (Mlynar T2, Hoshiguma S2, Hoshiguma Alt S1, Nian S2, Bubble S2!)
+            if attacker is not None and attacker.alive:
+                if al.talent_reflect_atk_scale > 0.0:
+                    _ra, r_def, r_res, _rb, _rs = _enemy_eff_stats(attacker)
+                    r_atk_base = al.base_atk * (1.0 + 2.0 * al.liberator_charge) if al.is_liberator else al.base_atk
+                    r_dmg_t = "PHYSICAL" if al.talent_reflect_is_physical else "ARTS"
+                    attacker.hp -= _calc_damage(r_atk_base * al.talent_reflect_atk_scale, r_dmg_t, r_def, r_res)
+                if sk_on_al and al.skill_reflect_atk_scale > 0.0:
+                    _ra, r_def, r_res, _rb, _rs = _enemy_eff_stats(attacker)
+                    if al.skill_reflect_uses_def:
+                        r_base_s = _ally_eff_def(al)
+                    else:
+                        r_base_s = (al.second_cast_atk if (al.infinite_on and al.second_cast_atk > 0.0) else al.active_atk) + ally_insp_atk_buff.get(al.uid, 0.0)
+                    r_dmg_t_s = "PHYSICAL" if al.skill_reflect_is_physical else "ARTS"
+                    attacker.hp -= _calc_damage(r_base_s * al.skill_reflect_atk_scale, r_dmg_t_s, r_def, r_res)
             # 3) Damage reduction (general + race-specific + active skill) & deterministic dodge (incl. Nightingale S3 Arts dodge)
             if dmg_type != "TRUE":
                 if al.dmg_reduction > 0.0:
@@ -5582,7 +6001,7 @@ def simulate_stage_battle(
                 if a.undying_left <= 0.0:
                     a.hp = 0.0
 
-            # Active skill zone DPS (continuous AoE damage around self, using live enemy DEF/RES + Fragile)
+            # Active skill zone DPS & Passive ground Arts zone DPS (e.g., Pramanix Alter T1 Snowfall!)
             if sk_on_now and a.skill_zone_dps_ratio > 0.0:
                 z_dmg = a.active_atk * a.skill_zone_dps_ratio * dt
                 for e in live_enemies:
@@ -5593,8 +6012,20 @@ def simulate_stage_battle(
                         z_hit = _calc_damage(z_dmg, a.active_damage_type, z_def, z_res)
                         z_frag = 1.0 + e.fragile_pct + (e.arts_fragile_pct if a.active_damage_type == "ARTS" else 0.0)
                         e.hp -= z_hit * z_frag
+            elif (not sk_on_now) and a.passive_zone_dps_ratio > 0.0:
+                pz_dmg = a.base_atk * a.passive_zone_dps_ratio * dt
+                for e in live_enemies:
+                    if not e.alive or e.invisible or e.revive_invuln > 0.0 or e.spec.motion == "FLY":
+                        continue
+                    if _enemy_in_ally_cells(e, a, a.base_cells):
+                        _za, z_def, z_res, _zb, _zs = _enemy_eff_stats(e)
+                        z_hit = _calc_damage(pz_dmg, "ARTS", z_def, z_res)
+                        z_frag = 1.0 + e.fragile_pct + e.arts_fragile_pct
+                        e.hp -= z_hit * z_frag
 
             # Skill timer & authentic SP regeneration (including class-specific SP auras like Suzuran T1!)
+            if a.infinite_on and a.infinite_dp_per_sec > 0.0:
+                dp = min(max_dp, dp + a.infinite_dp_per_sec * dt)
             if a.skill_left > 0.0:
                 a.skill_left = max(0.0, a.skill_left - dt)
                 if a.dp_gen_amount > 0.0 and a.duration > 0.0:
@@ -5652,10 +6083,34 @@ def simulate_stage_battle(
                         eff_sp_bonus = max(max_sp_aura, prof_sp_aura.get(a.profession, 0.0))
                         a.sp = min(sp_cap, a.sp + dt * (1.0 + eff_sp_bonus))
                 if a.sp >= a.sp_cost:
+                    # Guardian / Hybrid instant charge-heal skills (Saria S1/S2, Shu S1, Nearl S1, Gummy S1):
+                    # Fires immediately in Step 4 whenever an ally in `skill_cells` drops below threshold,
+                    # without interrupting normal melee attacks!
+                    if a.is_hybrid_heal and a.is_power_strike and a.active_damage_type == "HEAL":
+                        hp_thr = 0.82 if a.active_targets >= 2 else 0.58
+                        heal_cands = [
+                            al
+                            for al in deployed_allies
+                            if (not al.is_trap)
+                            and (not al.cannot_be_healed_by_allies)
+                            and al.doll_left <= 0.0
+                            and al.hp < al.max_hp * hp_thr
+                            and (al.hint.row, al.hint.col) in a.skill_cells
+                        ]
+                        if heal_cands:
+                            heal_cands.sort(key=lambda al: al.hp / max(1.0, al.max_hp))
+                            for tgt in heal_cands[: max(1, a.active_targets)]:
+                                was_hurt = tgt.hp < tgt.max_hp
+                                tgt.hp = min(tgt.max_hp, tgt.hp + a.active_atk)
+                                if a.heal_sp_bonus > 0.0 and was_hurt and tgt.sp_cost > 0.0 and tgt.skill_left <= 0.0 and not tgt.infinite_on:
+                                    tgt.sp = min(tgt.sp_cost * max(1, tgt.max_charges), tgt.sp + a.heal_sp_bonus)
+                            a.sp = max(0.0, a.sp - a.sp_cost) if a.max_charges > 1 else 0.0
+                            a.has_cast_skill = True
+                        continue
                     # Tactical skill activation timing: DP-gen/infinite/AUTO immediate; manual heal/tank/DPS honor `skill_timing`
                     should_cast = False
                     timing = a.skill_timing
-                    if a.dp_gen_amount > 0.0 or a.is_infinite:
+                    if a.dp_gen_amount > 0.0 or a.is_infinite or a.second_cast_infinite:
                         should_cast = True
                     elif a.skill_type == "AUTO" and (not a.is_power_strike) and (not a.shift_on_cast_instant) and (not a.is_pure_heal) and (not a.is_hybrid_heal):
                         should_cast = True
@@ -5794,6 +6249,7 @@ def simulate_stage_battle(
                         # Consume 1 charge worth of SP (preserving overflow multi-charge stacks!)
                         a.sp = max(0.0, a.sp - a.sp_cost) if a.max_charges > 1 else 0.0
                         a.has_cast_skill = True
+                        a.skill_cast_count += 1
                         if a.skill_hp_bonus > 0.0 and a.skill_hp_applied <= 0.0:
                             a.max_hp += a.skill_hp_bonus
                             a.hp += a.skill_hp_bonus
@@ -5807,8 +6263,9 @@ def simulate_stage_battle(
                             a.skill_invuln_left = a.skill_invuln_startup
                         if a.is_ammo_skill and a.ammo_max > 0:
                             a.ammo_left = a.ammo_max
-                        elif a.is_infinite:
+                        elif a.is_infinite or (a.second_cast_infinite and a.skill_cast_count >= 2):
                             a.infinite_on = True
+                            a.skill_left = 0.0
                         elif a.duration > 0.0:
                             a.skill_left = a.duration
                         elif a.dp_gen_amount > 0.0:
@@ -6004,8 +6461,13 @@ def simulate_stage_battle(
                 dmg_eff *= float(en.spec.phys_hitrate)
             elif dmg_type == "ARTS":
                 dmg_eff *= float(en.spec.arts_hitrate)
-            if dmg_type != "TRUE" and en.spec.damage_reduction > 0.0 and en.silenced_left <= 0.0:
-                dmg_eff *= max(0.15, 1.0 - float(en.spec.damage_reduction))
+            if (
+                dmg_type != "TRUE"
+                and en.spec.damage_reduction > 0.0
+                and en.silenced_left <= 0.0
+                and not (en.spec.dmg_red_only_unblocked and en.blocked_by_uid >= 0)
+            ):
+                dmg_eff *= max(0.10, 1.0 - float(en.spec.damage_reduction))
             if (
                 en.spec.reflect_damage_scale > 0.0
                 and en.silenced_left <= 0.0
@@ -6173,6 +6635,27 @@ def simulate_stage_battle(
                             for al_g in deployed_allies:
                                 if (not al_g.is_trap) and (not al_g.cannot_be_healed_by_allies) and math.hypot(al_g.hint.col - dev.col, al_g.hint.row - dev.row) <= 2.35:
                                     al_g.hp = min(al_g.max_hp, al_g.hp + 500.0)
+            elif dev.device_id == "trap_058_gunctrl":
+                # Londinium Secondary Defense Artillery (Chapter 10): charges SP, fires 3000 True AoE on highest-block ally!
+                max_gun_sp = 90.0 if dev.level == 2 else 120.0
+                sp_rate = 1.5 if live_enemies else 1.0
+                dev.charge += sp_rate * dt
+                if dev.charge >= max_gun_sp:
+                    dev.charge = 0.0
+                    gun_targets = [al_g for al_g in deployed_allies if not al_g.is_trap and al_g.doll_left <= 0.0]
+                    if gun_targets:
+                        def _gun_blk(al_x: _AllyUnit) -> tuple[int, int]:
+                            sk_x = al_x.skill_left > 0.0 or al_x.infinite_on or al_x.ammo_left > 0
+                            return (al_x.active_block if sk_x else al_x.base_block, al_x.deploy_order)
+                        tgt_gun = max(gun_targets, key=_gun_blk)
+                        gr, gc = float(tgt_gun.hint.row), float(tgt_gun.hint.col)
+                        for en_g in live_enemies:
+                            if en_g.alive and (not en_g.invisible) and en_g.revive_invuln <= 0.0:
+                                if math.hypot(en_g.col - gc, en_g.row - gr) <= 2.65:
+                                    _damage_enemy(en_g, 3000.0, "TRUE")
+                        for al_g in gun_targets:
+                            if math.hypot(al_g.hint.col - gc, al_g.hint.row - gr) <= 2.65:
+                                _apply_damage_to_ally(al_g, 3000.0, "TRUE", cur_t=t)
             elif dev.device_id in ("trap_050_blizzard", "trap_019_electric"):
                 dev.cd_left -= dt
                 if dev.cd_left <= 1e-6:
@@ -6261,9 +6744,11 @@ def simulate_stage_battle(
                     e.hp = e.max_hp
                 continue
 
-            # Enemy passive HP regen (attributes.hpRecoveryPerSec)
+            # Enemy passive HP regen or self-drain (Possessed soldiers/throwers, Bloodwitches)
             if e.spec.hp_recovery_per_sec > 0.0 and e.hp < e.max_hp:
                 e.hp = min(e.max_hp, e.hp + e.spec.hp_recovery_per_sec * dt)
+            elif e.spec.hp_recovery_per_sec < 0.0 and not e.invisible:
+                e.hp += e.spec.hp_recovery_per_sec * dt
 
             # Enemy periodic aura DPS (e.g., Patriot Phase 2 burning aura, Emperor's Blade)
             aura_active = (
@@ -6465,8 +6950,12 @@ def simulate_stage_battle(
                     a_blk_u.blocked_enemy_ids = [
                         eid for eid in a_blk_u.blocked_enemy_ids if eid in enemy_by_eid and enemy_by_eid[eid].alive
                     ]
-                    used_blk = sum(max(1, enemy_by_eid[eid].spec.block_cost) for eid in a_blk_u.blocked_enemy_ids)
-                    if used_blk + en_obj.spec.block_cost > a_blk_cap:
+                    used_blk = sum(
+                        0 if enemy_by_eid[eid].spec.grants_blocker_block else max(1, enemy_by_eid[eid].spec.block_cost)
+                        for eid in a_blk_u.blocked_enemy_ids
+                    )
+                    en_net_blk = 0 if en_obj.spec.grants_blocker_block else en_obj.spec.block_cost
+                    if a_blk_cap <= 0 or used_blk + en_net_blk > a_blk_cap:
                         continue
                     hit = _segment_circle_entry(x0, y0, x1, y1, ac, ar)
                     if hit is not None:
@@ -6634,11 +7123,14 @@ def simulate_stage_battle(
         def _apply_ally_cold_to_enemy(en_c: _EnemyUnit, dur: float) -> None:
             if dur <= 0.0 or en_c.spec.frozen_immune:
                 return
-            if en_c.cold_left > 0.0 or en_c.frozen_left > 0.0:
-                en_c.frozen_left = max(en_c.frozen_left, dur)
+            if en_c.frozen_left > 0.0:
+                return
+            eff_d = min(5.0, dur)
+            if en_c.cold_left > 0.0:
+                en_c.frozen_left = max(en_c.frozen_left, eff_d)
                 en_c.cold_left = 0.0
             else:
-                en_c.cold_left = max(en_c.cold_left, dur)
+                en_c.cold_left = max(en_c.cold_left, eff_d)
 
         for a in deployed_allies:
             if a.is_trap or a.is_bard or a.doll_left > 0.0:
@@ -6661,15 +7153,21 @@ def simulate_stage_battle(
             ):
                 continue
 
-            ps_trigger = a.is_power_strike and a.sp_cost > 0.0 and a.sp >= a.sp_cost
+            ps_trigger = (
+                a.is_power_strike
+                and not (a.is_hybrid_heal and a.active_damage_type == "HEAL")
+                and a.sp_cost > 0.0
+                and a.sp >= a.sp_cost
+            )
             use_active = sk_on or ps_trigger
             cur_cells = a.skill_cells if use_active else a.base_cells
+            eff_active_atk_u = a.second_cast_atk if (a.infinite_on and a.second_cast_atk > 0.0) else a.active_atk
             flat_atk_add = a.kill_stat_stacks * a.on_kill_atk_flat + a.abyssal_bonus_atk_flat
             if flat_atk_add > 0.0:
-                atk_scale_live = (a.active_atk / max(1.0, a.base_atk)) if use_active else 1.0
+                atk_scale_live = (eff_active_atk_u / max(1.0, a.base_atk)) if use_active else 1.0
                 base_live_atk = (a.base_atk + flat_atk_add) * atk_scale_live
             else:
-                base_live_atk = a.active_atk if use_active else a.base_atk
+                base_live_atk = eff_active_atk_u if use_active else a.base_atk
             cur_atk = base_live_atk * a.talent_crit_mult * a.tile_atk_mult
             # Liberator ramped trait bonus (+200% ATK over 40s, doubled on Mlynar S3 trait_up=2.0!)
             # Note: `a.active_atk` from `combat.py` already represents full-charge (40s) Liberator ATK,
@@ -6687,7 +7185,8 @@ def simulate_stage_battle(
             cur_atk += ally_insp_atk_buff.get(a.uid, 0.0)
             if a.necrosis_left > 0.0:
                 cur_atk *= 0.50  # Necrosis elemental burst: -50% ATK
-            cur_bat = a.active_bat if use_active else a.base_bat
+            eff_active_bat_u = a.second_cast_bat if (a.infinite_on and a.second_cast_bat > 0.0) else a.active_bat
+            cur_bat = eff_active_bat_u if use_active else a.base_bat
             # Dynamic ASPD modifiers: tile + Musha berserk + Reaper on-kill + Horn T2 revive + Cold (-30) + enemy ASPD debuff
             dyn_aspd = a.tile_aspd_bonus
             if a.berserk_max_aspd > 0.0:
@@ -6746,7 +7245,35 @@ def simulate_stage_battle(
                     for j_idx, tgt in enumerate(inj[:h_max_t]):
                         jump_m = (0.75 ** j_idx) if a.is_chain_medic else 1.0
                         was_hurt = tgt.hp < tgt.max_hp
-                        tgt.hp = min(tgt.max_hp, tgt.hp + cur_atk * jump_m)
+                        heal_amt = cur_atk * jump_m
+                        # Lumen S3: cleanse status ailment + 2x heal and consume 1 ammo ONLY when target has status!
+                        if a.ammo_only_on_status_heal and a.ammo_left > 0 and (tgt.stun_left > 0.0 or tgt.cold_left > 0.0 or tgt.frozen_left > 0.0):
+                            tgt.stun_left = 0.0
+                            tgt.cold_left = 0.0
+                            tgt.frozen_left = 0.0
+                            heal_amt *= 2.0
+                            a.ammo_left = max(0, a.ammo_left - 1)
+                        tgt.hp = min(tgt.max_hp, tgt.hp + heal_amt)
+                        # Nightingale S2 power-strike barrier on healed targets
+                        if use_active and a.heal_barrier_atk_scale > 0.0:
+                            bar_add = cur_atk * a.heal_barrier_atk_scale
+                            tgt.barrier_hp = max(tgt.barrier_hp, bar_add)
+                        # Haruka S2 heal-triggered Arts counter to nearby enemies!
+                        if use_active and a.heal_counter_atk_scale > 0.0:
+                            hc_cands = [
+                                en_h
+                                for en_h in live_enemies
+                                if en_h.alive
+                                and (not en_h.invisible)
+                                and en_h.revive_invuln <= 0.0
+                                and math.hypot(en_h.col - tgt.hint.col, en_h.row - tgt.hint.row) <= a.heal_counter_radius + 0.10
+                            ]
+                            hc_cands.sort(key=lambda en_h: en_h.remaining_steps)
+                            for en_h in hc_cands[: max(1, a.heal_counter_targets)]:
+                                _ha, h_def, h_res, _hb, _hs = _enemy_eff_stats(en_h)
+                                h_dmg = _calc_damage(heal_amt * a.heal_counter_atk_scale, "ARTS", h_def, h_res)
+                                h_dmg *= 1.0 + en_h.fragile_pct + en_h.arts_fragile_pct
+                                _damage_enemy(en_h, h_dmg, "ARTS", attacker_ally=a)
                         if a.is_wandering_medic and tgt.elem_gauge > 0.0:
                             tgt.elem_gauge = max(0.0, tgt.elem_gauge - cur_atk * 0.50)
                         if a.is_therapist:
@@ -6755,7 +7282,7 @@ def simulate_stage_battle(
                             tgt.sp = min(tgt.sp_cost, tgt.sp + a.heal_sp_bonus)
                     a.atk_cd = cur_bat
                     if ps_trigger:
-                        a.sp = 0.0
+                        a.sp = max(0.0, a.sp - a.sp_cost) if a.max_charges > 1 else 0.0
                     elif a.sp_type == "INCREASE_WHEN_ATTACK" and not sk_on and a.sp_cost > 0.0:
                         a.sp = min(a.sp_cost, a.sp + 1.0)
                 continue
@@ -6880,8 +7407,11 @@ def simulate_stage_battle(
                 eff_atk = cur_atk * mystic_mult * funnel_mult * hunter_mult * (a.tile_air_atk_mult if tgt.spec.motion == "FLY" else 1.0)
                 if a.is_chain_caster and t_idx > 0:
                     eff_atk *= 0.85 ** t_idx
-                # Spreadshooter trait: 150% ATK to enemies directly in front (<= 1.5 tiles)!
-                if a.is_spreadshooter and math.hypot(tgt.col - a.hint.col, tgt.row - a.hint.row) <= 1.55:
+                # Spreadshooter trait: 150% ATK to enemies directly in front (<= 1.5 tiles), or whole range on Chen Alter S3!
+                if a.is_spreadshooter and (
+                    (use_active and a.spreadshooter_full_range_skill)
+                    or math.hypot(tgt.col - a.hint.col, tgt.row - a.hint.row) <= 1.55
+                ):
                     eff_atk *= 1.50
                 # Lord ranged basic attack penalty (80% ATK when not blocking target & skill inactive)
                 if a.lord_ranged_penalty and not use_active and tgt.blocked_by_uid != a.uid:
@@ -6920,6 +7450,9 @@ def simulate_stage_battle(
                     if a.skill_enemy_dot_dps > 0.0 and a.skill_enemy_dot_dur > 0.0:
                         tgt.dot_dps = max(tgt.dot_dps, a.skill_enemy_dot_dps)
                         tgt.dot_left = max(tgt.dot_left, a.skill_enemy_dot_dur)
+                    if a.skill_fragile_pct > 0.0:
+                        tgt.fragile_pct = max(tgt.fragile_pct, a.skill_fragile_pct)
+                        tgt.fragile_left = max(tgt.fragile_left, 4.0)
 
                 # Shared Fragile debuff (Suzuran T2 on Sluggish, Gnosis T1 on Cold/Frozen!)
                 if a.talent_fragile_pct > 0.0:
@@ -6946,6 +7479,8 @@ def simulate_stage_battle(
                     if tgt.hp <= 0.0:
                         break
                     _damage_enemy(tgt, per_hit_dmg, cur_dmg_t, attacker_ally=a)
+                if use_active and a.skill_bonus_true_atk_scale > 0.0 and tgt.hp > 0.0:
+                    _damage_enemy(tgt, eff_atk * a.skill_bonus_true_atk_scale * (1.0 + tgt.fragile_pct), "TRUE", attacker_ally=a)
                 if a.is_incantation_medic and cur_dmg_t == "ARTS":
                     incant_total_dmg += max(0.0, hp_before_hits - max(0.0, tgt.hp))
 
@@ -7027,7 +7562,7 @@ def simulate_stage_battle(
 
             a.atk_cd = cur_bat
             if a.ammo_left > 0:
-                a.ammo_left -= 1
+                a.ammo_left = max(0, a.ammo_left - max(1, a.ammo_per_attack))
                 if a.ammo_left <= 0 and a.skill_hp_applied > 0.0:
                     a.max_hp = max(300.0, a.max_hp - a.skill_hp_applied)
                     a.hp = min(a.hp, a.max_hp)
@@ -7526,8 +8061,8 @@ def simulate_stage_battle(
 
                 e.atk_cd = eff_e_bat
                 if is_ranged_shot and e.spec.range_radius <= 4.5:
-                    # Pause briefly while firing ranged/grenade volleys without permanently soft-locking the map
-                    e.firing_halt_left = min(1.4, e.atk_cd * 0.45)
+                    # Authentic Arknights: ranged enemies halt during attack animation (~0.85-1.35s), then advance during remaining cooldown
+                    e.firing_halt_left = min(1.35, e.atk_cd * 0.65)
 
         # 9) Process ally deaths / forced retreats
         for a in deployed_allies:
