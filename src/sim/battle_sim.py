@@ -3018,14 +3018,50 @@ def simulate_stage_battle(
     dt: float = 0.20,
     snapshot_interval: float = 0.60,
     _schedule: StageBattleSchedule | None = None,
+    backend: str = "auto",
 ) -> BattleSimResult:
     """Run a 0.2s-tick tactical battle simulation with DP economy, dynamic wave gating, runes, and enemy abilities."""
+    if backend not in ("auto", "cpp", "python"):
+        raise ValueError(f"Invalid simulation backend {backend!r}; expected 'auto', 'cpp', or 'python'.")
+
     if _schedule is not None:
         schedule = _schedule
     else:
         if level_json is None and stage_repo is not None:
             level_json = stage_repo.load_level_json_for_stage(stage.stage_id)
         schedule = extract_battle_schedule(stage, level_json, challenge_mode=challenge_mode)
+
+    # Always enforce exact fixed stage specs on predefined stages (and overlay story guests on normal stages)!
+    roster = apply_predefined_roster_overlay(stage, roster)
+
+    runes = (
+        _parse_stage_runes(level_json, challenge_mode=challenge_mode, map_rows=stage.tiles.rows)
+        if (_schedule is not None and level_json is not None and schedule.runes == StageRuneModifiers())
+        else schedule.runes
+    )
+
+    if backend == "cpp" or (backend == "auto" and float(snapshot_interval) >= 100.0):
+        from src.sim.fast_sim import try_run_cpp_simulation
+
+        cpp_res = try_run_cpp_simulation(
+            stage,
+            placements,
+            schedule=schedule,
+            runes=runes,
+            level_json=level_json,
+            roster=roster,
+            challenge_mode=challenge_mode,
+            respect_input_order=respect_input_order,
+            retreat_policies=retreat_policies,
+            skill_timings=skill_timings,
+            redeploy_targets=redeploy_targets,
+            pre_deployed_rcs=pre_deployed_rcs,
+            dt=dt,
+            snapshot_interval=snapshot_interval,
+            force_cpp=(backend == "cpp"),
+        )
+        if cpp_res is not None:
+            return cpp_res
 
     from src.sim.danger_zone import compute_stage_danger_map, score_enemy_threat_weight
 
@@ -3036,15 +3072,6 @@ def simulate_stage_battle(
     _stage_ref_threat = max(3.2, max(_enemy_threat_cache.values(), default=2.0) * 1.35)
     _stage_rows = stage.tiles.rows
     _stage_cols = stage.tiles.cols
-
-    # Always enforce exact fixed stage specs on predefined stages (and overlay story guests on normal stages)!
-    roster = apply_predefined_roster_overlay(stage, roster)
-
-    runes = (
-        _parse_stage_runes(level_json, challenge_mode=challenge_mode, map_rows=stage.tiles.rows)
-        if (_schedule is not None and level_json is not None and schedule.runes == StageRuneModifiers())
-        else schedule.runes
-    )
     scheduled_spawns_count = len(schedule.spawns)
     total_enemies = sum(1 for sp in schedule.spawns if not sp.enemy.not_count_in_total)
     max_lp = max(1, int(runes.global_lifepoint if runes.global_lifepoint is not None else stage.max_life_point))
