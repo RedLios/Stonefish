@@ -3370,7 +3370,9 @@ def simulate_stage_battle(
     use_native: bool | None = None,
 ) -> BattleSimResult:
     """Run a tactical battle simulation using the Rust `stonefish_sim` kernel by default (Python fallback if unavailable)."""
-    if use_native is not False and redeploy_targets is None:
+    # An empty mapping carries no redeploy instruction, so treat it exactly like None
+    # (otherwise every optimizer eval would silently pay the ~10-50x slower Python path).
+    if use_native is not False and not redeploy_targets:
         from src.sim.native_bridge import is_native_sim_available, simulate_stage_battle_native
 
         if is_native_sim_available():
