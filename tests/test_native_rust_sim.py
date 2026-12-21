@@ -520,3 +520,62 @@ def test_patch4_surtr_ramp_sbell2_no_wall_hsgma2_oblvns_ines_wisdel(stage_repo, 
 
 
 
+def test_native_redeploy_targets_empty_routes_to_rust(stage_repo, api_svc, monkeypatch):
+    """`redeploy_targets={}` must behave exactly like `None` and stay on the Rust kernel.
+
+    Regression: the optimizer always forwarded a dict (empty when the caller had no redeploy
+    plan), and `simulate_stage_battle` only routed to Rust for `redeploy_targets is None`,
+    so every optimizer eval silently paid for the much slower Python simulator.
+    """
+    import src.sim.native_bridge as native_bridge
+    from src.sim.battle_sim_optimizer import optimize_placements_with_simulator
+
+    st = stage_repo.load_stage("main_01-07")
+    lvl = stage_repo.load_level_json_for_stage(st.stage_id)
+    hints = [
+        create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_4145_ulpia#S2"), 3, 1, 0),
+    ]
+
+    native_calls: list[dict] = []
+    real_native = native_bridge.simulate_stage_battle_native
+
+    def _spy_native(*args, **kwargs):
+        native_calls.append(kwargs)
+        return real_native(*args, **kwargs)
+
+    monkeypatch.setattr(native_bridge, "simulate_stage_battle_native", _spy_native)
+
+    # 1) Empty mapping is equivalent to None -> Rust kernel
+    res_empty = simulate_stage_battle(
+        st, hints, level_json=lvl, respect_input_order=True, dt=0.20, snapshot_interval=999.0, redeploy_targets={}
+    )
+    assert len(native_calls) == 1
+    res_none = simulate_stage_battle(
+        st, hints, level_json=lvl, respect_input_order=True, dt=0.20, snapshot_interval=999.0, redeploy_targets=None
+    )
+    assert len(native_calls) == 2
+    assert (res_empty.cleared, res_empty.stars, res_empty.leaked_count) == (
+        res_none.cleared,
+        res_none.stars,
+        res_none.leaked_count,
+    )
+
+    # 2) A real redeploy plan still needs the Python simulator (native has no redeploy support yet)
+    res_rd = simulate_stage_battle(
+        st,
+        hints,
+        level_json=lvl,
+        respect_input_order=True,
+        dt=0.20,
+        snapshot_interval=999.0,
+        redeploy_targets={(3, 1): hints[0]},
+    )
+    assert len(native_calls) == 2, "non-empty redeploy_targets must take the Python fallback"
+    assert res_rd.cleared is True
+
+    # 3) The optimizer with redeploy_targets={} keeps evaluating in Rust
+    before = len(native_calls)
+    opt = optimize_placements_with_simulator(st, hints, level_json=lvl, max_evals=3, redeploy_targets={})
+    assert len(native_calls) > before, "optimizer evals with empty redeploy_targets must run in Rust"
+    assert opt.placements
+    assert opt.sim_result.cleared is True
