@@ -9,6 +9,7 @@ zero PyQt5 imports, 100% read-only Safe Core).
 from __future__ import annotations
 
 import base64
+from dataclasses import replace as _dc_replace
 import json
 import tempfile
 import threading
@@ -225,6 +226,14 @@ class StonefishApiService:
                 for s in op.skills
             ],
             "talents": [{"name": t.name, "description": t.description} for t in op.talents],
+            "modules": {
+                "count": int(op.modules.count),
+                "module_count": int(op.modules.count),
+                "equip_ids": list(op.modules.equip_ids),
+                "names": list(op.modules.names),
+                "module_names": list(op.modules.names),
+                "type_names": list(op.modules.type_names),
+            },
             "avatar_url": f"/api/avatar/{op.char_id}" if self._has_avatar(op.char_id) else None,
         }
         if full:
@@ -246,8 +255,7 @@ class StonefishApiService:
                 for p in op.phases
             ]
             base["modules"] = {
-                "module_count": op.modules.count,
-                "module_names": list(op.modules.names),
+                **base["modules"],
                 "bonus_hp": op.modules.best_hp_bonus,
                 "bonus_atk": op.modules.best_atk_bonus,
                 "bonus_def": op.modules.best_def_bonus,
@@ -1337,8 +1345,53 @@ class StonefishApiService:
                     )
                 )
             else:
-                hints.append(create_manual_placement_hint(stage, lo, r, c, d))
+                hint = create_manual_placement_hint(stage, lo, r, c, d)
+                if bool(item.get("pre_deployed", False)):
+                    hint = _dc_replace(hint, pre_deployed=True)
+                hints.append(hint)
         return hints
+
+    @staticmethod
+    def _parse_rc_str_map(raw: Any) -> dict[tuple[int, int], str]:
+        out: dict[tuple[int, int], str] = {}
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                parts = str(k).split(",")
+                if len(parts) == 2 and str(v).strip():
+                    try:
+                        out[(int(parts[0]), int(parts[1]))] = str(v).strip()
+                    except ValueError:
+                        pass
+        return out
+
+    @staticmethod
+    def _parse_rc_set(raw: Any) -> set[tuple[int, int]]:
+        out: set[tuple[int, int]] = set()
+        if isinstance(raw, (list, tuple, set)):
+            for item in raw:
+                if isinstance(item, str):
+                    parts = item.split(",")
+                    if len(parts) == 2:
+                        try:
+                            out.add((int(parts[0]), int(parts[1])))
+                        except ValueError:
+                            pass
+                elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                    try:
+                        out.add((int(item[0]), int(item[1])))
+                    except (TypeError, ValueError):
+                        pass
+        return out
+
+    @staticmethod
+    def _serialize_mine_timings(raw: dict[tuple[int, int], Any]) -> dict[str, list[float | int]]:
+        out: dict[str, list[float | int]] = {}
+        for (r, c), v in raw.items():
+            if isinstance(v, (tuple, list)) and len(v) >= 2:
+                out[f"{r},{c}"] = [round(float(v[0]), 1), max(0, int(v[1]))]
+            else:
+                out[f"{r},{c}"] = [round(float(v), 1), 0]
+        return out
 
     def run_battle_simulation(self, payload: dict[str, Any]) -> dict[str, Any]:
         stage_query = str(payload.get("stage_id") or "").strip()
@@ -1355,28 +1408,10 @@ class StonefishApiService:
         roster = self._roster_store.load()
         challenge = bool(payload.get("challenge_mode", False))
         respect_order = bool(payload.get("respect_input_order", False))
-        raw_sk = payload.get("skill_timings") or {}
-        raw_ret = payload.get("retreat_policies") or {}
+        skill_timings = self._parse_rc_str_map(payload.get("skill_timings"))
+        retreat_policies = self._parse_rc_str_map(payload.get("retreat_policies"))
         raw_redep = payload.get("redeploy_specs") or {}
         raw_mine_t = payload.get("mine_timings") or {}
-        skill_timings: dict[tuple[int, int], str] = {}
-        if isinstance(raw_sk, dict):
-            for k, v in raw_sk.items():
-                parts = str(k).split(",")
-                if len(parts) == 2 and str(v).strip():
-                    try:
-                        skill_timings[(int(parts[0]), int(parts[1]))] = str(v).strip()
-                    except ValueError:
-                        pass
-        retreat_policies: dict[tuple[int, int], str] = {}
-        if isinstance(raw_ret, dict):
-            for k, v in raw_ret.items():
-                parts = str(k).split(",")
-                if len(parts) == 2 and str(v).strip():
-                    try:
-                        retreat_policies[(int(parts[0]), int(parts[1]))] = str(v).strip()
-                    except ValueError:
-                        pass
         redeploy_specs: dict[tuple[int, int], dict[str, Any]] = {}
         if isinstance(raw_redep, dict):
             for k, v in raw_redep.items():
@@ -1405,9 +1440,18 @@ class StonefishApiService:
         sim_dt = 0.20
         if raw_dt is not None:
             try:
-                sim_dt = max(0.10, min(0.50, float(raw_dt)))
+                sim_dt = max(1.0 / 30.0, min(0.50, float(raw_dt)))
             except (TypeError, ValueError):
                 sim_dt = 0.20
+        raw_snap = payload.get("snapshot_interval")
+        snap_interval = 0.25
+        if raw_snap is not None:
+            try:
+                snap_interval = max(0.05, min(2.0, float(raw_snap)))
+            except (TypeError, ValueError):
+                snap_interval = 0.25
+        raw_native = payload.get("use_native")
+        use_native = None if raw_native is None else bool(raw_native)
         res = simulate_stage_battle(
             stage,
             hints,
@@ -1420,7 +1464,8 @@ class StonefishApiService:
             redeploy_specs=redeploy_specs or None,
             mine_timings=mine_timings or None,
             dt=sim_dt,
-            snapshot_interval=0.25,
+            snapshot_interval=snap_interval,
+            use_native=use_native,
         )
         return _serialize_sim_result(res)
 
@@ -1438,20 +1483,41 @@ class StonefishApiService:
         hints = self._build_hints_from_payload(stage, raw_pl)
         roster = self._roster_store.load()
         max_evals = max(6, min(48, int(payload.get("max_evals") or 24)))
+        retreat_policies = self._parse_rc_str_map(payload.get("retreat_policies"))
+        skill_timings = self._parse_rc_str_map(payload.get("skill_timings"))
+        locked_rcs = self._parse_rc_set(payload.get("locked_rcs"))
+        use_pt = bool(payload.get("use_placement_transformer", True))
         opt = optimize_placements_with_simulator(
             stage,
             hints,
             stage_repo=self._stage_repo,
             roster=roster,
+            retreat_policies=retreat_policies or None,
+            skill_timings=skill_timings or None,
             max_evals=max_evals,
+            locked_rcs=locked_rcs or None,
             placement_model=self.advisor.placement_model_manager,
+            use_placement_transformer=use_pt,
         )
         return {
             "improved": opt.improved,
             "initial_stars": opt.initial_stars,
             "final_stars": opt.final_stars,
+            "initial_leaks": opt.initial_leaks,
+            "final_leaks": opt.final_leaks,
+            "initial_duration_sec": round(float(opt.initial_duration_sec), 2),
+            "final_duration_sec": round(float(opt.final_duration_sec), 2),
+            "speed_bonus": round(float(opt.speed_bonus), 2),
+            "total_score": round(float(opt.total_score), 2),
+            "clear_variants_found": int(opt.clear_variants_found),
             "evals_used": opt.evals_used,
             "summary_kr": opt.summary_kr,
+            "retreat_policies": {f"{r},{c}": v for (r, c), v in (opt.retreat_policies or {}).items()},
+            "skill_timings": {f"{r},{c}": v for (r, c), v in (opt.skill_timings or {}).items()},
+            "redeploy_targets": {
+                f"{r},{c}": _serialize_placement_hint(h)
+                for (r, c), h in (opt.redeploy_targets or {}).items()
+            },
             "placements": [_serialize_placement_hint(p) for p in opt.placements],
             "sim": _serialize_sim_result(opt.sim_result),
         }
@@ -1564,10 +1630,7 @@ class StonefishApiService:
             "skill_timings": {f"{r},{c}": v for (r, c), v in evo.skill_timings.items()},
             "retreat_policies": {f"{r},{c}": v for (r, c), v in evo.retreat_policies.items()},
             "redeploy_specs": {f"{r},{c}": v for (r, c), v in evo.redeploy_specs.items()},
-            "mine_timings": {
-                f"{r},{c}": round(float(v[0] if isinstance(v, (tuple, list)) else v), 1)
-                for (r, c), v in evo.mine_timings.items()
-            },
+            "mine_timings": self._serialize_mine_timings(evo.mine_timings),
             "sim_dt": evo.sim_dt,
             "discovered_clears": [
                 {
@@ -1577,10 +1640,7 @@ class StonefishApiService:
                     "skill_timings": {f"{r},{c}": v for (r, c), v in dc.skill_timings.items()},
                     "retreat_policies": {f"{r},{c}": v for (r, c), v in dc.retreat_policies.items()},
                     "redeploy_specs": {f"{r},{c}": v for (r, c), v in dc.redeploy_specs.items()},
-                    "mine_timings": {
-                        f"{r},{c}": round(float(v[0] if isinstance(v, (tuple, list)) else v), 1)
-                        for (r, c), v in dc.mine_timings.items()
-                    },
+                    "mine_timings": self._serialize_mine_timings(dc.mine_timings),
                     "placements": [_serialize_placement_hint(p) for p in dc.placements],
                     "sim": _serialize_sim_result(dc.sim_result),
                 }
@@ -2114,7 +2174,18 @@ class StonefishApiService:
             "default_max_level": r.default_max_level,
             "owned_count": sum(1 for e in r.entries.values() if e.owned),
             "entries": {
-                cid: {"char_id": e.char_id, "owned": e.owned, "phase": e.phase, "level": e.level}
+                cid: {
+                    "char_id": e.char_id,
+                    "owned": e.owned,
+                    "phase": e.phase,
+                    "level": e.level,
+                    "favor_percent": int(e.favor_percent),
+                    "skill_level": e.skill_level,
+                    "potential_rank": int(e.potential_rank),
+                    "equip_id": str(e.equip_id or ""),
+                    "equip_level": int(e.equip_level),
+                    "skill_slot_override": e.skill_slot_override,
+                }
                 for cid, e in r.entries.items()
             },
         }
@@ -2130,11 +2201,50 @@ class StonefishApiService:
             for cid, ent in updates.items():
                 if not isinstance(ent, dict):
                     continue
+                prev = r.entries.get(cid)
+                raw_favor = ent.get("favor_percent", prev.favor_percent if prev is not None else 100)
+                favor_pct = max(0, min(100, int(100 if raw_favor is None else raw_favor)))
+
+                if "skill_level" in ent:
+                    raw_sk = ent["skill_level"]
+                    sk_lvl = (
+                        None
+                        if raw_sk is None or str(raw_sk).strip() == "" or int(raw_sk) <= 0
+                        else max(1, min(10, int(raw_sk)))
+                    )
+                else:
+                    sk_lvl = prev.skill_level if prev is not None else None
+
+                raw_pot = ent.get("potential_rank", prev.potential_rank if prev is not None else 0)
+                pot_rank = max(0, min(5, int(0 if raw_pot is None else raw_pot)))
+
+                eq_id = str(
+                    ent.get("equip_id", prev.equip_id if prev is not None else "") or ""
+                ).strip()
+                raw_eq_lv = ent.get("equip_level", prev.equip_level if prev is not None else 0)
+                eq_lv = max(0, min(3, int(0 if raw_eq_lv is None else raw_eq_lv))) if eq_id else 0
+
+                if "skill_slot_override" in ent:
+                    raw_sso = ent["skill_slot_override"]
+                    sso = (
+                        None
+                        if raw_sso is None or str(raw_sso).strip() == ""
+                        else max(0, min(3, int(raw_sso)))
+                    )
+                else:
+                    sso = prev.skill_slot_override if prev is not None else None
+
                 r.entries[cid] = RosterEntry(
                     char_id=cid,
-                    owned=bool(ent.get("owned", True)),
-                    phase=max(0, min(2, int(ent.get("phase", 2)))),
-                    level=max(1, min(90, int(ent.get("level", 60)))),
+                    owned=bool(ent.get("owned", prev.owned if prev is not None else True)),
+                    phase=max(0, min(2, int(ent.get("phase", prev.phase if prev is not None else 2)))),
+                    level=max(1, min(90, int(ent.get("level", prev.level if prev is not None else 60)))),
+                    favor_percent=favor_pct,
+                    skill_level=sk_lvl,
+                    potential_rank=pot_rank,
+                    equip_id=eq_id,
+                    equip_level=eq_lv,
+                    skill_slot_override=sso,
                 )
         self._roster_store.save(r)
         return self.get_roster()

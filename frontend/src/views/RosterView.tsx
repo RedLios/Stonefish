@@ -193,6 +193,12 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
         owned: false,
         phase: Math.min(2, op.max_phase),
         level: Math.min(60, op.max_level),
+        favor_percent: 100,
+        skill_level: null,
+        potential_rank: 0,
+        equip_id: "",
+        equip_level: 0,
+        skill_slot_override: null,
       };
       return {
         ...prev,
@@ -563,7 +569,7 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
 
       <div className="scroll-list">
         {loadingOps ? (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 8 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))", gap: 8 }}>
             <div className="skeleton-card" style={{ height: 52 }} />
             <div className="skeleton-card" style={{ height: 52 }} />
             <div className="skeleton-card" style={{ height: 52 }} />
@@ -573,17 +579,26 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(285px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fill, minmax(315px, 1fr))",
               gap: 7,
             }}
           >
             {displayedOps.map((op) => {
-              const ent = entries[op.char_id] || {
+              const ent: RosterEntry = entries[op.char_id] || {
                 char_id: op.char_id,
                 owned: false,
                 phase: Math.min(2, op.max_phase),
                 level: Math.min(60, op.max_level),
+                favor_percent: 100,
+                skill_level: null,
+                potential_rank: 0,
+                equip_id: "",
+                equip_level: 0,
+                skill_slot_override: null,
               };
+              const modIds = op.modules?.equip_ids || [];
+              const modTypes = op.modules?.type_names || [];
+              const modNames = op.modules?.names || [];
               return (
                 <div
                   key={op.char_id}
@@ -592,79 +607,208 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
                     cursor: "pointer",
                     padding: "7px 10px",
                     opacity: ent.owned ? 1 : 0.72,
+                    flexDirection: "column",
+                    alignItems: "stretch",
+                    gap: 6,
                   }}
                   onClick={(e) => {
-                    // Toggle ownership when clicking card body (ignore direct clicks on select/input/checkbox)
-                    const tag = (e.target as HTMLElement).tagName;
-                    if (tag === "SELECT" || tag === "INPUT" || tag === "OPTION") return;
+                    // Toggle ownership when clicking card body (ignore direct clicks on form controls)
+                    const el = e.target as HTMLElement;
+                    if (el.closest("select, input, option, button, label")) return;
                     updateEntry(op, { owned: !ent.owned });
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-                    <input
-                      type="checkbox"
-                      checked={ent.owned}
-                      style={{ accentColor: "var(--gold-primary)", cursor: "pointer", flexShrink: 0 }}
-                      onChange={(e) => updateEntry(op, { owned: e.target.checked })}
-                    />
-                    {op.avatar_url && (
-                      <img
-                        src={api.assetUrl(op.avatar_url) || undefined}
-                        alt=""
-                        loading="lazy"
-                        style={{
-                          width: 28,
-                          height: 28,
-                          objectFit: "cover",
-                          border: "1px solid rgba(250,204,21,0.35)",
-                          flexShrink: 0,
-                        }}
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, width: "100%" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={ent.owned}
+                        style={{ accentColor: "var(--gold-primary)", cursor: "pointer", flexShrink: 0 }}
+                        onChange={(e) => updateEntry(op, { owned: e.target.checked })}
                       />
-                    )}
-                    <div className="op-info-col">
-                      <div className="op-name-line">
-                        <span className={`rarity-${op.rarity}`}>{op.rarity}★</span>
-                        <b title={op.name}>{op.name}</b>
-                      </div>
-                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                        {op.sub_profession_name}
+                      {op.avatar_url && (
+                        <img
+                          src={api.assetUrl(op.avatar_url) || undefined}
+                          alt=""
+                          loading="lazy"
+                          style={{
+                            width: 28,
+                            height: 28,
+                            objectFit: "cover",
+                            border: "1px solid rgba(250,204,21,0.35)",
+                            flexShrink: 0,
+                          }}
+                        />
+                      )}
+                      <div className="op-info-col">
+                        <div className="op-name-line">
+                          <span className={`rarity-${op.rarity}`}>{op.rarity}★</span>
+                          <b title={op.name}>{op.name}</b>
+                        </div>
+                        <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                          {op.sub_profession_name}
+                        </div>
                       </div>
                     </div>
+
+                    {ent.owned ? (
+                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                        <select
+                          className="sf-select"
+                          title="정예화"
+                          style={{ padding: "3px 5px", fontSize: 11 }}
+                          value={ent.phase}
+                          onChange={(e) =>
+                            updateEntry(op, { owned: true, phase: Number(e.target.value) })
+                          }
+                        >
+                          <option value={0}>E0</option>
+                          {op.max_phase >= 1 && <option value={1}>E1</option>}
+                          {op.max_phase >= 2 && <option value={2}>E2</option>}
+                        </select>
+                        <input
+                          className="sf-input"
+                          title="레벨"
+                          type="number"
+                          min={1}
+                          max={op.max_level}
+                          value={ent.level}
+                          style={{ width: 48, padding: "3px 5px", fontSize: 11 }}
+                          onChange={(e) =>
+                            updateEntry(op, {
+                              owned: true,
+                              level: Math.max(1, Math.min(op.max_level, Number(e.target.value) || 1)),
+                            })
+                          }
+                        />
+                      </div>
+                    ) : (
+                      <span className="panel-sub" style={{ fontSize: 10, flexShrink: 0 }}>
+                        미보유
+                      </span>
+                    )}
                   </div>
 
-                  {ent.owned ? (
-                    <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                  {ent.owned && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        alignItems: "center",
+                        gap: 4,
+                        paddingTop: 5,
+                        borderTop: "1px solid rgba(255,255,255,0.07)",
+                        fontSize: 10.5,
+                      }}
+                    >
                       <select
                         className="sf-select"
-                        style={{ padding: "3px 5px", fontSize: 11 }}
-                        value={ent.phase}
-                        onChange={(e) =>
-                          updateEntry(op, { owned: true, phase: Number(e.target.value) })
-                        }
-                      >
-                        <option value={0}>E0</option>
-                        {op.max_phase >= 1 && <option value={1}>E1</option>}
-                        {op.max_phase >= 2 && <option value={2}>E2</option>}
-                      </select>
-                      <input
-                        className="sf-input"
-                        type="number"
-                        min={1}
-                        max={op.max_level}
-                        value={ent.level}
-                        style={{ width: 50, padding: "3px 5px", fontSize: 11 }}
+                        title="스킬 레벨 / 마스터리"
+                        style={{ padding: "2px 4px", fontSize: 10.5 }}
+                        value={ent.skill_level ?? ""}
                         onChange={(e) =>
                           updateEntry(op, {
                             owned: true,
-                            level: Math.max(1, Math.min(op.max_level, Number(e.target.value) || 1)),
+                            skill_level: e.target.value === "" ? null : Number(e.target.value),
                           })
                         }
-                      />
+                      >
+                        <option value="">스작 기본</option>
+                        {[1, 2, 3, 4, 5, 6, 7].map((lv) => (
+                          <option key={lv} value={lv}>
+                            Lv{lv}
+                          </option>
+                        ))}
+                        <option value={8}>M1</option>
+                        <option value={9}>M2</option>
+                        <option value={10}>M3</option>
+                      </select>
+
+                      <select
+                        className="sf-select"
+                        title="잠재능력"
+                        style={{ padding: "2px 4px", fontSize: 10.5 }}
+                        value={ent.potential_rank ?? 0}
+                        onChange={(e) =>
+                          updateEntry(op, {
+                            owned: true,
+                            potential_rank: Number(e.target.value),
+                          })
+                        }
+                      >
+                        {[0, 1, 2, 3, 4, 5].map((pr) => (
+                          <option key={pr} value={pr}>
+                            잠재 P{pr + 1}
+                          </option>
+                        ))}
+                      </select>
+
+                      <label
+                        title="신뢰도 (%)"
+                        style={{ display: "inline-flex", alignItems: "center", gap: 2, color: "var(--text-muted)" }}
+                      >
+                        <span>신뢰</span>
+                        <input
+                          className="sf-input"
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={ent.favor_percent ?? 100}
+                          style={{ width: 42, padding: "2px 4px", fontSize: 10.5 }}
+                          onChange={(e) =>
+                            updateEntry(op, {
+                              owned: true,
+                              favor_percent: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                            })
+                          }
+                        />
+                        <span>%</span>
+                      </label>
+
+                      {modIds.length > 0 && (
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                          <select
+                            className="sf-select"
+                            title="모듈 선택"
+                            style={{ padding: "2px 4px", fontSize: 10.5, maxWidth: 88 }}
+                            value={ent.equip_id || ""}
+                            onChange={(e) => {
+                              const newId = e.target.value;
+                              updateEntry(op, {
+                                owned: true,
+                                equip_id: newId,
+                                equip_level: newId ? Math.max(1, ent.equip_level || 3) : 0,
+                              });
+                            }}
+                          >
+                            <option value="">모듈 없음</option>
+                            {modIds.map((eid, i) => (
+                              <option key={eid} value={eid} title={modNames[i] || eid}>
+                                {modTypes[i] || eid}
+                              </option>
+                            ))}
+                          </select>
+                          {ent.equip_id && (
+                            <select
+                              className="sf-select"
+                              title="모듈 단계"
+                              style={{ padding: "2px 4px", fontSize: 10.5 }}
+                              value={ent.equip_level ?? 3}
+                              onChange={(e) =>
+                                updateEntry(op, {
+                                  owned: true,
+                                  equip_level: Number(e.target.value),
+                                })
+                              }
+                            >
+                              <option value={1}>Lv1</option>
+                              <option value={2}>Lv2</option>
+                              <option value={3}>Lv3</option>
+                            </select>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  ) : (
-                    <span className="panel-sub" style={{ fontSize: 10, flexShrink: 0 }}>
-                      미보유
-                    </span>
                   )}
                 </div>
               );

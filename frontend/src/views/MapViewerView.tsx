@@ -6,6 +6,7 @@ import {
   type BattleSimResult,
   type CustomSquadEvalResponse,
   type DiscoveredClearVariant,
+  type MineTimingValue,
   type MinSpecResponse,
   type MotifShare,
   type OperatorItem,
@@ -168,12 +169,12 @@ export const MapViewerView: React.FC<Props> = ({
   const [simSkillTimings, setSimSkillTimings] = useState<Record<string, string>>({});
   const [simRetreatPolicies, setSimRetreatPolicies] = useState<Record<string, string>>({});
   const [simRedeploySpecs, setSimRedeploySpecs] = useState<Record<string, RedeploySpec>>({});
-  const [simMineTimings, setSimMineTimings] = useState<Record<string, number>>({});
+  const [simMineTimings, setSimMineTimings] = useState<Record<string, MineTimingValue>>({});
   const [evoMaxGens, setEvoMaxGens] = useState<number>(35);
   const [simDt, setSimDt] = useState<number | undefined>(undefined);
   const [simFrameIdx, setSimFrameIdx] = useState(0);
   const [simPlaying, setSimPlaying] = useState(false);
-  const [simSpeed, setSimSpeed] = useState(1);
+  const [simSpeed, setSimSpeed] = useState(2);
   const [showSimEvents, setShowSimEvents] = useState(false);
   const [showEvoDetails, setShowEvoDetails] = useState(true);
 
@@ -838,6 +839,7 @@ export const MapViewerView: React.FC<Props> = ({
         role_tag: p.role_tag,
         uses_deploy_limit: p.uses_deploy_limit,
         owner_rc: p.owner_rc,
+        pre_deployed: Boolean(p.pre_deployed),
         base_range_cells: p.base_range_cells,
         skill_range_cells: p.skill_range_cells,
       }));
@@ -880,14 +882,18 @@ export const MapViewerView: React.FC<Props> = ({
         role_tag: p.role_tag,
         uses_deploy_limit: p.uses_deploy_limit,
         owner_rc: p.owner_rc,
+        pre_deployed: Boolean(p.pre_deployed),
         base_range_cells: p.base_range_cells,
         skill_range_cells: p.skill_range_cells,
       }));
-      const res = await api.optimizeBattlePlacements(detail.stage_id, payload, 20, isOpts);
+      const res = await api.optimizeBattlePlacements(detail.stage_id, payload, 20, isOpts, {
+        skill_timings: Object.keys(simSkillTimings).length > 0 ? simSkillTimings : undefined,
+        retreat_policies: Object.keys(simRetreatPolicies).length > 0 ? simRetreatPolicies : undefined,
+      });
       setPlacements(res.placements);
       setEvoResult(null);
-      setSimSkillTimings({});
-      setSimRetreatPolicies({});
+      setSimSkillTimings(res.skill_timings || {});
+      setSimRetreatPolicies(res.retreat_policies || {});
       setSimRedeploySpecs({});
       setSimMineTimings({});
       setSimDt(undefined);
@@ -1736,7 +1742,8 @@ export const MapViewerView: React.FC<Props> = ({
                   {simResult.cleared ? `클리어 ${simResult.stars}★` : "방어선 붕괴"}
                 </span>
                 <span style={{ fontSize: 12, color: "#fde047", fontWeight: 700 }}>
-                  t={currentSimFrame.time_sec.toFixed(1)}s · DP {currentSimFrame.dp.toFixed(0)} · LP{" "}
+                  t={currentSimFrame.time_sec.toFixed(1)}s · DP {currentSimFrame.dp.toFixed(0)} · 배치{" "}
+                  {currentSimFrame.deploy_used}/{currentSimFrame.deploy_limit} · LP{" "}
                   {currentSimFrame.life_points} · 처치 {currentSimFrame.killed}/
                   {currentSimFrame.total_enemies}
                 </span>
@@ -1803,8 +1810,9 @@ export const MapViewerView: React.FC<Props> = ({
             />
             <div style={{ fontSize: 11, color: "#a8a29e", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
               <span>
-                진단: {simResult.bottleneck_summary_kr} (소요 {simResult.duration_sec}s · 아군 퇴각{" "}
-                {simResult.ally_deaths}회)
+                진단: {simResult.bottleneck_summary_kr} (소요 {simResult.duration_sec}s · 전투불능{" "}
+                {simResult.ally_deaths}회 · 퇴각 {simResult.retreats}회
+                {simResult.leaked_count > 0 ? ` · 유실 ${simResult.leaked_count}` : ""})
               </span>
               <span style={{ fontSize: 10, color: "var(--text-dim)" }}>
                 ※ 특수 기믹·수동 스킬 타이밍은 일부 근사 계산됩니다
@@ -1943,12 +1951,17 @@ export const MapViewerView: React.FC<Props> = ({
                       );
                     })}
                     {Object.keys(simMineTimings).length > 0 && (() => {
-                      const delayed = Object.values(simMineTimings).filter((t) => t > 0).sort((a, b) => a - b);
+                      const parsed = Object.values(simMineTimings).map((v) =>
+                        Array.isArray(v) ? { delay: Number(v[0]) || 0, kills: Number(v[1]) || 0 } : { delay: Number(v) || 0, kills: 0 }
+                      );
+                      const delayed = parsed.filter((p) => p.delay > 0 || p.kills > 0);
                       if (delayed.length === 0) return null;
+                      const delays = delayed.map((p) => p.delay).sort((a, b) => a - b);
+                      const hasKills = delayed.some((p) => p.kills > 0);
                       const rangeTxt =
-                        delayed.length === 1
-                          ? `${Math.round(delayed[0])}s`
-                          : `${Math.round(delayed[0])}s~${Math.round(delayed[delayed.length - 1])}s`;
+                        delays.length === 1
+                          ? `${Math.round(delays[0])}s`
+                          : `${Math.round(delays[0])}s~${Math.round(delays[delays.length - 1])}s`;
                       return (
                         <span
                           key="mine-timings-chip"
@@ -1959,7 +1972,8 @@ export const MapViewerView: React.FC<Props> = ({
                             color: "#fde047",
                           }}
                         >
-                          💣 시간차 지뢰 {delayed.length}개 ({rangeTxt})
+                          💣 시간차 지뢰 {delayed.length}개 ({rangeTxt}
+                          {hasKills ? " · 킬조건" : ""})
                         </span>
                       );
                     })()}

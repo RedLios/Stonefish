@@ -1680,6 +1680,8 @@ function interpolateSimFrames(f0: SimFrame, f1: SimFrame | null, rawAlpha: numbe
       allies.push({
         ...a0,
         hp_ratio: lerpNum(a0.hp_ratio, a1.hp_ratio, alpha),
+        barrier_ratio: lerpNum(a0.barrier_ratio ?? 0, a1.barrier_ratio ?? 0, alpha),
+        shield_stacks: alpha >= 0.5 ? a1.shield_stacks : a0.shield_stacks,
         sp_ratio: sameSkillState
           ? lerpNum(a0.sp_ratio, a1.sp_ratio, alpha)
           : alpha >= 0.5
@@ -1750,6 +1752,7 @@ function interpolateSimFrames(f0: SimFrame, f1: SimFrame | null, rawAlpha: numbe
           col: lerpNum(e0.col, e1.col, alpha),
           row: lerpNum(e0.row, e1.row, alpha),
           hp_ratio: lerpNum(e0.hp_ratio, e1.hp_ratio, alpha),
+          is_reviving: alpha >= 0.5 ? e1.is_reviving : e0.is_reviving,
         });
       }
     } else if (alpha < 0.5) {
@@ -1820,6 +1823,11 @@ function interpolateSimFrames(f0: SimFrame, f1: SimFrame | null, rawAlpha: numbe
     total_enemies: f0.total_enemies,
     deploy_used: alpha >= 0.5 ? f1.deploy_used : f0.deploy_used,
     deploy_limit: f0.deploy_limit,
+    next_deploy_label: alpha >= 0.5 ? f1.next_deploy_label : f0.next_deploy_label,
+    next_deploy_cost: alpha >= 0.5 ? f1.next_deploy_cost : f0.next_deploy_cost,
+    retreat_count: alpha >= 0.5 ? f1.retreat_count : f0.retreat_count,
+    cooldowns: alpha >= 0.5 ? f1.cooldowns : f0.cooldowns,
+    danger_cells: alpha >= 0.5 ? f1.danger_cells : f0.danger_cells,
     enemies,
     allies,
     blasts,
@@ -1841,19 +1849,26 @@ function drawLiveBattleLayer(
     const rad = Math.max(isMine ? 10 : 14, cam.approxCellPx * (isMine ? 0.24 : 0.34));
 
     if (isMine) {
+      const isBomb = a.icon_id === "trap_018_bomb";
       ctx.save();
       if (a.sp_ready) {
         ctx.beginPath();
         ctx.arc(cPt[0], cPt[1], rad + 4, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(249,115,22,0.28)";
-        ctx.strokeStyle = "#fb923c";
+        ctx.fillStyle = isBomb ? "rgba(239,68,68,0.28)" : "rgba(249,115,22,0.28)";
+        ctx.strokeStyle = isBomb ? "#f87171" : "#fb923c";
         ctx.lineWidth = 1.6;
         ctx.fill();
         ctx.stroke();
       }
       ctx.beginPath();
       ctx.arc(cPt[0], cPt[1], rad, 0, Math.PI * 2);
-      ctx.fillStyle = a.sp_ready ? "#ea580c" : "#7c2d12";
+      ctx.fillStyle = a.sp_ready
+        ? isBomb
+          ? "#dc2626"
+          : "#ea580c"
+        : isBomb
+        ? "#7f1d1d"
+        : "#7c2d12";
       ctx.strokeStyle = a.sp_ready ? "#fef08a" : "#fdba74";
       ctx.lineWidth = 1.8;
       ctx.fill();
@@ -1862,7 +1877,17 @@ function drawLiveBattleLayer(
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.font = `900 ${Math.max(8, Math.round(rad * 0.72))}px "Malgun Gothic", sans-serif`;
-      ctx.fillText("지뢰", cPt[0], cPt[1] + 0.5);
+      ctx.fillText(isBomb ? "폭탄" : "지뢰", cPt[0], cPt[1] + 0.5);
+      // Draw arming progress bar when trap_012_mine is still arming
+      if (!a.sp_ready && (a.sp_ratio ?? 0) >= 0) {
+        const mbw = Math.max(22, Math.round(rad * 2.1));
+        const mbx = cPt[0] - mbw / 2;
+        const mby = cPt[1] + rad + 2;
+        ctx.fillStyle = "rgba(9,9,12,0.92)";
+        ctx.fillRect(mbx - 0.5, mby - 0.5, mbw + 1, 4);
+        ctx.fillStyle = "#fbbf24";
+        ctx.fillRect(mbx, mby, mbw * Math.max(0, Math.min(1, a.sp_ratio || 0)), 3);
+      }
       ctx.restore();
       continue;
     }
@@ -3075,11 +3100,18 @@ export const TacticalMapCanvas: React.FC<Props> = ({
           const hasImg = !isMineCard && cachedAvatar instanceof HTMLImageElement;
 
           if (isMineCard) {
+            const isBombCard = p.char_id === "trap_018_bomb";
             const mRad = Math.max(11, cam.approxCellPx * 0.27);
             ctx.save();
             ctx.beginPath();
             ctx.arc(discC[0], discC[1], mRad, 0, Math.PI * 2);
-            ctx.fillStyle = isHov ? "#fb923c" : "#ea580c";
+            ctx.fillStyle = isHov
+              ? isBombCard
+                ? "#f87171"
+                : "#fb923c"
+              : isBombCard
+              ? "#dc2626"
+              : "#ea580c";
             ctx.strokeStyle = isHov ? "#ffffff" : "#fef08a";
             ctx.lineWidth = isHov ? 2.4 : 1.8;
             ctx.fill();
@@ -3088,7 +3120,7 @@ export const TacticalMapCanvas: React.FC<Props> = ({
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
             ctx.font = `900 ${Math.max(8, Math.round(mRad * 0.72))}px "Malgun Gothic", sans-serif`;
-            ctx.fillText("지뢰", discC[0], discC[1] + 0.5);
+            ctx.fillText(isBombCard ? "폭탄" : "지뢰", discC[0], discC[1] + 0.5);
             ctx.restore();
           } else if (hasImg) {
             ctx.save();
@@ -3227,7 +3259,7 @@ export const TacticalMapCanvas: React.FC<Props> = ({
       if (!alive) return;
       const dtReal = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
       lastNow = now;
-      playTime += dtReal * (simSpeedRef.current || 1) * 2.0;
+      playTime += dtReal * (simSpeedRef.current || 1);
 
       if (playTime >= endTime) {
         const finalFr = simFrames[simFrames.length - 1];

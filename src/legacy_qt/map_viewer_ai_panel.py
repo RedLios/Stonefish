@@ -1215,7 +1215,7 @@ class RosterConfigDialog(QDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle("보유 오퍼레이터 로컬 로스터 설정 (Git 미반영)")
-        self.resize(800, 610)
+        self.resize(1060, 630)
         self._operators = sorted(operators, key=lambda o: (-o.rarity, o.profession, o.name))
         self._op_search_index: list[tuple[OperatorStats, str, str, str]] = [
             (o, o.name.lower(), extract_chosung(o.name), (o.appellation or "").lower())
@@ -1296,18 +1296,17 @@ class RosterConfigDialog(QDialog):
         flt_row.addWidget(btn_budget)
         root.addLayout(flt_row)
 
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["보유", "성급", "직군", "이름", "정예화", "레벨"])
+        self.table = QTableWidget(0, 10)
+        self.table.setHorizontalHeaderLabels(
+            ["보유", "성급", "직군", "이름", "정예화", "레벨", "스작", "잠재", "신뢰도", "모듈"]
+        )
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         hdr = self.table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        for col_i in (0, 1, 2, 4, 5, 6, 7, 8, 9):
+            hdr.setSectionResizeMode(col_i, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(3, QHeaderView.Stretch)
-        hdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
         root.addWidget(self.table, stretch=1)
 
         btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
@@ -1439,6 +1438,108 @@ class RosterConfigDialog(QDialog):
 
             p_combo.currentIndexChanged.connect(_on_phase_chg)
             lv_spin.valueChanged.connect(lambda val, o=op: self._update_entry(o, level=int(val)))
+
+            cur_ent = self._roster.entries.get(op.char_id)
+            cur_sk = cur_ent.skill_level if cur_ent is not None else None
+            cur_pot = int(cur_ent.potential_rank) if cur_ent is not None else 0
+            cur_favor = int(cur_ent.favor_percent) if cur_ent is not None else 100
+            cur_eq_id = str(cur_ent.equip_id) if cur_ent is not None else ""
+            cur_eq_lv = int(cur_ent.equip_level) if cur_ent is not None else 0
+
+            sk_combo = QComboBox()
+            sk_combo.addItem("기본", None)
+            for lv_i in range(1, 8):
+                sk_combo.addItem(f"Lv{lv_i}", lv_i)
+            sk_combo.addItem("M1", 8)
+            sk_combo.addItem("M2", 9)
+            sk_combo.addItem("M3", 10)
+            sk_idx = sk_combo.findData(cur_sk)
+            sk_combo.setCurrentIndex(sk_idx if sk_idx >= 0 else 0)
+            sk_combo.currentIndexChanged.connect(
+                lambda _i, o=op, sc=sk_combo: self._update_entry(
+                    o, skill_level=sc.currentData(), update_skill_level=True
+                )
+            )
+            self.table.setCellWidget(r_idx, 6, sk_combo)
+
+            pot_combo = QComboBox()
+            for p_rank in range(6):
+                pot_combo.addItem(f"P{p_rank + 1}", p_rank)
+            pot_combo.setCurrentIndex(max(0, min(5, cur_pot)))
+            pot_combo.currentIndexChanged.connect(
+                lambda _i, o=op, pc=pot_combo: self._update_entry(
+                    o, potential_rank=int(pc.currentData() or 0)
+                )
+            )
+            self.table.setCellWidget(r_idx, 7, pot_combo)
+
+            favor_spin = QSpinBox()
+            favor_spin.setRange(0, 100)
+            favor_spin.setSuffix("%")
+            favor_spin.setValue(max(0, min(100, cur_favor)))
+            favor_spin.valueChanged.connect(
+                lambda val, o=op: self._update_entry(o, favor_percent=int(val))
+            )
+            self.table.setCellWidget(r_idx, 8, favor_spin)
+
+            eq_ids = list(op.modules.equip_ids or [])
+            eq_types = list(op.modules.type_names or [])
+            eq_names = list(op.modules.names or [])
+            if eq_ids:
+                eq_wrap = QWidget()
+                eq_lay = QHBoxLayout(eq_wrap)
+                eq_lay.setContentsMargins(2, 0, 2, 0)
+                eq_lay.setSpacing(3)
+                eq_combo = QComboBox()
+                eq_combo.addItem("미장착", "")
+                for idx_m, eid in enumerate(eq_ids):
+                    t_lbl = eq_types[idx_m] if idx_m < len(eq_types) and eq_types[idx_m] else eid
+                    n_lbl = eq_names[idx_m] if idx_m < len(eq_names) else ""
+                    eq_combo.addItem(t_lbl, eid)
+                    if n_lbl:
+                        eq_combo.setItemData(eq_combo.count() - 1, f"{t_lbl}: {n_lbl}", Qt.ToolTipRole)
+                eq_idx = eq_combo.findData(cur_eq_id)
+                eq_combo.setCurrentIndex(eq_idx if eq_idx >= 0 else 0)
+
+                eq_lv_combo = QComboBox()
+                for mlv in range(4):
+                    eq_lv_combo.addItem(f"Lv{mlv}" if mlv > 0 else "-", mlv)
+                eq_lv_combo.setCurrentIndex(max(0, min(3, cur_eq_lv if cur_eq_id else 0)))
+                eq_lv_combo.setEnabled(bool(cur_eq_id))
+
+                def _on_eq_chg(_i: int, o=op, ec=eq_combo, elc=eq_lv_combo) -> None:
+                    if self._building:
+                        return
+                    new_eid = str(ec.currentData() or "")
+                    elc.blockSignals(True)
+                    elc.setEnabled(bool(new_eid))
+                    if not new_eid:
+                        elc.setCurrentIndex(0)
+                    elif int(elc.currentData() or 0) <= 0:
+                        elc.setCurrentIndex(3)
+                    elc.blockSignals(False)
+                    self._update_entry(
+                        o,
+                        equip_id=new_eid,
+                        equip_level=int(elc.currentData() or 0) if new_eid else 0,
+                    )
+
+                eq_combo.currentIndexChanged.connect(_on_eq_chg)
+                eq_lv_combo.currentIndexChanged.connect(
+                    lambda _i, o=op, ec=eq_combo, elc=eq_lv_combo: self._update_entry(
+                        o,
+                        equip_id=str(ec.currentData() or ""),
+                        equip_level=int(elc.currentData() or 0),
+                    )
+                )
+                eq_lay.addWidget(eq_combo)
+                eq_lay.addWidget(eq_lv_combo)
+                self.table.setCellWidget(r_idx, 9, eq_wrap)
+            else:
+                it_eq = QTableWidgetItem("-")
+                it_eq.setTextAlignment(Qt.AlignCenter)
+                it_eq.setFlags(Qt.ItemIsEnabled)
+                self.table.setItem(r_idx, 9, it_eq)
         self._building = False
 
     def _update_entry(
@@ -1448,16 +1549,38 @@ class RosterConfigDialog(QDialog):
         owned: bool | None = None,
         phase: int | None = None,
         level: int | None = None,
+        favor_percent: int | None = None,
+        skill_level: int | None = None,
+        update_skill_level: bool = False,
+        potential_rank: int | None = None,
+        equip_id: str | None = None,
+        equip_level: int | None = None,
     ) -> None:
         if self._building:
             return
+        prev = self._roster.entries.get(op.char_id)
         cur_owned = self._roster.is_available(op.char_id)
         cur_p, cur_lv = self._roster.effective_phase_level(op)
+        next_sk = skill_level if update_skill_level else (prev.skill_level if prev is not None else None)
+        next_eq_id = (prev.equip_id if prev is not None else "") if equip_id is None else str(equip_id).strip()
+        next_eq_lv = (prev.equip_level if prev is not None else 0) if equip_level is None else max(0, min(3, int(equip_level)))
+        if not next_eq_id:
+            next_eq_lv = 0
         self._roster.entries[op.char_id] = RosterEntry(
             char_id=op.char_id,
             owned=cur_owned if owned is None else owned,
             phase=cur_p if phase is None else phase,
             level=cur_lv if level is None else level,
+            favor_percent=(prev.favor_percent if prev is not None else 100)
+            if favor_percent is None
+            else max(0, min(100, int(favor_percent))),
+            skill_level=next_sk,
+            potential_rank=(prev.potential_rank if prev is not None else 0)
+            if potential_rank is None
+            else max(0, min(5, int(potential_rank))),
+            equip_id=next_eq_id,
+            equip_level=next_eq_lv,
+            skill_slot_override=prev.skill_slot_override if prev is not None else None,
         )
         self._update_owned_summary()
 

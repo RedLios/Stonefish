@@ -156,6 +156,14 @@ export interface OperatorItem {
   basic_damage_type: string;
   skills: OperatorSkillItem[];
   talents: { name: string; description: string }[];
+  modules?: {
+    count: number;
+    module_count?: number;
+    equip_ids: string[];
+    names: string[];
+    module_names?: string[];
+    type_names: string[];
+  };
   avatar_url: string | null;
 }
 
@@ -175,8 +183,12 @@ export interface OperatorDetail extends OperatorItem {
     block_cnt: number;
   }[];
   modules: {
+    count: number;
     module_count: number;
+    equip_ids: string[];
+    names: string[];
     module_names: string[];
+    type_names: string[];
     bonus_hp: number;
     bonus_atk: number;
     bonus_def: number;
@@ -544,6 +556,8 @@ export interface PatternOnlyResponse {
   placements: PlacementHint[];
 }
 
+export type MineTimingValue = number | [number, number];
+
 export interface SimFrameEnemy {
   uid?: number;
   enemy_id?: string;
@@ -553,6 +567,7 @@ export interface SimFrameEnemy {
   is_fly: boolean;
   is_boss: boolean;
   is_stealth: boolean;
+  is_reviving?: boolean;
   name: string;
 }
 
@@ -571,6 +586,11 @@ export interface SimFrameAlly {
   is_token: boolean;
   label: string;
   direction: number;
+  role_tag?: string;
+  deploy_order?: number;
+  owner_rc?: [number, number] | null;
+  shield_stacks?: number;
+  barrier_ratio?: number;
   icon_id?: string;
 }
 
@@ -605,6 +625,11 @@ export interface SimFrame {
   total_enemies: number;
   deploy_used: number;
   deploy_limit: number;
+  next_deploy_label?: string;
+  next_deploy_cost?: number;
+  retreat_count?: number;
+  cooldowns?: [string, number][];
+  danger_cells?: [number, number, number, number][];
   enemies: SimFrameEnemy[];
   allies: SimFrameAlly[];
   blasts?: SimFrameBlast[];
@@ -623,7 +648,11 @@ export interface BattleSimResult {
   leaked_count: number;
   ally_deaths: number;
   duration_sec: number;
+  peak_dp_wait_sec?: number;
   retreats: number;
+  deploy_order_labels?: string[];
+  unkilled_damage_progress?: number;
+  boss_damage_progress?: number;
   bottleneck_summary_kr: string;
   events: {
     time_sec: number;
@@ -639,8 +668,18 @@ export interface BattleOptimizeResponse {
   improved: boolean;
   initial_stars: number;
   final_stars: number;
+  initial_leaks?: number;
+  final_leaks?: number;
+  initial_duration_sec?: number;
+  final_duration_sec?: number;
+  speed_bonus?: number;
+  total_score?: number;
+  clear_variants_found?: number;
   evals_used: number;
   summary_kr: string;
+  retreat_policies?: Record<string, string>;
+  skill_timings?: Record<string, string>;
+  redeploy_targets?: Record<string, PlacementHint>;
   placements: PlacementHint[];
   sim: BattleSimResult;
 }
@@ -703,7 +742,7 @@ export interface DiscoveredClearVariant {
   skill_timings: Record<string, string>;
   retreat_policies: Record<string, string>;
   redeploy_specs?: Record<string, RedeploySpec>;
-  mine_timings?: Record<string, number>;
+  mine_timings?: Record<string, MineTimingValue>;
   placements: PlacementHint[];
   sim: BattleSimResult;
 }
@@ -722,7 +761,7 @@ export interface BattleEvolutionResponse {
   skill_timings: Record<string, string>;
   retreat_policies: Record<string, string>;
   redeploy_specs?: Record<string, RedeploySpec>;
-  mine_timings?: Record<string, number>;
+  mine_timings?: Record<string, MineTimingValue>;
   sim_dt?: number;
   discovered_clears?: DiscoveredClearVariant[];
   history: EvolutionGenerationStat[];
@@ -871,6 +910,12 @@ export interface RosterEntry {
   owned: boolean;
   phase: number;
   level: number;
+  favor_percent?: number;
+  skill_level?: number | null;
+  potential_rank?: number;
+  equip_id?: string;
+  equip_level?: number;
+  skill_slot_override?: number | null;
 }
 
 export interface RosterResponse {
@@ -1208,6 +1253,7 @@ export const api = {
       role_tag?: string;
       uses_deploy_limit?: boolean;
       owner_rc?: [number, number] | null;
+      pre_deployed?: boolean;
       base_range_cells?: [number, number][];
       skill_range_cells?: [number, number][];
     }[],
@@ -1218,8 +1264,10 @@ export const api = {
       skill_timings?: Record<string, string>;
       retreat_policies?: Record<string, string>;
       redeploy_specs?: Record<string, RedeploySpec>;
-      mine_timings?: Record<string, number>;
+      mine_timings?: Record<string, MineTimingValue>;
       dt?: number;
+      snapshot_interval?: number;
+      use_native?: boolean | null;
     }
   ) =>
     requestJson<BattleSimResult>("/api/sim/run", {
@@ -1234,6 +1282,8 @@ export const api = {
         redeploy_specs: tacticOpts?.redeploy_specs || undefined,
         mine_timings: tacticOpts?.mine_timings || undefined,
         dt: tacticOpts?.dt,
+        snapshot_interval: tacticOpts?.snapshot_interval,
+        use_native: tacticOpts?.use_native,
         roguelike_grade: isOpts?.grade || 0,
         roguelike_relic_ids: isOpts?.relicIds || [],
         roguelike_ingots: isOpts?.ingots || 0,
@@ -1254,11 +1304,18 @@ export const api = {
       role_tag?: string;
       uses_deploy_limit?: boolean;
       owner_rc?: [number, number] | null;
+      pre_deployed?: boolean;
       base_range_cells?: [number, number][];
       skill_range_cells?: [number, number][];
     }[],
     maxEvals = 24,
-    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number }
+    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number },
+    optOpts?: {
+      skill_timings?: Record<string, string>;
+      retreat_policies?: Record<string, string>;
+      locked_rcs?: [number, number][];
+      use_placement_transformer?: boolean;
+    }
   ) =>
     requestJson<BattleOptimizeResponse>("/api/sim/optimize", {
       method: "POST",
@@ -1266,6 +1323,10 @@ export const api = {
         stage_id: stageId,
         placements,
         max_evals: maxEvals,
+        skill_timings: optOpts?.skill_timings || undefined,
+        retreat_policies: optOpts?.retreat_policies || undefined,
+        locked_rcs: optOpts?.locked_rcs || undefined,
+        use_placement_transformer: optOpts?.use_placement_transformer,
         roguelike_grade: isOpts?.grade || 0,
         roguelike_relic_ids: isOpts?.relicIds || [],
         roguelike_ingots: isOpts?.ingots || 0,
