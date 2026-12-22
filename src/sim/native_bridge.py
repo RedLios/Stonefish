@@ -80,6 +80,8 @@ def _device_kind_str(device_id: str) -> str:
         "trap_050_blizzard": "blizzard",
         "trap_019_electric": "electric",
         "trap_001_crate": "crate",
+        "trap_043_dupilr": "pillar",
+        "trap_111_wdfarm": "supply",
     }.get(device_id, "other")
 
 
@@ -196,6 +198,7 @@ def _serialize_enemy_spec(
         "dmg_red_only_unblocked": bool(ent.dmg_red_only_unblocked),
         "grants_blocker_block": bool(ent.grants_blocker_block),
         "death_spawn_count": int(ent.death_spawn_count),
+        "self_destruct_on_attack": bool(ent.self_destruct_on_attack),
         "death_spawn_spec_idx": death_spawn_spec_idx,
         "not_count_in_total": bool(ent.not_count_in_total),
         "elemental_type": _elem_str(ent.elemental_type),
@@ -258,6 +261,9 @@ def _serialize_enemy_spec(
         "summon_count": int(ent.summon_count),
         "summon_cooldown": float(ent.summon_cooldown),
         "summon_init_cd": float(ent.summon_init_cd),
+        "can_devour_blocker": bool(ent.can_devour_blocker),
+        "devour_def_bonus": float(ent.devour_def_bonus),
+        "devour_move_speed_delta": float(ent.devour_move_speed_delta),
         "threat_weight": float(threat_weight),
     }
 
@@ -363,6 +369,7 @@ def compile_stage_native(
                     "is_fly_only": str(cell.passable_mask).upper() == "FLY_ONLY",
                     "is_wall": tk in ("tile_wall", "tile_forbidden"),
                     "is_hole": tk == "tile_hole",
+                    "is_endpoint": tk in ("tile_start", "tile_end"),
                     "is_ice": tk == "tile_icestr",
                     "is_forbidden": (r, c) in runes.forbid_locations,
                     "danger_threat": float(danger_map.threat_at(r, c)),
@@ -401,6 +408,7 @@ def compile_stage_native(
                     for s in rt.steps
                 ],
                 "cum_dist_from_end": [float(d) for d in rt.cum_dist_from_end],
+                "ends_at_defense_goal": bool(rt.ends_at_defense_goal),
             }
         )
 
@@ -499,7 +507,11 @@ def compile_stage_native(
                 "col": int(pdev.col),
                 "direction": int(pdev.direction),
                 "level": int(pdev.level),
-                "active": (not pdev.hidden) or (unl_t <= 0.0 and pdev.alias not in schedule.predef_unlock_times),
+                "active": (
+                    runes.predef_enable_overrides[pdev.alias]
+                    if (pdev.alias and pdev.alias in runes.predef_enable_overrides)
+                    else (not pdev.hidden)
+                ),
                 "unlock_at_sec": unl_t if pdev.hidden else 0.0,
                 "init_cd": init_cd,
                 "value": float(bb.get("value", 0.0) or 0.0),
@@ -581,6 +593,7 @@ def _serialize_auto_spawn(u: _AllyUnit) -> dict[str, Any] | None:
         "trigger": str(spec.trigger),
         "spawn_count": int(spec.spawn_count),
         "max_active": int(spec.max_active),
+        "spawn_on_deploy_count": int(spec.spawn_on_deploy_count),
         "position_ranged": tok_pos == "RANGED",
         "position_all": tok_pos == "ALL",
         "adjacent_only": bool(spec.adjacent_only),
@@ -800,6 +813,15 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "skill_ep_scale_mult": float(u.skill_ep_scale_mult),
         "skill_enemy_dot_dps": float(u.skill_enemy_dot_dps),
         "skill_enemy_dot_dur": float(u.skill_enemy_dot_dur),
+        "talent_enemy_dot_dps": float(u.talent_enemy_dot_dps),
+        "talent_enemy_dot_dur": float(u.talent_enemy_dot_dur),
+        "talent_on_hit_slow_pct": float(u.talent_on_hit_slow_pct),
+        "talent_on_hit_slow_dur": float(u.talent_on_hit_slow_dur),
+        "skill_dp_on_hit": float(u.skill_dp_on_hit),
+        "skill_dodge_prob": float(u.skill_dodge_prob),
+        "skill_dodge_phys_only": bool(u.skill_dodge_phys_only),
+        "skill_splash_radius": float(u.skill_splash_radius),
+        "skill_evolve_cast_cnt": int(u.skill_evolve_cast_cnt),
         "range_ally_def_flat": float(u.range_ally_def_flat),
         "skill_range_ally_def_pct": float(u.skill_range_ally_def_pct),
         "range_ally_res_flat": float(u.range_ally_res_flat),
@@ -837,6 +859,8 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "talent_revive_hp_mult": float(u.talent_revive_hp_mult),
         "talent_revive_aspd": float(u.talent_revive_aspd),
         "talent_revive_def_pct": float(u.talent_revive_def_pct),
+        "talent_revive_freeze_sec": float(u.talent_revive_freeze_sec),
+        "talent_on_damaged_cold_sec": float(u.talent_on_damaged_cold_sec),
         "periodic_sp_gain": float(u.periodic_sp_gain),
         "periodic_sp_interval": float(u.periodic_sp_interval),
         "time_stack_interval": float(u.time_stack_interval),
@@ -894,6 +918,9 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "on_kill_stat_max_stacks": int(u.on_kill_stat_max_stacks),
         "on_kill_abyssal_share": float(u.on_kill_abyssal_share),
         "is_abyssal_hunter": bool(u.is_abyssal_hunter),
+        "abyssal_aura_regen_pct": float(u.abyssal_aura_regen_pct),
+        "abyssal_aura_dmg_red": float(u.abyssal_aura_dmg_red),
+        "skill_lifesteal_ratio": float(u.skill_lifesteal_ratio),
         "is_anchor_dash_skill": bool(u.is_anchor_dash_skill),
         "anchor_impact_atk_scale": float(u.anchor_impact_atk_scale),
         "anchor_impact_stun_sec": float(u.anchor_impact_stun_sec),
@@ -944,7 +971,7 @@ def compile_episode_json(
 
     for hint in placements:
         h_cid = hint.loadout.operator.char_id
-        if h_cid in ("trap_012_mine", "trap_018_bomb"):
+        if h_cid in ("trap_012_mine", "trap_018_bomb", "trap_001_crate"):
             stock_left = stage_card_stock.get(h_cid, 0)
             if stock_left > 0 and 0 <= hint.row < rows and 0 <= hint.col < cols:
                 stage_card_stock[h_cid] = stock_left - 1
@@ -1473,7 +1500,7 @@ def compile_loadout_pool_native(
         idx = len(templates_out)
         key_to_idx[ent.key] = idx
 
-        if ent.card_device_id in ("trap_012_mine", "trap_018_bomb"):
+        if ent.card_device_id in ("trap_012_mine", "trap_018_bomb", "trap_001_crate"):
             templates_out.append(
                 {
                     "is_card_device": True,
@@ -1485,7 +1512,11 @@ def compile_loadout_pool_native(
                     "skill_offsets": [],
                 }
             )
-            labels_by_idx.append("방해지뢰" if ent.card_device_id == "trap_012_mine" else "폭탄")
+            labels_by_idx.append(
+                "방해지뢰"
+                if ent.card_device_id == "trap_012_mine"
+                else ("도로 장애물" if ent.card_device_id == "trap_001_crate" else "폭탄")
+            )
             continue
 
         lo = ent.loadout
@@ -1858,7 +1889,7 @@ def compile_full_action_episode_json(
             if not (0 <= rr < rows and 0 <= cc < cols):
                 continue
             if is_trp:
-                if uid_s in ("trap_012_mine", "trap_018_bomb"):
+                if uid_s in ("trap_012_mine", "trap_018_bomb", "trap_001_crate"):
                     stock_left = stage_card_stock.get(uid_s, 0)
                     if stock_left > 0:
                         stage_card_stock[uid_s] = stock_left - 1

@@ -778,6 +778,23 @@ class StonefishApiService:
             sim_notes.append(f"영구방깎 -{e.def_down_flat:g}")
         if e.summon_enemy_id:
             sim_notes.append(f"소환 ×{e.summon_count}/{e.summon_cooldown:g}s")
+        if getattr(e, "hit_count", 1) >= 2:
+            sim_notes.append(f"평타 {e.hit_count}연타")
+        if getattr(e, "multi_target_count", 1) >= 2:
+            sim_notes.append(f"동시 {e.multi_target_count}타겟")
+        if getattr(e, "block_cost", 1) == 0:
+            sim_notes.append("저지불가")
+        elif getattr(e, "block_cost", 1) >= 2:
+            sim_notes.append(f"저지{e.block_cost}필요")
+        if getattr(e, "aura_dps", 0.0) > 0.0:
+            sim_notes.append(f"오라 {e.aura_dps:g}/s")
+        if getattr(e, "damage_reduction", 0.0) > 0.0:
+            dr_s = f"피해감소 {int(round(e.damage_reduction * 100))}%"
+            if getattr(e, "dmg_red_only_unblocked", False):
+                dr_s += "(비저지)"
+            sim_notes.append(dr_s)
+        if getattr(e, "has_phase_revive", False):
+            sim_notes.append(f"2P부활({e.phase_revive_duration:g}s)")
 
         return {
             "enemy_id": e.enemy_id,

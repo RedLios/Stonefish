@@ -268,6 +268,8 @@ pub enum DeviceKind {
     Blizzard,
     Electric,
     Crate,
+    Pillar,
+    Supply,
 }
 
 #[inline]
@@ -296,6 +298,10 @@ fn default_one_f64() -> f64 {
     1.0
 }
 
+fn default_true_bool() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct TileCellSpec {
     pub row: i32,
@@ -305,6 +311,8 @@ pub struct TileCellSpec {
     pub is_fly_only: bool,
     pub is_wall: bool,
     pub is_hole: bool,
+    #[serde(default)]
+    pub is_endpoint: bool,
     pub is_ice: bool,
     pub is_forbidden: bool,
     pub danger_threat: f64,
@@ -347,6 +355,8 @@ pub struct RouteSpec {
     pub motion: MotionMode,
     pub steps: Vec<RouteStepSpec>,
     pub cum_dist_from_end: Vec<f64>,
+    #[serde(default = "default_true_bool")]
+    pub ends_at_defense_goal: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -456,6 +466,7 @@ pub struct EnemySpec {
     pub dmg_red_only_unblocked: bool,
     pub grants_blocker_block: bool,
     pub death_spawn_count: i32,
+    pub self_destruct_on_attack: bool,
     pub death_spawn_spec_idx: Option<usize>,
     pub not_count_in_total: bool,
     pub elemental_type: ElemType,
@@ -518,6 +529,9 @@ pub struct EnemySpec {
     pub summon_count: i32,
     pub summon_cooldown: f64,
     pub summon_init_cd: f64,
+    pub can_devour_blocker: bool,
+    pub devour_def_bonus: f64,
+    pub devour_move_speed_delta: f64,
     pub threat_weight: f64,
 }
 
@@ -593,6 +607,7 @@ impl EnemySpec {
             dmg_red_only_unblocked: jb(v, "dmg_red_only_unblocked", false),
             grants_blocker_block: jb(v, "grants_blocker_block", false),
             death_spawn_count: ji(v, "death_spawn_count", 0),
+            self_destruct_on_attack: jb(v, "self_destruct_on_attack", false),
             death_spawn_spec_idx: v.get("death_spawn_spec_idx").and_then(Value::as_u64).map(|x| x as usize),
             not_count_in_total: jb(v, "not_count_in_total", false),
             elemental_type: ElemType::from_str_opt(v.get("elemental_type").and_then(Value::as_str)),
@@ -655,6 +670,9 @@ impl EnemySpec {
             summon_count: ji(v, "summon_count", 0),
             summon_cooldown: jf(v, "summon_cooldown", 0.0),
             summon_init_cd: jf(v, "summon_init_cd", 0.0),
+            can_devour_blocker: jb(v, "can_devour_blocker", false),
+            devour_def_bonus: jf(v, "devour_def_bonus", 0.0),
+            devour_move_speed_delta: jf(v, "devour_move_speed_delta", 0.0),
             threat_weight: jf(v, "threat_weight", 1.0),
         }
     }
@@ -936,6 +954,7 @@ pub enum AutoSpawnTrigger {
     OnSkillCast,
     OnSkillAttack,
     OnKillInRange,
+    OnDeploy,
 }
 
 impl AutoSpawnTrigger {
@@ -944,6 +963,7 @@ impl AutoSpawnTrigger {
             "ON_SKILL_CAST" => Self::OnSkillCast,
             "ON_SKILL_ATTACK" => Self::OnSkillAttack,
             "ON_KILL_IN_RANGE" => Self::OnKillInRange,
+            "ON_DEPLOY" => Self::OnDeploy,
             _ => Self::None,
         }
     }
@@ -954,6 +974,7 @@ pub struct AutoSpawnSpec {
     pub trigger: AutoSpawnTrigger,
     pub spawn_count: usize,
     pub max_active: usize,
+    pub spawn_on_deploy_count: usize,
     pub position_ranged: bool,
     pub position_all: bool,
     pub adjacent_only: bool,
@@ -994,6 +1015,7 @@ impl AutoSpawnSpec {
             trigger: trig,
             spawn_count: ju(v, "spawn_count", 1).max(1),
             max_active: ju(v, "max_active", 1).max(1),
+            spawn_on_deploy_count: ju(v, "spawn_on_deploy_count", 0),
             position_ranged: jb(v, "position_ranged", false),
             position_all: jb(v, "position_all", false),
             adjacent_only: jb(v, "adjacent_only", false),
@@ -1202,6 +1224,15 @@ pub struct AllySpec {
     pub skill_ep_scale_mult: f64,
     pub skill_enemy_dot_dps: f64,
     pub skill_enemy_dot_dur: f64,
+    pub talent_enemy_dot_dps: f64,
+    pub talent_enemy_dot_dur: f64,
+    pub talent_on_hit_slow_pct: f64,
+    pub talent_on_hit_slow_dur: f64,
+    pub skill_dp_on_hit: f64,
+    pub skill_dodge_prob: f64,
+    pub skill_dodge_phys_only: bool,
+    pub skill_splash_radius: f64,
+    pub skill_evolve_cast_cnt: i32,
     pub range_ally_def_flat: f64,
     pub skill_range_ally_def_pct: f64,
     pub range_ally_res_flat: f64,
@@ -1239,6 +1270,8 @@ pub struct AllySpec {
     pub talent_revive_hp_mult: f64,
     pub talent_revive_aspd: f64,
     pub talent_revive_def_pct: f64,
+    pub talent_revive_freeze_sec: f64,
+    pub talent_on_damaged_cold_sec: f64,
     pub periodic_sp_gain: f64,
     pub periodic_sp_interval: f64,
     pub time_stack_interval: f64,
@@ -1296,6 +1329,9 @@ pub struct AllySpec {
     pub on_kill_stat_max_stacks: i32,
     pub on_kill_abyssal_share: f64,
     pub is_abyssal_hunter: bool,
+    pub abyssal_aura_regen_pct: f64,
+    pub abyssal_aura_dmg_red: f64,
+    pub skill_lifesteal_ratio: f64,
     pub is_anchor_dash_skill: bool,
     pub anchor_impact_atk_scale: f64,
     pub anchor_impact_stun_sec: f64,
@@ -1497,6 +1533,15 @@ impl AllySpec {
             skill_ep_scale_mult: jf(v, "skill_ep_scale_mult", 1.0),
             skill_enemy_dot_dps: jf(v, "skill_enemy_dot_dps", 0.0),
             skill_enemy_dot_dur: jf(v, "skill_enemy_dot_dur", 0.0),
+            talent_enemy_dot_dps: jf(v, "talent_enemy_dot_dps", 0.0),
+            talent_enemy_dot_dur: jf(v, "talent_enemy_dot_dur", 0.0),
+            talent_on_hit_slow_pct: jf(v, "talent_on_hit_slow_pct", 0.0),
+            talent_on_hit_slow_dur: jf(v, "talent_on_hit_slow_dur", 0.0),
+            skill_dp_on_hit: jf(v, "skill_dp_on_hit", 0.0),
+            skill_dodge_prob: jf(v, "skill_dodge_prob", 0.0),
+            skill_dodge_phys_only: jb(v, "skill_dodge_phys_only", false),
+            skill_splash_radius: jf(v, "skill_splash_radius", 0.0),
+            skill_evolve_cast_cnt: ji(v, "skill_evolve_cast_cnt", 0),
             range_ally_def_flat: jf(v, "range_ally_def_flat", 0.0),
             skill_range_ally_def_pct: jf(v, "skill_range_ally_def_pct", 0.0),
             range_ally_res_flat: jf(v, "range_ally_res_flat", 0.0),
@@ -1534,6 +1579,8 @@ impl AllySpec {
             talent_revive_hp_mult: jf(v, "talent_revive_hp_mult", 0.5),
             talent_revive_aspd: jf(v, "talent_revive_aspd", 0.0),
             talent_revive_def_pct: jf(v, "talent_revive_def_pct", 0.0),
+            talent_revive_freeze_sec: jf(v, "talent_revive_freeze_sec", 0.0),
+            talent_on_damaged_cold_sec: jf(v, "talent_on_damaged_cold_sec", 0.0),
             periodic_sp_gain: jf(v, "periodic_sp_gain", 0.0),
             periodic_sp_interval: jf(v, "periodic_sp_interval", 0.0),
             time_stack_interval: jf(v, "time_stack_interval", 0.0),
@@ -1591,6 +1638,9 @@ impl AllySpec {
             on_kill_stat_max_stacks: ji(v, "on_kill_stat_max_stacks", 0),
             on_kill_abyssal_share: jf(v, "on_kill_abyssal_share", 0.0),
             is_abyssal_hunter: jb(v, "is_abyssal_hunter", false),
+            abyssal_aura_regen_pct: jf(v, "abyssal_aura_regen_pct", 0.0),
+            abyssal_aura_dmg_red: jf(v, "abyssal_aura_dmg_red", 0.0),
+            skill_lifesteal_ratio: jf(v, "skill_lifesteal_ratio", 0.0),
             is_anchor_dash_skill: jb(v, "is_anchor_dash_skill", false),
             anchor_impact_atk_scale: jf(v, "anchor_impact_atk_scale", 0.0),
             anchor_impact_stun_sec: jf(v, "anchor_impact_stun_sec", 0.0),
@@ -1942,6 +1992,9 @@ impl PhaseStatCurve {
         }
         if ally.skill_enemy_dot_dps > 0.0 {
             ally.skill_enemy_dot_dps *= atk_scale;
+        }
+        if ally.talent_enemy_dot_dps > 0.0 {
+            ally.talent_enemy_dot_dps *= atk_scale;
         }
     }
 }
