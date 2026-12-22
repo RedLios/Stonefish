@@ -429,17 +429,78 @@ export interface StageTokenCard {
   description: string;
 }
 
+export interface StageDangerHotspot {
+  row: number;
+  col: number;
+  threat: number;
+  exposure: number;
+  combined: number;
+  dominant_enemies: string[];
+  reason_kr: string;
+}
+
+export interface StageRuneModifiersDto {
+  forbid_locations: [number, number][];
+  excluded_char_ids: string[];
+  excluded_professions: string[];
+  global_lifepoint: number | null;
+  cost_recovery_mul: number;
+  global_initial_cost_add: number;
+  global_max_cost: number | null;
+  global_placable_delta: number;
+  char_hp_mul: number;
+  char_atk_mul: number;
+  char_def_mul: number;
+  char_respawn_mul: number;
+  global_periodic_true_dps: number;
+  global_kill_dp_gain: number;
+  disable_natural_dp: boolean;
+  enemy_mul?: Record<string, Record<string, number>>;
+}
+
+export interface StagePredefinedUnitDto {
+  char_id: string;
+  name: string;
+  phase: number;
+  level: number;
+  skill_slot: number;
+  main_skill_lvl: number;
+  potential_rank: number;
+  favor_percent: number;
+  equip_id: string;
+  equip_level: number;
+  pre_deployed: boolean;
+  row: number;
+  col: number;
+  direction: number;
+  hidden: boolean;
+}
+
+export interface StageGimmickAuditDto {
+  is_clean: boolean;
+  unsupported_tiles: string[];
+  unsupported_runes: string[];
+  unsupported_enemies: string[];
+  unsupported_devices: string[];
+}
+
 export interface StageDetailResponse {
   stage_id: string;
   code: string;
   name: string;
   danger_level: string;
+  challenge_mode?: boolean;
+  is_predefined?: boolean;
   character_limit: number;
   max_life_point: number;
   initial_cost: number;
   rows: number;
   cols: number;
   roguelike_context?: RoguelikeStageContext | null;
+  predefined_units?: StagePredefinedUnitDto[];
+  danger_hotspots?: StageDangerHotspot[];
+  runes?: StageRuneModifiersDto;
+  gimmick_audit?: StageGimmickAuditDto;
   tile_grid: TileCell[][];
   routes_preview: { motion_mode: string; points: [number, number][] }[];
   devices: StageDevice[];
@@ -1148,12 +1209,13 @@ export const api = {
     ),
   stageDetail: (
     stageId: string,
-    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number }
+    isOpts?: { grade?: number; relicIds?: string[]; ingots?: number; challengeMode?: boolean }
   ) => {
     const params = new URLSearchParams();
     if (isOpts?.grade) params.set("grade", String(isOpts.grade));
     if (isOpts?.relicIds?.length) params.set("relics", isOpts.relicIds.join(","));
     if (isOpts?.ingots) params.set("ingots", String(isOpts.ingots));
+    if (isOpts?.challengeMode) params.set("challenge_mode", "1");
     const qs = params.toString();
     return requestJson<StageDetailResponse>(
       `/api/stages/${encodeURIComponent(stageId)}${qs ? `?${qs}` : ""}`
@@ -1336,6 +1398,17 @@ export const api = {
     stageId: string,
     squad: { char_id: string; skill_slot?: number }[],
     opts?: {
+      placements?: {
+        char_id: string;
+        skill_slot?: number;
+        row: number;
+        col: number;
+        direction: number;
+        is_token?: boolean;
+        token_name?: string;
+        pre_deployed?: boolean;
+      }[];
+      lockedRcs?: [number, number][];
       populationSize?: number;
       eliteCount?: number;
       offspringPerElite?: number;
@@ -1356,6 +1429,8 @@ export const api = {
       body: JSON.stringify({
         stage_id: stageId,
         squad,
+        placements: opts?.placements || undefined,
+        locked_rcs: opts?.lockedRcs || undefined,
         population_size: opts?.populationSize ?? 100,
         elite_count: opts?.eliteCount ?? 10,
         offspring_per_elite: opts?.offspringPerElite ?? 9,

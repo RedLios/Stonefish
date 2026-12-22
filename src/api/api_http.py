@@ -185,12 +185,15 @@ def create_api_server(
                     ing_s = _q("ingots", "0")
                     rel_raw = _q("relics", "")
                     rel_list = [x.strip() for x in rel_raw.split(",") if x.strip()]
+                    cm_raw = _q("challenge_mode", "0").strip().lower()
+                    cm_flag = cm_raw in ("1", "true", "yes")
                     self._send_json(
                         svc.get_stage_detail(
                             stage_q,
                             grade=int(gr_s) if gr_s.isdigit() else 0,
                             relic_ids=rel_list,
                             ingots=int(ing_s) if ing_s.isdigit() else 0,
+                            challenge_mode=cm_flag,
                         )
                     )
                 elif path == "/api/records":

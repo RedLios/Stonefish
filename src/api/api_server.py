@@ -44,10 +44,13 @@ from src.ml.active_learner import (
     recommend_tile_placements,
 )
 from src.sim.battle_sim import (
+    _parse_stage_runes,
     make_stage_card_hint,
     optimize_placements_with_simulator,
     simulate_stage_battle,
 )
+from src.sim.battle_sim_models import StageRuneModifiers
+from src.sim.sim_to_real_audit import audit_stage_gimmicks
 from src.sim.tactic_evolution import evolve_placements_with_simulator
 from src.ml.clear_records import ClearPlacement, ClearRecord, ClearRecordStore, ClearSquadMember
 from src.operators.combat import evaluate_loadout_cycle, evaluate_operator_with_skill
@@ -894,15 +897,23 @@ class StonefishApiService:
         grade: int = 0,
         relic_ids: list[str] | tuple[str, ...] = (),
         ingots: int = 0,
+        challenge_mode: bool = False,
     ) -> dict[str, Any]:
         stage, is_ctx = self._load_stage_with_is_context(
             stage_query, grade=grade, relic_ids=relic_ids, ingots=ingots
         )
+        level_json = self._stage_repo.load_level_json_for_stage(stage.stage_id)
         recon = self.codebook.reconstruct_map(stage, top_motifs=10, top_similar_stages=5)
-        dmap = compute_stage_danger_map(stage)
+        dmap = compute_stage_danger_map(stage, level_json)
 
         rows = len(stage.tile_grid)
         cols = len(stage.tile_grid[0]) if rows else 0
+        runes = (
+            _parse_stage_runes(level_json, challenge_mode=bool(challenge_mode), map_rows=rows)
+            if level_json is not None
+            else StageRuneModifiers()
+        )
+        gimmick_audit = audit_stage_gimmicks(stage, level_json)
         grid_payload = [
             [
                 {
@@ -978,17 +989,86 @@ class StonefishApiService:
             )[:32]
         ]
 
+        op_names_by_id = {o.char_id: o.name for o in self._all_operators_list()}
+        predefined_units_payload = [
+            {
+                "char_id": u.char_id,
+                "name": op_names_by_id.get(u.char_id, u.char_id),
+                "phase": int(u.phase),
+                "level": int(u.level),
+                "skill_slot": int(u.skill_slot),
+                "main_skill_lvl": int(u.main_skill_lvl),
+                "potential_rank": int(u.potential_rank),
+                "favor_percent": int(u.favor_percent),
+                "equip_id": str(u.equip_id or ""),
+                "equip_level": int(u.equip_level),
+                "pre_deployed": bool(u.pre_deployed),
+                "row": int(u.row),
+                "col": int(u.col),
+                "direction": int(u.direction),
+                "hidden": bool(u.hidden),
+            }
+            for u in stage.predefined_units
+        ]
+        hotspots_payload = [
+            {
+                "row": int(h.row),
+                "col": int(h.col),
+                "threat": round(float(h.enemy_threat), 3),
+                "exposure": round(float(h.tile_exposure), 3),
+                "combined": round(float(h.combined), 3),
+                "level_kr": str(h.level_kr),
+                "dominant_enemies": list(h.dominant_enemies),
+                "reason_kr": str(h.reason_kr),
+            }
+            for h in dmap.hotspots
+        ]
+        runes_payload = {
+            "forbid_locations": sorted([[int(r), int(c)] for r, c in runes.forbid_locations]),
+            "excluded_char_ids": sorted(runes.excluded_char_ids),
+            "excluded_professions": sorted(runes.excluded_professions),
+            "global_lifepoint": runes.global_lifepoint,
+            "cost_recovery_mul": round(float(runes.cost_recovery_mul), 3),
+            "global_initial_cost_add": round(float(runes.global_initial_cost_add), 1),
+            "global_max_cost": runes.global_max_cost,
+            "global_placable_delta": int(runes.global_placable_delta),
+            "char_hp_mul": round(float(runes.char_hp_mul), 3),
+            "char_atk_mul": round(float(runes.char_atk_mul), 3),
+            "char_def_mul": round(float(runes.char_def_mul), 3),
+            "char_respawn_mul": round(float(runes.char_respawn_mul), 3),
+            "global_periodic_true_dps": round(float(runes.global_periodic_true_dps), 1),
+            "global_kill_dp_gain": round(float(runes.global_kill_dp_gain), 1),
+            "disable_natural_dp": bool(runes.disable_natural_dp),
+            "enemy_mul": {
+                str(eid): {str(ak): round(float(av), 3) for ak, av in attrs.items()}
+                for eid, attrs in (runes.enemy_mul or {}).items()
+            },
+        }
+        gimmick_audit_payload = {
+            "is_clean": bool(gimmick_audit.is_clean),
+            "unsupported_tiles": list(gimmick_audit.unsupported_tiles),
+            "unsupported_runes": list(gimmick_audit.unsupported_runes),
+            "unsupported_enemies": list(gimmick_audit.unsupported_enemies),
+            "unsupported_devices": list(gimmick_audit.unsupported_devices),
+        }
+
         return {
             "stage_id": stage.stage_id,
             "code": stage.code,
             "name": stage.name,
             "danger_level": stage.danger_level,
+            "challenge_mode": bool(challenge_mode),
+            "is_predefined": bool(stage.is_predefined),
             "character_limit": stage.character_limit,
             "max_life_point": stage.max_life_point,
             "initial_cost": stage.initial_cost,
             "rows": rows,
             "cols": cols,
             "roguelike_context": is_ctx,
+            "predefined_units": predefined_units_payload,
+            "danger_hotspots": hotspots_payload,
+            "runes": runes_payload,
+            "gimmick_audit": gimmick_audit_payload,
             "tile_grid": grid_payload,
             "routes_preview": routes_payload,
             "devices": devices_payload,
@@ -1572,6 +1652,15 @@ class StonefishApiService:
         polish_gens = max(0, min(3, int(payload.get("polish_generations_after_3star", 0))))
         seed = int(payload.get("seed") or 42)
         challenge = bool(payload.get("challenge_mode", False))
+        locked_rcs = self._parse_rc_set(payload.get("locked_rcs"))
+        raw_eval_dt = payload.get("eval_dt")
+        eval_dt = 0.25
+        if raw_eval_dt is not None:
+            try:
+                eval_dt = max(1.0 / 30.0, min(0.50, float(raw_eval_dt)))
+            except (TypeError, ValueError):
+                eval_dt = 0.25
+        use_native = bool(payload.get("use_native", True))
 
         evo = evolve_placements_with_simulator(
             stage,
@@ -1590,6 +1679,9 @@ class StonefishApiService:
             seed=seed,
             challenge_mode=challenge,
             seed_placements=seed_hints,
+            locked_rcs=locked_rcs or None,
+            eval_dt=eval_dt,
+            use_native=use_native,
         )
         diff = evo.difficulty
         return {

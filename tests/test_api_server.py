@@ -658,4 +658,17 @@ def test_stage1_roster_spec_preservation_and_sim_api_fields(tmp_path: Path) -> N
     assert mt["2,3"] == [15.0, 12]
     assert mt["4,5"] == [30.0, 0]
 
+    # 6) Stage detail includes challenge_mode runes, danger hotspots, predefined_units, gimmick_audit
+    st_cm = svc.get_stage_detail("1-7", challenge_mode=True)
+    assert st_cm["challenge_mode"] is True
+    assert "is_predefined" in st_cm
+    assert isinstance(st_cm["predefined_units"], list)
+    assert isinstance(st_cm["danger_hotspots"], list)
+    assert "runes" in st_cm
+    for rk in ("forbid_locations", "excluded_professions", "cost_recovery_mul", "global_periodic_true_dps"):
+        assert rk in st_cm["runes"]
+    assert "gimmick_audit" in st_cm
+    assert "is_clean" in st_cm["gimmick_audit"]
+
+
 
