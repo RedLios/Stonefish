@@ -66,6 +66,7 @@ export interface HealthResponse {
   simplex_last_accuracy?: number;
   synergy_trained_samples: number;
   placement_trained_samples?: number;
+  portrait_index_count?: number;
 }
 
 export interface SwitchServerResponse {
@@ -498,6 +499,15 @@ export interface StageDetailResponse {
   cols: number;
   roguelike_context?: RoguelikeStageContext | null;
   predefined_units?: StagePredefinedUnitDto[];
+  predefined_squad?: {
+    char_id: string;
+    name: string;
+    skill_slot: number;
+    rarity: number;
+    phase: number;
+    level: number;
+  }[];
+  predefined_placements?: PlacementHint[];
   danger_hotspots?: StageDangerHotspot[];
   runes?: StageRuneModifiersDto;
   gimmick_audit?: StageGimmickAuditDto;
@@ -1651,6 +1661,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ images }),
     }),
+  scanRosterMediaFile: (file: File) =>
+    requestJson<RosterScanResponse>(
+      `/api/roster/scan-media?filename=${encodeURIComponent(file.name)}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Filename": encodeURIComponent(file.name),
+        },
+        body: file,
+      }
+    ),
   applyScannedRoster: (
     items: { char_id: string; phase: number; level: number; confidence?: number }[],
     replaceOwned = false,
@@ -1672,6 +1694,15 @@ export const api = {
       "/api/avatars/sync",
       { method: "POST", body: JSON.stringify({}) }
     ),
+  syncPortraits: () =>
+    requestJson<{
+      ok: boolean;
+      total_available: number;
+      indexed_count: number;
+      newly_downloaded: number;
+      reused_count: number;
+      failed_count: number;
+    }>("/api/portraits/sync", { method: "POST", body: JSON.stringify({}) }),
 
   // Roguelike (IS2~6)
   roguelikeTopics: () =>

@@ -39,23 +39,31 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
     null
   );
 
-  // Screenshot / Clipboard Scanner state
+  // Screenshot / Video / Clipboard Scanner state
   const [showScanner, setShowScanner] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanItems, setScanItems] = useState<(ScannedRosterItemDto & { selected: boolean })[]>([]);
   const [scanMeta, setScanMeta] = useState<string>("");
   const [scanOnlyUncertain, setScanOnlyUncertain] = useState(false);
   const [scanExcludeOwned, setScanExcludeOwned] = useState(false);
+  const [scanReplaceOwned, setScanReplaceOwned] = useState(false);
+  const [scanEnableRestrict, setScanEnableRestrict] = useState(true);
+  const [portraitCount, setPortraitCount] = useState<number>(0);
+  const [syncingPortraits, setSyncingPortraits] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
 
   const loadAll = () => {
     setLoadingOps(true);
-    Promise.all([api.operators("", "ALL", 500), api.getRoster()])
-      .then(([opRes, ros]) => {
+    Promise.all([api.operators("", "ALL", 500), api.getRoster(), api.health().catch(() => null)])
+      .then(([opRes, ros, h]) => {
         setOps(opRes.items);
         setRoster(ros);
         setEntries(ros.entries);
         setRestrictOwned(ros.restrict_to_owned);
         setDefaultMax(ros.default_max_level);
+        if (h && typeof h.portrait_index_count === "number") {
+          setPortraitCount(h.portrait_index_count);
+        }
       })
       .catch((e) => setBanner({ kind: "error", text: String(e) }))
       .finally(() => setLoadingOps(false));
@@ -64,6 +72,36 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
   useEffect(() => {
     loadAll();
   }, []);
+
+  const mergeScannedResults = (incoming: ScannedRosterItemDto[]) => {
+    setScanItems((prev) => {
+      const map = new Map<string, ScannedRosterItemDto & { selected: boolean }>();
+      for (const it of prev) map.set(it.char_id, it);
+      for (const it of incoming) {
+        const cur = map.get(it.char_id);
+        if (!cur) {
+          map.set(it.char_id, { ...it, selected: true });
+        } else {
+          const curScore =
+            cur.confidence * 1000 +
+            (cur.phase_uncertain ? 0 : 10) +
+            cur.phase * 2 +
+            cur.level * 0.01;
+          const nextScore =
+            it.confidence * 1000 +
+            (it.phase_uncertain ? 0 : 10) +
+            it.phase * 2 +
+            it.level * 0.01;
+          if (nextScore >= curScore) {
+            map.set(it.char_id, { ...it, selected: cur.selected });
+          }
+        }
+      }
+      return Array.from(map.values()).sort(
+        (a, b) => b.rarity - a.rarity || b.phase - a.phase || b.level - a.level
+      );
+    });
+  };
 
   const runImageScan = async (images: { name: string; data_url: string }[]) => {
     if (images.length === 0) return;
@@ -74,9 +112,9 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
     });
     try {
       const res = await api.scanRosterImages(images);
-      setScanItems(res.items.map((it) => ({ ...it, selected: true })));
+      mergeScannedResults(res.items);
       setScanMeta(
-        `엔진: ${res.engine_used} · 감지 카드 ${res.cards_detected}개 · 인식 ${res.items.length}명`
+        `엔진: ${res.engine_used} · 감지 카드 ${res.cards_detected}개 · 이번 인식 ${res.items.length}명`
       );
       setBanner({
         kind: res.items.length > 0 ? "ok" : "info",
@@ -86,6 +124,70 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
       setBanner({ kind: "error", text: `스캔 오류: ${String(e)}` });
     } finally {
       setScanning(false);
+    }
+  };
+
+  const runMediaFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const videoExts = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".m4v"];
+    const isVideo = (f: File) =>
+      f.type.startsWith("video/") ||
+      videoExts.some((ext) => f.name.toLowerCase().endsWith(ext));
+    const videoFiles = files.filter(isVideo);
+    const imageFiles = files.filter((f) => !isVideo(f));
+
+    if (imageFiles.length > 0) {
+      const imgs: { name: string; data_url: string }[] = [];
+      for (const f of imageFiles.slice(0, 12)) {
+        imgs.push({ name: f.name, data_url: await fileToDataUrl(f) });
+      }
+      await runImageScan(imgs);
+    }
+
+    for (let i = 0; i < videoFiles.length; i++) {
+      const vf = videoFiles[i];
+      setScanning(true);
+      setBanner({
+        kind: "info",
+        text: `스크롤 녹화 영상 스캔 중 (${i + 1}/${videoFiles.length}): ${vf.name} — 프레임 추출 및 OCR 분석...`,
+      });
+      try {
+        const res = await api.scanRosterMediaFile(vf);
+        mergeScannedResults(res.items);
+        setScanMeta(
+          `엔진: ${res.engine_used} · 프레임 ${res.image_count}장 · 감지 카드 ${res.cards_detected}개 · 이번 인식 ${res.items.length}명`
+        );
+        const warnTail = res.warnings.length > 0 ? ` · 주의: ${res.warnings[0]}` : "";
+        setBanner({
+          kind: res.items.length > 0 ? "ok" : "info",
+          text: `영상 스캔 완료 (${vf.name}): ${res.items.length}명 인식됨${warnTail}`,
+        });
+      } catch (e) {
+        setBanner({ kind: "error", text: `영상 스캔 오류 (${vf.name}): ${String(e)}` });
+      } finally {
+        setScanning(false);
+      }
+    }
+  };
+
+  const handleSyncPortraits = async () => {
+    if (syncingPortraits) return;
+    setSyncingPortraits(true);
+    setBanner({
+      kind: "info",
+      text: "ArknightsGameResource 초상화 시각 매칭 DB 동기화 중... (최초 1회 수십 초 소요)",
+    });
+    try {
+      const res = await api.syncPortraits();
+      setPortraitCount(res.indexed_count);
+      setBanner({
+        kind: "ok",
+        text: `초상화 DB 동기화 완료: 총 ${res.indexed_count}종 (신규 ${res.newly_downloaded} · 재사용 ${res.reused_count})`,
+      });
+    } catch (e) {
+      setBanner({ kind: "error", text: `초상화 DB 동기화 실패: ${String(e)}` });
+    } finally {
+      setSyncingPortraits(false);
     }
   };
 
@@ -117,12 +219,8 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
-    const imgs: { name: string; data_url: string }[] = [];
-    for (const f of files.slice(0, 12)) {
-      imgs.push({ name: f.name, data_url: await fileToDataUrl(f) });
-    }
     e.target.value = "";
-    void runImageScan(imgs);
+    void runMediaFiles(files);
   };
 
   const handleApplyScan = async () => {
@@ -137,8 +235,8 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
           level: x.level,
           confidence: x.confidence,
         })),
-        false,
-        false
+        scanReplaceOwned,
+        scanEnableRestrict
       );
       setRoster(res.roster);
       setEntries(res.roster.entries);
@@ -283,7 +381,7 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
             className={`sf-btn sm ${showScanner ? "primary" : ""}`}
             onClick={() => setShowScanner((v) => !v)}
           >
-            스크린샷·Ctrl+V 스캔
+            스크린샷·영상·Ctrl+V 스캔
           </button>
           <button className="sf-btn sm" onClick={handleResetAllMax}>
             보유 전원 만렙
@@ -300,12 +398,26 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
         </div>
       )}
 
-      {/* Screenshot / Clipboard Roster Scanner Panel */}
+      {/* Screenshot / Video / Clipboard Roster Scanner Panel */}
       {showScanner && (
         <div
           className="stat-box"
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!dragActive) setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            const dropped = Array.from(e.dataTransfer?.files || []);
+            if (dropped.length > 0 && !scanning) {
+              void runMediaFiles(dropped);
+            }
+          }}
           style={{
-            borderColor: "rgba(250,204,21,0.5)",
+            borderColor: dragActive ? "#facc15" : "rgba(250,204,21,0.5)",
+            background: dragActive ? "rgba(250,204,21,0.08)" : undefined,
             display: "flex",
             flexDirection: "column",
             gap: 8,
@@ -321,24 +433,43 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
             }}
           >
             <div>
-              <b style={{ color: "#fde047" }}>스크린샷 / 클립보드(Ctrl+V) 로스터 자동 스캐너</b>
+              <b style={{ color: "#fde047" }}>
+                스크린샷 · 스크롤 녹화 영상 · 클립보드(Ctrl+V) 로스터 자동 스캐너
+              </b>
               <div className="panel-sub">
-                명일방주 오퍼레이터 목록 스크린샷을 업로드하거나, 이 패널이 열린 상태에서 바로{" "}
-                <b>Ctrl+V</b>로 붙여넣으세요. {scanMeta && `(${scanMeta})`}
+                명일방주 오퍼레이터 목록 스크린샷(PNG/JPG) 또는 스크롤 녹화 영상(MP4/MKV/MOV/WEBM)을
+                선택·드래그하거나, <b>Ctrl+V</b>로 붙여넣으세요. {scanMeta && `(${scanMeta})`}
               </div>
             </div>
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
               <label className="sf-btn sm primary" style={{ cursor: "pointer" }}>
-                {scanning ? "스캔 중..." : "스크린샷 선택 (다중)"}
+                {scanning ? "스캔 중..." : "스크린샷 / 영상 선택"}
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/*,video/*,.mp4,.mkv,.avi,.mov,.webm,.wmv,.m4v"
                   multiple
                   disabled={scanning}
                   style={{ display: "none" }}
                   onChange={handleFileUpload}
                 />
               </label>
+              <button
+                className="sf-btn sm"
+                disabled={syncingPortraits}
+                onClick={handleSyncPortraits}
+                title="ArknightsGameResource 초상화 시각 매칭 DB를 로컬(data/portrait_index.npz)에 구축해 OCR 누락 카드를 보강합니다."
+                style={
+                  portraitCount > 0
+                    ? { borderColor: "rgba(34,197,94,0.6)", color: "#86efac" }
+                    : undefined
+                }
+              >
+                {syncingPortraits
+                  ? "초상화 DB 동기화 중..."
+                  : portraitCount > 0
+                  ? `초상화 DB (${portraitCount}종)`
+                  : "초상화 DB 동기화"}
+              </button>
               {scanItems.length > 0 && (
                 <>
                   <button className="sf-btn sm success" onClick={handleApplyScan}>
@@ -354,7 +485,7 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
 
           {scanItems.length > 0 && (
             <>
-              <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+              <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
                 <label className="sf-check">
                   <input
                     type="checkbox"
@@ -370,6 +501,22 @@ export const RosterView: React.FC<{ advancedMode?: boolean }> = () => {
                     onChange={(e) => setScanExcludeOwned(e.target.checked)}
                   />
                   이미 등록된 오퍼 제외
+                </label>
+                <label className="sf-check" title="체크 시 스캔되지 않은 기존 보유 오퍼를 미보유로 전환합니다">
+                  <input
+                    type="checkbox"
+                    checked={scanReplaceOwned}
+                    onChange={(e) => setScanReplaceOwned(e.target.checked)}
+                  />
+                  보유 목록 교체 모드
+                </label>
+                <label className="sf-check">
+                  <input
+                    type="checkbox"
+                    checked={scanEnableRestrict}
+                    onChange={(e) => setScanEnableRestrict(e.target.checked)}
+                  />
+                  반영 시 보유 오퍼 제한 켜기
                 </label>
               </div>
               <div

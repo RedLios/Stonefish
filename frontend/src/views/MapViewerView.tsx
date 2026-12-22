@@ -419,7 +419,24 @@ export const MapViewerView: React.FC<Props> = ({
         challengeMode,
       })
       .then((d) => {
-        if (alive) setDetail(d);
+        if (!alive) return;
+        setDetail(d);
+        if (
+          stageChanged &&
+          !(incomingSquad && incomingSquad.length > 0) &&
+          d.predefined_squad &&
+          d.predefined_squad.length > 0
+        ) {
+          setSquad(d.predefined_squad);
+          setPlacements(d.predefined_placements || []);
+          const preCnt = (d.predefined_placements || []).length;
+          setBanner({
+            kind: "info",
+            text: `${d.is_predefined ? "고정 편성" : "사전 배치"} 오퍼레이터 ${d.predefined_squad.length}명${
+              preCnt > 0 ? ` (맵 사전배치 ${preCnt}기)` : ""
+            }을 자동으로 불러왔습니다.`,
+          });
+        }
       })
       .catch((e) => {
         if (alive) setBanner({ kind: "error", text: String(e) });
@@ -1839,13 +1856,33 @@ export const MapViewerView: React.FC<Props> = ({
                 </span>
               ))}
               {detail.predefined_units && detail.predefined_units.length > 0 && (
-                <span
+                <button
+                  type="button"
                   className="tag-chip"
-                  style={{ fontSize: 10, borderColor: "rgba(56,189,248,0.45)", color: "#7dd3fc" }}
-                  title={detail.predefined_units.map((u) => `${u.name} E${u.phase} Lv${u.level}`).join(", ")}
+                  style={{
+                    fontSize: 10,
+                    borderColor: "rgba(56,189,248,0.45)",
+                    color: "#7dd3fc",
+                    cursor: detail.predefined_squad?.length ? "pointer" : "default",
+                    background: "rgba(14,116,144,0.18)",
+                  }}
+                  title={`${detail.predefined_units
+                    .map((u) => `${u.name} E${u.phase} Lv${u.level}`)
+                    .join(", ")}${
+                    detail.predefined_squad?.length ? " — 클릭하여 고정/사전 오퍼 다시 채우기" : ""
+                  }`}
+                  onClick={() => {
+                    if (!detail.predefined_squad?.length) return;
+                    setSquad(detail.predefined_squad);
+                    setPlacements(detail.predefined_placements || []);
+                    setBanner({
+                      kind: "info",
+                      text: `고정/사전 오퍼레이터 ${detail.predefined_squad.length}명을 편성·배치에 다시 적용했습니다.`,
+                    });
+                  }}
                 >
-                  고정/사전 오퍼 {detail.predefined_units.length}명
-                </span>
+                  고정/사전 오퍼 {detail.predefined_units.length}명 ↻
+                </button>
               )}
             </div>
           );

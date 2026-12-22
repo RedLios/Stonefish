@@ -313,6 +313,13 @@ class StonefishApiService:
             lock_data = {}
         mm = self.advisor.model_manager
         pm = self.advisor.placement_model_manager
+        try:
+            from src.vision.portrait_matcher import get_default_portrait_matcher
+
+            portrait_matcher = get_default_portrait_matcher()
+            portrait_index_count = int(portrait_matcher.count) if portrait_matcher is not None else 0
+        except Exception:
+            portrait_index_count = 0
         return {
             "ok": True,
             "mode": "safe_core",
@@ -333,6 +340,7 @@ class StonefishApiService:
             "simplex_last_accuracy": round(float(getattr(mm, "last_accuracy", 0.0)), 4),
             "synergy_trained_samples": self.synergy_mgr.trained_samples,
             "placement_trained_samples": int(getattr(pm, "trained_examples", 0)) if pm is not None else 0,
+            "portrait_index_count": portrait_index_count,
         }
 
     def _reset_data_caches(self) -> None:
@@ -1010,6 +1018,81 @@ class StonefishApiService:
             }
             for u in stage.predefined_units
         ]
+        predefined_squad_payload: list[dict[str, Any]] = []
+        predefined_placements_payload: list[dict[str, Any]] = []
+        if stage.predefined_units:
+            from src.ml.active_learner import TilePlacementHint
+            from src.operators.loadout import resolve_story_operator_loadout
+            from src.sim.battle_sim import apply_predefined_roster_overlay
+
+            non_hidden_pu = [pu for pu in stage.predefined_units if not pu.hidden]
+            if stage.is_predefined:
+                src_pu = (
+                    non_hidden_pu
+                    if any(not pu.pre_deployed for pu in non_hidden_pu)
+                    else list(stage.predefined_units)
+                )
+            else:
+                src_pu = [
+                    pu
+                    for pu in stage.predefined_units
+                    if pu.pre_deployed and pu.row >= 0 and pu.col >= 0
+                ]
+            if src_pu:
+                cur_ros = self._roster_store.load()
+                pre_ros = apply_predefined_roster_overlay(stage, cur_ros) or cur_ros
+                lo_by_cs = {
+                    (lo.operator.char_id, lo.skill_slot): lo
+                    for lo in self.loadout_engine.bundle.loadouts
+                }
+                lo_by_c: dict[str, OperatorLoadout] = {}
+                for lo in self.loadout_engine.bundle.loadouts:
+                    lo_by_c.setdefault(lo.operator.char_id, lo)
+                seen_pu_chars: set[str] = set()
+                for pu in src_pu:
+                    lo = lo_by_cs.get((pu.char_id, pu.skill_slot)) or lo_by_c.get(pu.char_id)
+                    if lo is None:
+                        lo = resolve_story_operator_loadout(pu.char_id, pu.skill_slot)
+                    if lo is None:
+                        continue
+                    if pu.char_id not in seen_pu_chars:
+                        seen_pu_chars.add(pu.char_id)
+                        predefined_squad_payload.append(
+                            {
+                                "char_id": lo.operator.char_id,
+                                "name": lo.operator.name,
+                                "skill_slot": int(lo.skill_slot),
+                                "rarity": int(lo.operator.rarity),
+                                "phase": int(pu.phase),
+                                "level": int(pu.level),
+                            }
+                        )
+                    if pu.pre_deployed and 0 <= pu.row < rows and 0 <= pu.col < cols:
+                        h = create_manual_placement_hint(
+                            stage,
+                            lo,
+                            pu.row,
+                            pu.col,
+                            pu.direction,
+                            roster=pre_ros,
+                            reason="스토리 사전 배치 (고정)",
+                        )
+                        pre_hint = TilePlacementHint(
+                            row=h.row,
+                            col=h.col,
+                            direction=h.direction,
+                            loadout=h.loadout,
+                            role_tag=h.role_tag,
+                            reason=h.reason,
+                            base_range_cells=h.base_range_cells,
+                            skill_range_cells=h.skill_range_cells,
+                            base_range_id=h.base_range_id,
+                            skill_range_label=h.skill_range_label,
+                            is_token=False,
+                            uses_deploy_limit=True,
+                            pre_deployed=True,
+                        )
+                        predefined_placements_payload.append(_serialize_placement_hint(pre_hint))
         hotspots_payload = [
             {
                 "row": int(h.row),
@@ -1066,6 +1149,8 @@ class StonefishApiService:
             "cols": cols,
             "roguelike_context": is_ctx,
             "predefined_units": predefined_units_payload,
+            "predefined_squad": predefined_squad_payload,
+            "predefined_placements": predefined_placements_payload,
             "danger_hotspots": hotspots_payload,
             "runes": runes_payload,
             "gimmick_audit": gimmick_audit_payload,
@@ -2424,30 +2509,8 @@ class StonefishApiService:
         self._roster_store.save(r)
         return self.get_roster()
 
-    def scan_roster_base64_images(self, payload: dict[str, Any]) -> dict[str, Any]:
-        raw_imgs = payload.get("images") or []
-        if not raw_imgs:
-            raise ValueError("스캔할 이미지(images)가 필요합니다.")
-        ops = self._all_operators_list()
+    def _format_roster_scan_result(self, res: Any) -> dict[str, Any]:
         cur_roster = self._roster_store.load()
-        with tempfile.TemporaryDirectory() as td:
-            paths: list[Path] = []
-            for idx, item in enumerate(raw_imgs[:12]):
-                data_url = str(item.get("data_url") or item.get("base64") or "")
-                if not data_url:
-                    continue
-                b64 = data_url.split(",", 1)[1] if "," in data_url else data_url
-                raw_bytes = base64.b64decode(b64)
-                ext = ".jpg" if "jpeg" in data_url[:40].lower() else ".png"
-                fp = Path(td) / f"scan_{idx}{ext}"
-                fp.write_bytes(raw_bytes)
-                paths.append(fp)
-            if not paths:
-                raise ValueError("디코딩 가능한 이미지가 없습니다.")
-            from src.vision.roster_scanner import scan_roster_images
-
-            res = scan_roster_images(paths, ops)
-
         return {
             "ok": True,
             "engine_used": res.engine_used,
@@ -2476,6 +2539,63 @@ class StonefishApiService:
                 for it in res.items
             ],
         }
+
+    def scan_roster_base64_images(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raw_imgs = payload.get("images") or []
+        if not raw_imgs:
+            raise ValueError("스캔할 이미지(images)가 필요합니다.")
+        ops = self._all_operators_list()
+        from src.vision.roster_scanner import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, scan_roster_media
+
+        allowed_exts = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+        with tempfile.TemporaryDirectory() as td:
+            paths: list[Path] = []
+            for idx, item in enumerate(raw_imgs[:12]):
+                data_url = str(item.get("data_url") or item.get("base64") or "")
+                if not data_url:
+                    continue
+                b64 = data_url.split(",", 1)[1] if "," in data_url else data_url
+                raw_bytes = base64.b64decode(b64)
+                orig_name = str(item.get("name") or "")
+                orig_ext = Path(orig_name).suffix.lower()
+                if orig_ext in allowed_exts:
+                    ext = orig_ext
+                elif "jpeg" in data_url[:40].lower() or "jpg" in data_url[:40].lower():
+                    ext = ".jpg"
+                elif "mp4" in data_url[:40].lower():
+                    ext = ".mp4"
+                elif "webm" in data_url[:40].lower():
+                    ext = ".webm"
+                else:
+                    ext = ".png"
+                fp = Path(td) / f"scan_{idx}{ext}"
+                fp.write_bytes(raw_bytes)
+                paths.append(fp)
+            if not paths:
+                raise ValueError("디코딩 가능한 미디어 파일이 없습니다.")
+            res = scan_roster_media(paths, ops)
+        return self._format_roster_scan_result(res)
+
+    def scan_roster_raw_media(self, raw_bytes: bytes, *, filename: str = "upload.mp4") -> dict[str, Any]:
+        """Scan a single raw uploaded image or scrolling roster video (MP4/MKV/AVI/MOV/WEBM)."""
+        if not raw_bytes:
+            raise ValueError("업로드된 미디어 파일이 비어 있습니다.")
+        from src.vision.roster_scanner import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, scan_roster_media
+
+        allowed_exts = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+        safe_name = Path(filename or "upload.mp4").name
+        ext = Path(safe_name).suffix.lower()
+        if ext not in allowed_exts:
+            raise ValueError(
+                f"지원하지 않는 파일 형식입니다: '{ext or safe_name}'. "
+                f"지원 형식: {', '.join(sorted(allowed_exts))}"
+            )
+        ops = self._all_operators_list()
+        with tempfile.TemporaryDirectory() as td:
+            fp = Path(td) / f"media_0{ext}"
+            fp.write_bytes(raw_bytes)
+            res = scan_roster_media([fp], ops)
+        return self._format_roster_scan_result(res)
 
     def apply_scanned_roster_items(self, payload: dict[str, Any]) -> dict[str, Any]:
         from src.vision.roster_scanner import ScannedRosterItem, apply_scanned_roster
@@ -2528,6 +2648,19 @@ class StonefishApiService:
             "downloaded": int(summary.downloaded),
             "skipped": int(summary.skipped),
             "failed": int(summary.failed),
+        }
+
+    def sync_portrait_index_api(self) -> dict[str, Any]:
+        from src.vision.portrait_matcher import sync_portrait_index
+
+        summary = sync_portrait_index(self._all_operators_list())
+        return {
+            "ok": True,
+            "total_available": int(summary.total_available),
+            "indexed_count": int(summary.indexed_count),
+            "newly_downloaded": int(summary.newly_downloaded),
+            "reused_count": int(summary.reused_count),
+            "failed_count": int(summary.failed_count),
         }
 
     # ------------------------------------------------------------------ 6. Roguelike (IS2~6) Hub & Draft Copilot

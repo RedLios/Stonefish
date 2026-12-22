@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from src.api.api_server import StonefishApiService
 
 MAX_POST_BODY_BYTES = 32 * 1024 * 1024  # 32 MiB cap for base64 roster scans
+MAX_MEDIA_UPLOAD_BYTES = 256 * 1024 * 1024  # 256 MiB cap for raw video/image roster scans
 
 
 class _StonefishHTTPServer(ThreadingHTTPServer):
@@ -85,7 +86,7 @@ def create_api_server(
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename")
 
         def _send_json(self, data: Any, status: int = HTTPStatus.OK) -> None:
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -286,6 +287,28 @@ def create_api_server(
             if length < 0:
                 self._send_json({"error": "Negative Content-Length header"}, HTTPStatus.BAD_REQUEST)
                 return
+            if path == "/api/roster/scan-media":
+                if length == 0:
+                    self._send_json({"error": "업로드할 미디어 파일 본문이 비어 있습니다."}, HTTPStatus.BAD_REQUEST)
+                    return
+                if length > MAX_MEDIA_UPLOAD_BYTES:
+                    self._send_json(
+                        {"error": f"Media upload exceeds {MAX_MEDIA_UPLOAD_BYTES} bytes limit"},
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    )
+                    return
+                qs = urllib.parse.parse_qs(parsed.query)
+                fname = (
+                    (qs.get("filename") or [""])[0]
+                    or str(self.headers.get("X-Filename") or "")
+                    or "upload.mp4"
+                )
+                raw_media = self.rfile.read(length)
+                try:
+                    self._send_json(svc.scan_roster_raw_media(raw_media, filename=fname))
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status_for_exception(exc))
+                return
             if length > MAX_POST_BODY_BYTES:
                 self._send_json(
                     {"error": f"Request body exceeds {MAX_POST_BODY_BYTES} bytes limit"},
@@ -381,6 +404,8 @@ def create_api_server(
                     self._send_json(svc.apply_scanned_roster_items(payload))
                 elif path == "/api/avatars/sync":
                     self._send_json(svc.sync_operator_avatars())
+                elif path == "/api/portraits/sync":
+                    self._send_json(svc.sync_portrait_index_api())
                 elif path == "/api/roguelike/relics/aggregate":
                     self._send_json(svc.aggregate_roguelike_relics(payload))
                 elif path == "/api/roguelike/draft":
