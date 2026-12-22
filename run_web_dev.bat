@@ -6,13 +6,14 @@ set "ROOT_DIR=%CD%"
 set "API_HOST=127.0.0.1"
 if "%STONEFISH_API_PORT%"=="" set "STONEFISH_API_PORT=8765"
 set "API_PORT=%STONEFISH_API_PORT%"
-set "API_RELOAD="
+set "API_RELOAD=--reload"
 set "OPEN_BROWSER=1"
 set "DRY_RUN=0"
 
 :parse_args
 if "%~1"=="" goto args_done
 if /i "%~1"=="--reload" set "API_RELOAD=--reload"
+if /i "%~1"=="--no-reload" set "API_RELOAD="
 if /i "%~1"=="--no-open" set "OPEN_BROWSER=0"
 if /i "%~1"=="--check" set "DRY_RUN=1"
 shift

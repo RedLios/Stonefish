@@ -130,6 +130,8 @@ export interface OperatorSkillItem {
   skill_type: string;
   sp_type: string;
   description: string;
+  sim_summary?: string;
+  sim_audit_issues?: { severity: string; code: string; message: string }[];
 }
 
 export interface OperatorItem {

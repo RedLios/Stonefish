@@ -778,6 +778,13 @@ class _AllyUnit:
     skill_hp_drain_ramp_sec: float = 0.0
     skill_zone_dps_ratio: float = 0.0
     skill_invuln_startup: float = 0.0
+    skill_invuln_slow_pct: float = 0.0  # Mudrock S3: -60% move speed aura ONLY during sleep/invuln startup
+    skill_invuln_wakeup_stun_sec: float = 0.0  # Mudrock S3: 1-time 5s ground stun in skill_cells when sleep ends
+    skill_attacks_use_base_cells: bool = False  # Aura/summon/cast skill_cells; normal skill attacks stay melee base_cells
+    skill_end_self_stun_sec: float = 0.0  # Self-stun applied to caster when skill ends (Amiya S2, Specter S2, Eunectes S3, etc.)
+    skill_cast_aoe_atk_scale: float = 0.0  # One-time AoE damage burst on skill cast/summon (Beeswax S2, Saileach S3, Nearl2 S3, Yu S2)
+    skill_cast_aoe_stun_sec: float = 0.0  # One-time AoE stun on skill cast/summon (Rosmontis S3, Beeswax S2, Saileach S3, Nearl2 S3)
+    skill_cast_aoe_ground_only: bool = False
     # Extended authentic sub-profession, talent & skill combat parameters (all 71 branches!)
     sub_profession_id: str = ""
     profession: str = ""
@@ -1065,6 +1072,7 @@ class _EnemyUnit:
     revive_invuln_total: float = 0.0
     silenced_left: float = 0.0
     slow_left: float = 0.0
+    slow_pct: float = 0.0
     # Authentic Ally-to-Enemy CC, Shared Debuffs, DoT & Elemental Gauge
     stun_left: float = 0.0
     bind_left: float = 0.0
@@ -2296,6 +2304,13 @@ def _build_ally_unit(
     sk_hp_drain = 0.0
     sk_hp_drain_ramp = 0.0
     sk_invuln_start = 0.0
+    sk_invuln_slow = 0.0
+    sk_invuln_wakeup_stun = 0.0
+    sk_attacks_use_base_cells = False
+    sk_end_self_stun = 0.0
+    sk_cast_aoe_scale = 0.0
+    sk_cast_aoe_stun = 0.0
+    sk_cast_aoe_ground = False
     sk_sluggish = 0.0
     sk_cold = 0.0
     sk_stun = 0.0
@@ -2392,8 +2407,14 @@ def _build_ally_unit(
                 sk_hp_drain_ramp = max(10.0, float(sbb.get("duration", 60.0)))
             else:
                 sk_hp_drain = (hp + sk_hp_bonus) * min(0.12, float(sbb["hp_ratio"]) * 0.5)
-        if ("무적" in sdesc or "공격하지 않으며" in sdesc) and float(sbb.get("sleep", 0.0)) > 0.0:
-            sk_invuln_start = float(sbb["sleep"])
+        if (
+            sk.skill_id == "skchr_mudrok_3"
+            or (
+                any(k in sdesc for k in ("무적", "공격하지 않으며", "대미지를 받지 않", "행동 불가"))
+                and float(sbb.get("sleep", 0.0)) > 0.0
+            )
+        ):
+            sk_invuln_start = float(sbb.get("sleep", 10.0))
 
         # Liberator S3 trait_up (Mlynar S3 doubles trait ramp!)
         if is_liberator and float(sbb.get("trait_up", 0.0)) > 1.0:
@@ -2415,13 +2436,33 @@ def _build_ally_unit(
         if "공격 중지" in sdesc:
             sk_stops = True
 
-        # Range Ally Buffs during skill (Shining S3 +100% DEF, Nightingale S3 +150% RES & 25% Arts dodge, Suzuran/Saria S3 heal)
-        if "공격 범위 내 모든 아군" in sdesc or "주변 모든 아군" in sdesc or "범위 내 모든 아군" in sdesc:
+        # Range Ally Buffs during skill (Shining S3 +100% DEF, Nightingale S3 +150% RES & 25% Arts dodge, Suzuran/Saria S3 heal, Nian S3 +80% DEF)
+        if any(
+            k in sdesc
+            for k in (
+                "공격 범위 내 모든 아군",
+                "주변 모든 아군",
+                "범위 내 모든 아군",
+                "주변 다른 아군",
+                "주변 기타 아군",
+            )
+        ):
             if not is_bard:
-                if "방어력" in sdesc and float(sbb.get("def", 0.0)) > 0.0:
-                    sk_range_ally_def_p = max(sk_range_ally_def_p, float(sbb["def"]))
-                if "마법 저항" in sdesc and float(sbb.get("magic_resistance", 0.0)) > 0.0:
-                    sk_range_ally_res_p = max(sk_range_ally_res_p, float(sbb["magic_resistance"]))
+                if "방어력" in sdesc:
+                    ally_def_v = float(sbb.get("def", 0.0))
+                    if ally_def_v <= 0.0:
+                        ally_def_v = max((float(bv) for bk, bv in sbb.items() if bk.endswith(".def") and bv > 0.0), default=0.0)
+                    if ally_def_v > 0.0:
+                        sk_range_ally_def_p = max(sk_range_ally_def_p, ally_def_v)
+                if "마법 저항" in sdesc:
+                    ally_res_v = float(sbb.get("magic_resistance", 0.0))
+                    if ally_res_v <= 0.0:
+                        ally_res_v = max(
+                            (float(bv) for bk, bv in sbb.items() if bk.endswith(".magic_resistance") and bv > 0.0),
+                            default=0.0,
+                        )
+                    if ally_res_v > 0.0:
+                        sk_range_ally_res_p = max(sk_range_ally_res_p, ally_res_v)
                 if "마법 회피" in sdesc and float(sbb.get("prob", 0.0)) > 0.0:
                     sk_range_ally_arts_d = max(sk_range_ally_arts_d, min(0.60, float(sbb["prob"])))
             if "회복" in sdesc:
@@ -2438,11 +2479,63 @@ def _build_ally_unit(
                 sk_sluggish = max(sk_sluggish, float(sbb[bk]))
         if float(sbb.get("cold", 0.0)) > 0.0:
             sk_cold = max(sk_cold, float(sbb["cold"]))
-        for bk in ("stun", "attack@stun", "attack@s3_stun", "stun_duration"):
+
+        # Distinguish end-of-skill SELF-STUN (Amiya S2, Specter S2, Liskarm S2, Broca S2, Eunectes S3, Aurora S1, Bryophyta S2, Corroserum S1)
+        # and summon-end stun (Scene S2) from enemy on-hit stun!
+        bare_stun_is_self = bool(re.search(r"종료\s*후[^.。\n]{0,24}기절", sdesc)) and (
+            "해당 상태 종료 후" not in sdesc
+            and "주변의 지상 적" not in sdesc
+            and not any(k in sdesc for k in ("종료 후 적", "종료 후 목표", "종료 후 주변"))
+        )
+        bare_stun_is_trap = ("함정 발동 시" in sdesc and "기절" in sdesc)
+        bare_stun_is_one_time_cast = (
+            not bare_stun_is_self
+            and not bare_stun_is_trap
+            and sk_invuln_start <= 0.0
+            and float(sbb.get("stun", 0.0)) > 0.0
+            and float(sbb.get("attack@stun", 0.0)) <= 0.0
+            and (dur >= 8.0 or is_inf)
+            and any(
+                k in sdesc
+                for k in (
+                    "출현 시",
+                    "배치 후 주변",
+                    "군기를 지상의 적에게 던져",
+                    "눈부신 태양",
+                )
+            )
+        )
+        if bare_stun_is_self and float(sbb.get("stun", 0.0)) > 0.0:
+            if "촬영차가" not in sdesc:
+                sk_end_self_stun = max(sk_end_self_stun, min(12.0, float(sbb["stun"])))
+        if bare_stun_is_one_time_cast:
+            sk_cast_aoe_stun = max(sk_cast_aoe_stun, min(8.0, float(sbb["stun"])))
+            sk_cast_aoe_ground = ("지상의 적" in sdesc or "지상 적" in sdesc)
+            if float(sbb.get("atk_scale", 0.0)) > 0.0:
+                sk_cast_aoe_scale = max(sk_cast_aoe_scale, float(sbb["atk_scale"]))
+
+        stun_keys = (
+            ("attack@stun", "attack@s2_stun", "attack@s3_stun")
+            if (bare_stun_is_self or bare_stun_is_trap or bare_stun_is_one_time_cast)
+            else ("stun", "attack@stun", "attack@s2_stun", "attack@s3_stun", "stun_duration")
+        )
+        for bk in stun_keys:
             if float(sbb.get(bk, 0.0)) > 0.0:
                 sk_stun = max(sk_stun, min(8.0, float(sbb[bk])))
-        if sk_stun > 0.0 and 0.0 < float(sbb.get("attack@prob", sbb.get("prob", 0.0))) < 1.0:
-            sk_stun_prob = float(sbb.get("attack@prob", sbb.get("prob", 1.0)))
+        if sk_stun > 0.0:
+            for pk in ("attack@prob", "attack@buff_prob", "attack@s2_buff_prob", "prob"):
+                pv = float(sbb.get(pk, 0.0))
+                if 0.0 < pv < 1.0:
+                    sk_stun_prob = pv
+                    break
+        # Crownslayer S3 (`skchr_crosly_3`): 2.0s strike interval, 0-block in smoke, 6s per-target stun ICD
+        if sk.skill_id == "skchr_crosly_3":
+            if float(sbb.get("attack@s3_cd", 0.0)) > 0.0:
+                a_bat = max(a_bat, float(sbb["attack@s3_cd"]))
+            sk_stun_prob = min(sk_stun_prob, 0.35)
+        # One-time cast AoE damage without stun (e.g. Yu S2 `skchr_yu_2`: instant 100% Arts AoE around self)
+        if sk.skill_id == "skchr_yu_2" and float(sbb.get("atk_scale", 0.0)) > 0.0:
+            sk_cast_aoe_scale = max(sk_cast_aoe_scale, float(sbb["atk_scale"]))
         if "속박" in sdesc and float(sbb.get("duration", 0.0)) > 0.0 and "배치" not in sdesc:
             sk_bind = max(sk_bind, min(6.0, float(sbb["duration"])))
         if "부양" in sdesc and float(sbb.get("duration", 0.0)) > 0.0:
@@ -2581,6 +2674,68 @@ def _build_ally_unit(
             if not no_skill_forced:
                 a_atk_pct_u = float(sbb.get("atk", 2.6))
                 a_atk = max(b_atk * 0.5, b_atk * (1.0 + max(-0.5, a_atk_pct_u)))
+
+        # Authentic Mudrock S3 (`skchr_mudrok_3`, Bloodline of Desecration):
+        # 1) 10s sleep startup: invulnerable, 0-block, unactionable, -60% move speed aura in `x-1` (`skill_cells`)
+        # 2) Wake-up shockwave at end of 10s sleep: ONE-TIME 5s ground stun in `x-1` (NOT per-hit!)
+        # 3) Remaining 20s awake rampage: +140% ATK, +80% DEF, -0.3s BAT, restores 3-block & attacks all blocked enemies in melee `base_cells`
+        if sk_invuln_start > 0.0 and not no_skill_forced:
+            if float(sbb.get("move_speed", 0.0)) < 0.0:
+                sk_invuln_slow = max(sk_invuln_slow, min(0.85, abs(float(sbb["move_speed"]))))
+            if float(sbb.get("stun", 0.0)) > 0.0 and ("종료 후" in sdesc or sk.skill_id == "skchr_mudrok_3"):
+                sk_invuln_wakeup_stun = max(sk_invuln_wakeup_stun, min(8.0, float(sbb["stun"])))
+                sk_stun = 0.0  # One-time wake-up stun only, never on normal swings!
+            if "저지하고 있는 모든 적" in sdesc or sk.skill_id == "skchr_mudrok_3":
+                sk_attacks_use_base_cells = True
+                eff_active_targets = max(eff_active_targets, max(1, eff_base_blk))
+
+        # Generalized melee aura / ally-buff / one-time-cast range separation:
+        # On sustained MELEE skills whose `skill_cells` is a large non-attack aura/heal/cast radius (>=6 tiles vs <=3 base),
+        # keep normal skill attacks strictly on melee `base_cells` unless the skill explicitly expands attack range!
+        if (
+            not no_skill_forced
+            and not sk_attacks_use_base_cells
+            and f["is_ranged"] < 0.5
+            and not is_pure_heal
+            and not sk_stops
+            and not is_ps
+            and (dur > 0.0 or is_inf)
+            and sk_zone_ratio <= 0.0
+            and len(hint.skill_range_cells or ()) >= 6
+            and len(hint.base_range_cells or ()) <= 3
+            and not any(
+                k in sdesc
+                for k in (
+                    "공격 범위 확대",
+                    "공격 거리",
+                    "범위 내의 적",
+                    "범위 내 최대",
+                    "연막 내의",
+                    "검의 비",
+                    "전방으로 방향 전환",
+                )
+            )
+            and any(
+                k in sdesc
+                for k in (
+                    "주변 다른 아군",
+                    "주변 기타 아군",
+                    "주변 아군",
+                    "주변 1명 아군",
+                    "주변의 모든 아군",
+                    "저지하고 있는 모든 적",
+                    "발동 즉시",
+                    "배치 즉시",
+                    "즉시 주변",
+                    "즉시 10초간",
+                    "스킬 발동 시 자신 주변",
+                    "최대 HP 비율 교환",
+                    "공격을 받으면 버프는",
+                    "동시에 자신 주변",
+                )
+            )
+        ):
+            sk_attacks_use_base_cells = True
 
         # Permanent PASSIVE skills (e.g., Hoshiguma S2 +30% DEF & 100% Physical Thorns, Verdant S1, Ethan S1)
         is_fast_redep_probe = (op.sub_profession_id == "executor") or (eff_respawn <= 22.0)
@@ -2779,7 +2934,7 @@ def _build_ally_unit(
             else (int(round(f["active_block"])) - int(round(f["inactive_block"])))
         )
     )
-    eff_active_blk = 0 if sk_stops else max(0, eff_base_blk + blk_delta)
+    eff_active_blk = 0 if (sk_stops or (sk is not None and "저지 가능 수가 0" in (sk.description or ""))) else max(0, eff_base_blk + blk_delta)
     # Liberator authentic rule: 0 block when skill inactive, normal block (2..3) when skill active!
     if is_liberator:
         eff_active_blk = max(2, eff_base_blk, eff_active_blk)
@@ -2886,6 +3041,13 @@ def _build_ally_unit(
         skill_hp_drain_ramp_sec=sk_hp_drain_ramp,
         skill_zone_dps_ratio=sk_zone_ratio,
         skill_invuln_startup=sk_invuln_start,
+        skill_invuln_slow_pct=sk_invuln_slow,
+        skill_invuln_wakeup_stun_sec=sk_invuln_wakeup_stun,
+        skill_attacks_use_base_cells=sk_attacks_use_base_cells,
+        skill_end_self_stun_sec=sk_end_self_stun,
+        skill_cast_aoe_atk_scale=sk_cast_aoe_scale,
+        skill_cast_aoe_stun_sec=sk_cast_aoe_stun,
+        skill_cast_aoe_ground_only=sk_cast_aoe_ground,
         sub_profession_id=subp,
         profession=prof,
         is_liberator=is_liberator,
@@ -3257,7 +3419,8 @@ def compute_default_deploy_order(
             u, first_arrival=first_arr, has_ranged_threat=has_ranged_threat, earliest_arrival=earliest_arr
         ),
     )
-    # Strictly place each summon/trap AFTER its owning operator (never before owner!)
+    # Strictly place each summon/trap AFTER its owning operator (never before owner, and never orphan!)
+    stage_card_ids = ("trap_012_mine", "trap_018_bomb")
     result: list[TilePlacementHint] = []
     used_tok_uids: set[int] = set()
     for op_u in ordered_ops:
@@ -3267,7 +3430,9 @@ def compute_default_deploy_order(
         for tu in ordered_toks:
             if tu.uid in used_tok_uids:
                 continue
-            if tu.hint.owner_rc == op_rc or tu.hint.loadout.operator.char_id == op_cid:
+            if tu.hint.loadout.operator.char_id in stage_card_ids:
+                continue
+            if tu.hint.loadout.operator.char_id == op_cid:
                 used_tok_uids.add(tu.uid)
                 if tu.hint.owner_rc != op_rc:
                     result.append(
@@ -3293,6 +3458,9 @@ def compute_default_deploy_order(
                     )
                 else:
                     result.append(tu.hint)
+    for tu in ordered_toks:
+        if tu.uid not in used_tok_uids and tu.hint.loadout.operator.char_id in stage_card_ids:
+            result.append(tu.hint)
     return result
 
 
@@ -3574,11 +3742,14 @@ def simulate_stage_battle(
 
     for u in allies:
         if u.is_token:
+            tok_owner_cid = u.hint.loadout.operator.char_id
             resolved_uid = -1
             if u.hint.owner_rc is not None:
-                resolved_uid = owner_uid_by_rc.get(u.hint.owner_rc, -1)
+                cand_uid = owner_uid_by_rc.get(u.hint.owner_rc, -1)
+                if cand_uid >= 0 and allies[cand_uid].hint.loadout.operator.char_id == tok_owner_cid:
+                    resolved_uid = cand_uid
             if resolved_uid < 0:
-                resolved_uid = owner_uid_by_char.get(u.hint.loadout.operator.char_id, -1)
+                resolved_uid = owner_uid_by_char.get(tok_owner_cid, -1)
             u.owner_uid = resolved_uid
             if resolved_uid >= 0 and allies[resolved_uid].token_respawn_delta != 0.0:
                 u.respawn_time = max(1.0, u.respawn_time + allies[resolved_uid].token_respawn_delta)
@@ -5380,6 +5551,7 @@ def simulate_stage_battle(
                 or a.range_slow_pct > 0.0
                 or a.ally_ep_aura_ratio > 0.0
                 or (a.is_dollkeeper and a.doll_left > 0.0 and (a.doll_aura_dps_ratio > 0.0 or a.doll_aura_slow_pct > 0.0))
+                or (a.skill_invuln_left > 0.0 and a.skill_invuln_slow_pct > 0.0)
                 or (
                     sk_on_a
                     and (
@@ -5408,6 +5580,9 @@ def simulate_stage_battle(
                         en_a.shred_left = max(en_a.shred_left, dt * 2.5)
                     if a.range_slow_pct > 0.0 or (sk_on_a and a.skill_range_slow_pct > 0.0):
                         en_a.slow_left = max(en_a.slow_left, dt * 2.5)
+                    if a.skill_invuln_left > 0.0 and a.skill_invuln_slow_pct > 0.0:
+                        en_a.slow_left = max(en_a.slow_left, dt * 2.5)
+                        en_a.slow_pct = max(en_a.slow_pct, a.skill_invuln_slow_pct)
                     if sk_on_a and a.skill_fragile_mult > 1.0 and a.talent_fragile_pct > 0.0:
                         # e.g., Suzuran S3 applies Sluggish + doubled Fragile to ALL enemies in range!
                         en_a.sluggish_left = max(en_a.sluggish_left, dt * 2.5)
@@ -5926,9 +6101,36 @@ def simulate_stage_battle(
                         a.bind_dps = 0.0
             if a.skill_invuln_left > 0.0:
                 a.skill_invuln_left = max(0.0, a.skill_invuln_left - dt)
+                if a.skill_invuln_left <= 1e-6:
+                    a.skill_invuln_left = 0.0
+                    # Wake-up ground AoE stun when sleep startup ends (Mudrock S3: 5s ground stun in x-1!)
+                    if a.skill_invuln_wakeup_stun_sec > 0.0:
+                        stunned_n = 0
+                        for en_w in live_enemies:
+                            if (
+                                not en_w.alive
+                                or en_w.invisible
+                                or en_w.revive_invuln > 0.0
+                                or en_w.spec.motion == "FLY"
+                                or en_w.spec.stun_immune
+                            ):
+                                continue
+                            if _enemy_in_ally_cells(en_w, a, a.skill_cells):
+                                en_w.stun_left = max(en_w.stun_left, a.skill_invuln_wakeup_stun_sec)
+                                stunned_n += 1
+                        if stunned_n > 0 and len(events) < 80:
+                            events.append(
+                                SimEvent(
+                                    round(t, 1),
+                                    "SKILL",
+                                    a.label,
+                                    (a.hint.col, a.hint.row),
+                                    f"각성 기절 {stunned_n}체 ({a.skill_invuln_wakeup_stun_sec:.0f}s)",
+                                )
+                            )
             if a.stun_left > 0.0:
                 a.stun_left = max(0.0, a.stun_left - dt)
-            if a.stun_left > 0.0 or a.frozen_left > 0.0:
+            if a.stun_left > 0.0 or a.frozen_left > 0.0 or a.skill_invuln_left > 0.0:
                 if a.blocked_enemy_ids:
                     for eid in list(a.blocked_enemy_ids):
                         en_b = enemy_by_eid.get(eid)
@@ -6056,6 +6258,14 @@ def simulate_stage_battle(
                         a.max_hp = max(300.0, a.max_hp - a.skill_hp_applied)
                         a.hp = min(a.hp, a.max_hp)
                         a.skill_hp_applied = 0.0
+                    if a.skill_end_self_stun_sec > 0.0:
+                        a.stun_left = max(a.stun_left, a.skill_end_self_stun_sec)
+                        if a.blocked_enemy_ids:
+                            for eid_ss in list(a.blocked_enemy_ids):
+                                en_ss = enemy_by_eid.get(eid_ss)
+                                if en_ss is not None and en_ss.blocked_by_uid == a.uid:
+                                    en_ss.blocked_by_uid = -1
+                            a.blocked_enemy_ids.clear()
                     for child_se in allies:
                         if (
                             child_se.is_auto_spawned
@@ -6274,6 +6484,12 @@ def simulate_stage_battle(
                             a.barrier_hp = min(cap_b, a.barrier_hp + a.max_hp * a.skill_cast_barrier_ratio)
                         if a.skill_invuln_startup > 0.0:
                             a.skill_invuln_left = a.skill_invuln_startup
+                            if a.blocked_enemy_ids:
+                                for eid_inv in list(a.blocked_enemy_ids):
+                                    en_inv = enemy_by_eid.get(eid_inv)
+                                    if en_inv is not None and en_inv.blocked_by_uid == a.uid:
+                                        en_inv.blocked_by_uid = -1
+                                a.blocked_enemy_ids.clear()
                         if a.is_ammo_skill and a.ammo_max > 0:
                             a.ammo_left = a.ammo_max
                         elif a.is_infinite or (a.second_cast_infinite and a.skill_cast_count >= 2):
@@ -6283,6 +6499,26 @@ def simulate_stage_battle(
                             a.skill_left = a.duration
                         elif a.dp_gen_amount > 0.0:
                             dp = min(max_dp, dp + a.dp_gen_amount)
+                        # One-time AoE damage / stun burst on skill cast or summon (Beeswax S2, Saileach S3, Rosmontis S3, Nearl2 S3, Yu S2)
+                        if a.skill_cast_aoe_atk_scale > 0.0 or a.skill_cast_aoe_stun_sec > 0.0:
+                            cast_dmg_t = a.active_damage_type if a.active_damage_type != "HEAL" else a.damage_type
+                            for en_c in live_enemies:
+                                if (
+                                    not en_c.alive
+                                    or en_c.invisible
+                                    or en_c.revive_invuln > 0.0
+                                    or (a.skill_cast_aoe_ground_only and en_c.spec.motion == "FLY")
+                                ):
+                                    continue
+                                if not _enemy_in_ally_cells(en_c, a, a.skill_cells):
+                                    continue
+                                if a.skill_cast_aoe_atk_scale > 0.0:
+                                    _ca, c_def, c_res, _cb, _cs = _enemy_eff_stats(en_c)
+                                    c_raw = _calc_damage(a.base_atk * a.skill_cast_aoe_atk_scale, cast_dmg_t, c_def, c_res)
+                                    c_frag = 1.0 + en_c.fragile_pct + (en_c.arts_fragile_pct if cast_dmg_t == "ARTS" else 0.0)
+                                    _damage_enemy(en_c, c_raw * c_frag, cast_dmg_t)
+                                if a.skill_cast_aoe_stun_sec > 0.0 and en_c.alive and not en_c.spec.stun_immune:
+                                    en_c.stun_left = max(en_c.stun_left, a.skill_cast_aoe_stun_sec)
                         # Authentic Anchor Throw + Dash (Ulpianus S3): 1-time 6-tile throw -> 160% AoE + 6s Stun + dash to deployable tile!
                         if a.is_anchor_dash_skill:
                             if a.anchor_origin_hint is None:
@@ -6688,6 +6924,8 @@ def simulate_stage_battle(
                 e.silenced_left = max(0.0, e.silenced_left - dt)
             if e.slow_left > 0.0:
                 e.slow_left = max(0.0, e.slow_left - dt)
+                if e.slow_left <= 0.0:
+                    e.slow_pct = 0.0
             if e.stun_left > 0.0:
                 e.stun_left = max(0.0, e.stun_left - dt)
             if e.bind_left > 0.0:
@@ -6945,7 +7183,14 @@ def simulate_stage_battle(
                     return False
                 best_hit: tuple[float, float, float, _AllyUnit] | None = None
                 for a_blk_u in deployed_allies:
-                    if a_blk_u.is_ranged or a_blk_u.is_trap or a_blk_u.stun_left > 0.0 or a_blk_u.frozen_left > 0.0 or a_blk_u.doll_left > 0.0:
+                    if (
+                        a_blk_u.is_ranged
+                        or a_blk_u.is_trap
+                        or a_blk_u.stun_left > 0.0
+                        or a_blk_u.frozen_left > 0.0
+                        or a_blk_u.doll_left > 0.0
+                        or a_blk_u.skill_invuln_left > 0.0
+                    ):
                         continue
                     # Quick bounding-box reject before segment-circle math
                     ac = float(a_blk_u.hint.col)
@@ -7067,8 +7312,16 @@ def simulate_stage_battle(
                 if e.spec.charge_speed_bonus > 0.0
                 else 0.0
             )
-            # Authentic Sluggish (-80% speed -> 0.20x) vs general Slow (-45% speed -> 0.55x) & Ice tile (`tile_icestr` +50%)
-            spd_mult = 0.20 if e.sluggish_left > 0.0 else (0.55 if e.slow_left > 0.0 else 1.0)
+            # Authentic Sluggish (-80% speed -> 0.20x) vs Slow (exact `slow_pct` e.g. Mudrock S3 -60%, default -45% -> 0.55x) & Ice tile (+50%)
+            spd_mult = (
+                0.20
+                if e.sluggish_left > 0.0
+                else (
+                    max(0.10, 1.0 - (e.slow_pct if e.slow_pct > 0.0 else 0.45))
+                    if e.slow_left > 0.0
+                    else 1.0
+                )
+            )
             erc_spd = _enemy_tile_rc(e)
             if 0 <= erc_spd[0] < rows and 0 <= erc_spd[1] < cols and grid[erc_spd[0]][erc_spd[1]].tile_key == "tile_icestr":
                 spd_mult *= 1.50
@@ -7175,7 +7428,7 @@ def simulate_stage_battle(
                 and a.sp >= a.sp_cost
             )
             use_active = sk_on or ps_trigger
-            cur_cells = a.skill_cells if use_active else a.base_cells
+            cur_cells = a.base_cells if (not use_active or a.skill_attacks_use_base_cells) else a.skill_cells
             eff_active_atk_u = a.second_cast_atk if (a.infinite_on and a.second_cast_atk > 0.0) else a.active_atk
             flat_atk_add = a.kill_stat_stacks * a.on_kill_atk_flat + a.abyssal_bonus_atk_flat
             if flat_atk_add > 0.0:

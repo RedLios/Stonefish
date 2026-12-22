@@ -744,6 +744,13 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "skill_hp_drain_ramp_sec": float(u.skill_hp_drain_ramp_sec),
         "skill_zone_dps_ratio": float(u.skill_zone_dps_ratio),
         "skill_invuln_startup": float(u.skill_invuln_startup),
+        "skill_invuln_slow_pct": float(u.skill_invuln_slow_pct),
+        "skill_invuln_wakeup_stun_sec": float(u.skill_invuln_wakeup_stun_sec),
+        "skill_attacks_use_base_cells": bool(u.skill_attacks_use_base_cells),
+        "skill_end_self_stun_sec": float(u.skill_end_self_stun_sec),
+        "skill_cast_aoe_atk_scale": float(u.skill_cast_aoe_atk_scale),
+        "skill_cast_aoe_stun_sec": float(u.skill_cast_aoe_stun_sec),
+        "skill_cast_aoe_ground_only": bool(u.skill_cast_aoe_ground_only),
         "is_liberator": bool(u.is_liberator),
         "liberator_skill_trait_mult": float(u.liberator_skill_trait_mult),
         "is_phalanx": bool(u.is_phalanx),
@@ -998,9 +1005,14 @@ def compile_episode_json(
 
     for u in allies:
         if u.is_token:
-            resolved_uid = owner_uid_by_rc.get(u.hint.owner_rc, -1) if u.hint.owner_rc is not None else -1
+            tok_owner_cid = u.hint.loadout.operator.char_id
+            resolved_uid = -1
+            if u.hint.owner_rc is not None:
+                cand_uid = owner_uid_by_rc.get(u.hint.owner_rc, -1)
+                if cand_uid >= 0 and allies[cand_uid].hint.loadout.operator.char_id == tok_owner_cid:
+                    resolved_uid = cand_uid
             if resolved_uid < 0:
-                resolved_uid = owner_uid_by_char.get(u.hint.loadout.operator.char_id, -1)
+                resolved_uid = owner_uid_by_char.get(tok_owner_cid, -1)
             u.owner_uid = resolved_uid
             if resolved_uid >= 0 and allies[resolved_uid].token_respawn_delta != 0.0:
                 u.respawn_time = max(1.0, u.respawn_time + allies[resolved_uid].token_respawn_delta)

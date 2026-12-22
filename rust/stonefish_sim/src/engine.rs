@@ -354,6 +354,7 @@ pub struct EnemyState {
     pub revive_invuln_total: f64,
     pub silenced_left: f64,
     pub slow_left: f64,
+    pub slow_pct: f64,
     pub stun_left: f64,
     pub bind_left: f64,
     pub sluggish_left: f64,
@@ -1556,6 +1557,7 @@ impl SimWorld {
             revive_invuln_total: 0.0,
             silenced_left: 0.0,
             slow_left: 0.0,
+            slow_pct: 0.0,
             stun_left: 0.0,
             bind_left: 0.0,
             sluggish_left: 0.0,
@@ -2297,6 +2299,58 @@ impl SimWorld {
                 self.dp = (self.dp + a.spec.dp_gen_amount).min(self.stage.max_dp);
             }
         }
+        if self.allies[uid].skill_invuln_left > 0.0 && !self.allies[uid].blocked_enemy_ids.is_empty() {
+            let blk_ids: Vec<usize> = self.allies[uid].blocked_enemy_ids.drain(..).collect();
+            for eid in blk_ids {
+                if self.enemies[eid].blocked_by_uid == uid as i32 {
+                    self.enemies[eid].blocked_by_uid = -1;
+                }
+            }
+        }
+
+        // One-time AoE damage / stun burst on skill cast or summon (Beeswax S2, Saileach S3, Rosmontis S3, Nearl2 S3, Yu S2)
+        let cast_aoe_sc = self.allies[uid].spec.skill_cast_aoe_atk_scale;
+        let cast_aoe_stun = self.allies[uid].spec.skill_cast_aoe_stun_sec;
+        if cast_aoe_sc > 0.0 || cast_aoe_stun > 0.0 {
+            let cast_ground_only = self.allies[uid].spec.skill_cast_aoe_ground_only;
+            let cast_dt = if self.allies[uid].spec.active_damage_type != DamageType::Heal {
+                self.allies[uid].spec.active_damage_type
+            } else {
+                self.allies[uid].spec.damage_type
+            };
+            let base_atk = self.allies[uid].spec.base_atk;
+            let live_copy = self.live_eids.clone();
+            for eid in live_copy {
+                let (valid, stun_imm) = {
+                    let e = &self.enemies[eid];
+                    let esp = &self.stage.enemy_specs[e.spec_idx];
+                    let ok = e.alive
+                        && !e.invisible
+                        && e.revive_invuln <= 0.0
+                        && (!cast_ground_only || esp.motion != MotionMode::Fly)
+                        && self.enemy_in_ally_mask(e, &self.allies[uid], &self.allies[uid].skill_mask);
+                    (ok, esp.stun_immune)
+                };
+                if !valid {
+                    continue;
+                }
+                if cast_aoe_sc > 0.0 {
+                    let (_, c_def, c_res, _, _) = self.enemy_eff_stats(eid);
+                    let c_raw = calc_damage(base_atk * cast_aoe_sc, cast_dt, c_def, c_res);
+                    let c_frag = 1.0
+                        + self.enemies[eid].fragile_pct
+                        + if cast_dt == DamageType::Arts {
+                            self.enemies[eid].arts_fragile_pct
+                        } else {
+                            0.0
+                        };
+                    self.damage_enemy(eid, c_raw * c_frag, cast_dt, Some(uid));
+                }
+                if cast_aoe_stun > 0.0 && self.enemies[eid].alive && !stun_imm {
+                    self.enemies[eid].stun_left = self.enemies[eid].stun_left.max(cast_aoe_stun);
+                }
+            }
+        }
 
         // Ulpianus S3 Anchor Throw + Dash
         if self.allies[uid].spec.is_anchor_dash_skill {
@@ -3004,6 +3058,7 @@ impl SimWorld {
                     || s.range_slow_pct > 0.0
                     || s.ally_ep_aura_ratio > 0.0
                     || (s.is_dollkeeper && al.doll_left > 0.0 && (s.doll_aura_dps_ratio > 0.0 || s.doll_aura_slow_pct > 0.0))
+                    || (al.skill_invuln_left > 0.0 && s.skill_invuln_slow_pct > 0.0)
                     || (sk_on
                         && (s.skill_range_slow_pct > 0.0
                             || s.skill_arts_fragile_pct > 0.0
@@ -3060,6 +3115,16 @@ impl SimWorld {
                     }
                     if s_rsl > 0.0 || (sk_on && s_srsl > 0.0) {
                         self.enemies[eid].slow_left = self.enemies[eid].slow_left.max(dt * 2.5);
+                    }
+                    let inv_sl = if self.allies[auid].skill_invuln_left > 0.0 {
+                        self.allies[auid].spec.skill_invuln_slow_pct
+                    } else {
+                        0.0
+                    };
+                    if inv_sl > 0.0 {
+                        let em = &mut self.enemies[eid];
+                        em.slow_left = em.slow_left.max(dt * 2.5);
+                        em.slow_pct = em.slow_pct.max(inv_sl);
                     }
                     if sk_on && s_sfm > 1.0 && s_tf > 0.0 {
                         let em = &mut self.enemies[eid];
@@ -3125,7 +3190,7 @@ impl SimWorld {
             let mut dot_burn = 0.0;
             let mut burn_burst = 0.0;
             let mut bind_dot = 0.0;
-            {
+            let wakeup_stun_sec = {
                 let a = &mut self.allies[uid];
                 if a.def_debuff_left > 0.0 {
                     a.def_debuff_left = (a.def_debuff_left - dt).max(0.0);
@@ -3191,8 +3256,13 @@ impl SimWorld {
                         }
                     }
                 }
+                let mut invuln_wakeup_stun = 0.0;
                 if a.skill_invuln_left > 0.0 {
                     a.skill_invuln_left = (a.skill_invuln_left - dt).max(0.0);
+                    if a.skill_invuln_left <= 1e-6 {
+                        a.skill_invuln_left = 0.0;
+                        invuln_wakeup_stun = a.spec.skill_invuln_wakeup_stun_sec;
+                    }
                 }
                 if a.stun_left > 0.0 {
                     a.stun_left = (a.stun_left - dt).max(0.0);
@@ -3208,6 +3278,41 @@ impl SimWorld {
                     if a.doll_left <= 0.0 {
                         a.hp = a.max_hp;
                     }
+                }
+                invuln_wakeup_stun
+            };
+            if wakeup_stun_sec > 0.0 {
+                let mut stunned_n = 0usize;
+                let live_copy = self.live_eids.clone();
+                for eid in live_copy {
+                    let e = &self.enemies[eid];
+                    let esp = &self.stage.enemy_specs[e.spec_idx];
+                    if !e.alive
+                        || e.invisible
+                        || e.revive_invuln > 0.0
+                        || esp.motion == MotionMode::Fly
+                        || esp.stun_immune
+                    {
+                        continue;
+                    }
+                    let in_sk = self.enemy_in_ally_mask(e, &self.allies[uid], &self.allies[uid].skill_mask);
+                    if in_sk {
+                        self.enemies[eid].stun_left = self.enemies[eid].stun_left.max(wakeup_stun_sec);
+                        stunned_n += 1;
+                    }
+                }
+                if stunned_n > 0 && self.record_events && self.events.len() < 80 {
+                    let lbl = self.allies[uid].spec.label.clone();
+                    let ac = self.allies[uid].col;
+                    let ar = self.allies[uid].row;
+                    self.events.push(SimEventOut {
+                        time_sec: (self.t * 10.0).round() / 10.0,
+                        kind: "SKILL".to_string(),
+                        actor: lbl,
+                        col: ac,
+                        row: ar,
+                        detail: format!("각성 기절 {}체 ({:.0}s)", stunned_n, wakeup_stun_sec),
+                    });
                 }
             }
             if dot_necrosis {
@@ -3231,8 +3336,10 @@ impl SimWorld {
                 self.apply_damage_to_ally(uid, bind_dot, DamageType::Arts, None, 0.0, 0.0, 0.0, ElemType::None, true);
             }
 
-            // Release blocked enemies if stunned or frozen
-            if (self.allies[uid].stun_left > 0.0 || self.allies[uid].frozen_left > 0.0)
+            // Release blocked enemies if stunned, frozen, or in unactionable invuln startup (Mudrock S3 sleep)
+            if (self.allies[uid].stun_left > 0.0
+                || self.allies[uid].frozen_left > 0.0
+                || self.allies[uid].skill_invuln_left > 0.0)
                 && !self.allies[uid].blocked_enemy_ids.is_empty()
             {
                 let blk_ids: Vec<usize> = self.allies[uid].blocked_enemy_ids.drain(..).collect();
@@ -3464,6 +3571,16 @@ impl SimWorld {
                         a.max_hp = (a.max_hp - a.skill_hp_applied).max(300.0);
                         a.hp = a.hp.min(a.max_hp);
                         a.skill_hp_applied = 0.0;
+                    }
+                    let end_self_stun = self.allies[uid].spec.skill_end_self_stun_sec;
+                    if end_self_stun > 0.0 {
+                        self.allies[uid].stun_left = self.allies[uid].stun_left.max(end_self_stun);
+                        let blk_ids: Vec<usize> = self.allies[uid].blocked_enemy_ids.drain(..).collect();
+                        for eid in blk_ids {
+                            if self.enemies[eid].blocked_by_uid == uid as i32 {
+                                self.enemies[eid].blocked_by_uid = -1;
+                            }
+                        }
                     }
                     for c_uid in 0..self.allies.len() {
                         if self.allies[c_uid].is_auto_spawned
@@ -4631,6 +4748,7 @@ impl SimWorld {
                 || al.stun_left > 0.0
                 || al.frozen_left > 0.0
                 || al.doll_left > 0.0
+                || al.skill_invuln_left > 0.0
             {
                 continue;
             }
@@ -4747,7 +4865,12 @@ impl SimWorld {
             {
                 let e = &mut self.enemies[eid];
                 if e.silenced_left > 0.0 { e.silenced_left = (e.silenced_left - dt).max(0.0); }
-                if e.slow_left > 0.0 { e.slow_left = (e.slow_left - dt).max(0.0); }
+                if e.slow_left > 0.0 {
+                    e.slow_left = (e.slow_left - dt).max(0.0);
+                    if e.slow_left <= 0.0 {
+                        e.slow_pct = 0.0;
+                    }
+                }
                 if e.stun_left > 0.0 { e.stun_left = (e.stun_left - dt).max(0.0); }
                 if e.bind_left > 0.0 { e.bind_left = (e.bind_left - dt).max(0.0); }
                 if e.sluggish_left > 0.0 { e.sluggish_left = (e.sluggish_left - dt).max(0.0); }
@@ -5081,7 +5204,8 @@ impl SimWorld {
             let mut spd_mult = if self.enemies[eid].sluggish_left > 0.0 {
                 0.20
             } else if self.enemies[eid].slow_left > 0.0 {
-                0.55
+                let sp = self.enemies[eid].slow_pct;
+                (1.0 - if sp > 0.0 { sp } else { 0.45 }).max(0.10)
             } else {
                 1.0
             };
@@ -5336,7 +5460,7 @@ impl SimWorld {
             if self.allies[uid].spec.is_pure_heal
                 || (self.allies[uid].spec.is_hybrid_heal && cur_dmg_t == DamageType::Heal)
             {
-                let cur_mask = if use_active {
+                let cur_mask = if use_active && !self.allies[uid].spec.skill_attacks_use_base_cells {
                     &self.allies[uid].skill_mask
                 } else {
                     &self.allies[uid].base_mask
@@ -5498,7 +5622,7 @@ impl SimWorld {
                 if ground_only && esp.motion == MotionMode::Fly {
                     continue;
                 }
-                let cur_mask = if use_active {
+                let cur_mask = if use_active && !self.allies[uid].spec.skill_attacks_use_base_cells {
                     &self.allies[uid].skill_mask
                 } else {
                     &self.allies[uid].base_mask
@@ -5879,7 +6003,7 @@ impl SimWorld {
 
             // Incantation Medic / Hybrid heal
             if a_spec.is_incantation_medic && incant_total_dmg > 0.0 {
-                let cur_mask = if use_active {
+                let cur_mask = if use_active && !self.allies[uid].spec.skill_attacks_use_base_cells {
                     &self.allies[uid].skill_mask
                 } else {
                     &self.allies[uid].base_mask
@@ -5896,7 +6020,7 @@ impl SimWorld {
                     self.allies[best_u].hp = (self.allies[best_u].hp + incant_total_dmg * 0.50).min(self.allies[best_u].max_hp);
                 }
             } else if a_spec.is_hybrid_heal {
-                let cur_mask = if use_active {
+                let cur_mask = if use_active && !self.allies[uid].spec.skill_attacks_use_base_cells {
                     &self.allies[uid].skill_mask
                 } else {
                     &self.allies[uid].base_mask

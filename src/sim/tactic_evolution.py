@@ -397,6 +397,7 @@ def _build_templates(
     seed_placements: Sequence[TilePlacementHint] | None = None,
     locked_rcs: set[tuple[int, int]] | None = None,
     enemy_route_tiles: set[tuple[int, int]] | None = None,
+    include_static_tokens: bool = True,
 ) -> list[_UnitTemplate]:
     """Construct immutable operator + summon templates with legal tile pools."""
     grid = stage.tile_grid
@@ -483,7 +484,8 @@ def _build_templates(
         )
 
         # Attach summon/token slots if this loadout spawns active combat summons/devices
-        ts = resolve_token_deploy_spec(lo)
+        # (In 'squad' mode, tokens are bound dynamically to each slot's active candidate loadout!)
+        ts = resolve_token_deploy_spec(lo) if include_static_tokens else None
         if ts is not None and ts.max_active_count >= 1:
             tok_pos = str(getattr(ts.token, "position", "MELEE") or "MELEE").upper()
             if tok_pos == "RANGED":
@@ -1297,6 +1299,7 @@ def _decode_genome(
     roster: UserRoster | None,
     *,
     candidate_pool: Sequence[tuple[OperatorLoadout, tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]] | None = None,
+    cand_token_specs: dict[int, list[_UnitTemplate]] | None = None,
 ) -> tuple[
     list[TilePlacementHint],
     dict[tuple[int, int], str],
@@ -1319,6 +1322,10 @@ def _decode_genome(
     for tpl in templates:
         if tpl.is_token and tpl.owner_slot_idx is not None:
             tokens_by_owner.setdefault(tpl.owner_slot_idx, []).append(tpl)
+
+    occupied_dynamic: set[tuple[int, int]] = {
+        (genome.genes[m].row, genome.genes[m].col) for m in genome.deploy_order
+    }
 
     for main_idx in genome.deploy_order:
         tpl = templates[main_idx]
@@ -1374,32 +1381,63 @@ def _decode_genome(
                 "new_skill_cells": [[int(r), int(c)] for (r, c) in ns_cells],
             }
 
-        # Place owner's tokens strictly after owner
-        for tok_tpl in tokens_by_owner.get(main_idx, ()):
-            tg = genome.genes[tok_tpl.slot_idx]
-            tok_cells = tuple(
-                project_range_to_grid(
-                    tg.row, tg.col, tg.direction, tok_tpl.token_range_offsets, rows_n, cols_n
+        # Place owner's tokens strictly after owner — ONLY if the active loadout `lo` truly owns them!
+        if cand_token_specs is not None and 0 <= g.loadout_idx:
+            dyn_specs = cand_token_specs.get(g.loadout_idx) or ()
+            for dyn_tpl, (tr, tc), tdir in _place_dynamic_tokens_for_owner(
+                (g.row, g.col), g.direction, dyn_specs, occupied_dynamic, rows_n, cols_n
+            ):
+                tok_cells = tuple(
+                    project_range_to_grid(
+                        tr, tc, tdir, dyn_tpl.token_range_offsets, rows_n, cols_n
+                    )
+                ) or ((tr, tc),)
+                hints.append(
+                    TilePlacementHint(
+                        row=tr,
+                        col=tc,
+                        direction=tdir,
+                        loadout=lo,
+                        role_tag=dyn_tpl.role_tag,
+                        reason=f"[{lo.operator.name} 소환물 {dyn_tpl.token_index}/{dyn_tpl.token_total}] 편성 진화 배치",
+                        base_range_cells=tok_cells,
+                        skill_range_cells=tok_cells,
+                        is_token=True,
+                        token_name=dyn_tpl.token_name,
+                        token_index=dyn_tpl.token_index,
+                        token_total=dyn_tpl.token_total,
+                        uses_deploy_limit=dyn_tpl.uses_deploy_limit,
+                        owner_rc=(g.row, g.col),
+                    )
                 )
-            ) or ((tg.row, tg.col),)
-            hints.append(
-                TilePlacementHint(
-                    row=tg.row,
-                    col=tg.col,
-                    direction=tg.direction,
-                    loadout=tok_tpl.loadout,
-                    role_tag=tok_tpl.role_tag,
-                    reason=f"[{tok_tpl.loadout.operator.name} 소환물 {tok_tpl.token_index}/{tok_tpl.token_total}] 진화 배치",
-                    base_range_cells=tok_cells,
-                    skill_range_cells=tok_cells,
-                    is_token=True,
-                    token_name=tok_tpl.token_name,
-                    token_index=tok_tpl.token_index,
-                    token_total=tok_tpl.token_total,
-                    uses_deploy_limit=tok_tpl.uses_deploy_limit,
-                    owner_rc=(g.row, g.col),
+        else:
+            for tok_tpl in tokens_by_owner.get(main_idx, ()):
+                if tok_tpl.loadout.loadout_id != lo.loadout_id:
+                    continue
+                tg = genome.genes[tok_tpl.slot_idx]
+                tok_cells = tuple(
+                    project_range_to_grid(
+                        tg.row, tg.col, tg.direction, tok_tpl.token_range_offsets, rows_n, cols_n
+                    )
+                ) or ((tg.row, tg.col),)
+                hints.append(
+                    TilePlacementHint(
+                        row=tg.row,
+                        col=tg.col,
+                        direction=tg.direction,
+                        loadout=tok_tpl.loadout,
+                        role_tag=tok_tpl.role_tag,
+                        reason=f"[{tok_tpl.loadout.operator.name} 소환물 {tok_tpl.token_index}/{tok_tpl.token_total}] 진화 배치",
+                        base_range_cells=tok_cells,
+                        skill_range_cells=tok_cells,
+                        is_token=True,
+                        token_name=tok_tpl.token_name,
+                        token_index=tok_tpl.token_index,
+                        token_total=tok_tpl.token_total,
+                        uses_deploy_limit=tok_tpl.uses_deploy_limit,
+                        owner_rc=(g.row, g.col),
+                    )
                 )
-            )
 
     # Append active evolved stage gimmick cards (e.g., 7-18 Anti-Personnel Mines)
     stage_card_tpls = [tpl for tpl in templates if tpl.is_stage_card]
@@ -1598,6 +1636,116 @@ def _build_candidate_pool_with_tiles(
     return out
 
 
+def _build_candidate_token_specs(
+    stage: StageProfile,
+    candidate_pool: Sequence[tuple[OperatorLoadout, tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]],
+    *,
+    forbid_locations: frozenset[tuple[int, int]],
+) -> dict[int, list[_UnitTemplate]]:
+    """Build per-candidate summon templates for `'squad'` mode so summons strictly follow their real owner."""
+    grid = stage.tile_grid
+    rows = len(grid)
+    cols = len(grid[0]) if rows else 0
+    all_melee: list[tuple[int, int]] = []
+    all_ranged: list[tuple[int, int]] = []
+    all_flex: list[tuple[int, int]] = []
+    for r in range(rows):
+        for c in range(cols):
+            if (r, c) in forbid_locations:
+                continue
+            bt = grid[r][c].buildable_type
+            if bt in ("MELEE", "ALL"):
+                all_melee.append((r, c))
+            if bt in ("RANGED", "ALL"):
+                all_ranged.append((r, c))
+            if bt in ("MELEE", "RANGED", "ALL"):
+                all_flex.append((r, c))
+
+    def _safe_subset(tiles: list[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
+        safe = [rc for rc in tiles if grid[rc[0]][rc[1]].tile_key not in HAZARD_TILE_KEYS]
+        return tuple(safe) if safe else tuple(tiles)
+
+    specs_by_cand: dict[int, list[_UnitTemplate]] = {}
+    for c_idx, (c_lo, _, _) in enumerate(candidate_pool):
+        ts = resolve_token_deploy_spec(c_lo)
+        if ts is None or ts.max_active_count < 1:
+            continue
+        tok_pos = str(getattr(ts.token, "position", "MELEE") or "MELEE").upper()
+        if tok_pos == "RANGED":
+            tok_legal = list(all_ranged) or list(all_flex)
+        elif tok_pos == "ALL":
+            tok_legal = list(all_flex)
+        else:
+            tok_legal = list(all_melee) or list(all_flex)
+        if not tok_legal:
+            continue
+        tok_safe = _safe_subset(tok_legal)
+        tok_role = str(ts.role_tag or "소환수")
+        tok_label = str(getattr(ts.token, "name", "") or "")
+        tok_offsets = tuple(ts.range_offsets) if ts.range_offsets else ((0, 0),)
+        base_offs, skill_offs, _, _ = get_loadout_range_offsets(c_lo)
+        owner_union_offs = tuple(dict.fromkeys([*base_offs, *skill_offs])) or ((0, 0),)
+        n_tok = min(3, int(ts.max_active_count))
+        specs_by_cand[c_idx] = [
+            _UnitTemplate(
+                slot_idx=ti,
+                loadout=c_lo,
+                is_token=True,
+                owner_slot_idx=None,
+                role_tag=tok_role,
+                token_name=tok_label,
+                token_index=ti + 1,
+                token_total=n_tok,
+                uses_deploy_limit=bool(ts.uses_deploy_limit),
+                legal_tiles=tuple(tok_legal),
+                safe_tiles=tok_safe,
+                allow_retreat_mutation=False,
+                token_range_offsets=tok_offsets,
+                owner_range_offsets=owner_union_offs,
+                must_be_in_owner_range=bool(ts.must_be_in_owner_range),
+                prefer_adjacent_to_owner=bool(ts.prefer_adjacent_to_owner),
+            )
+            for ti in range(n_tok)
+        ]
+    return specs_by_cand
+
+
+def _place_dynamic_tokens_for_owner(
+    owner_rc: tuple[int, int],
+    owner_dir: int,
+    tok_specs: Sequence[_UnitTemplate],
+    occupied: set[tuple[int, int]],
+    rows: int,
+    cols: int,
+) -> list[tuple[_UnitTemplate, tuple[int, int], int]]:
+    """Deterministically place a swapped-in summoner's tokens on legal unoccupied tiles (shared by Rust & decode)."""
+    if not tok_specs:
+        return []
+    placed: list[tuple[_UnitTemplate, tuple[int, int], int]] = []
+    owner_stub = UnitGene(slot_idx=-1, row=owner_rc[0], col=owner_rc[1], direction=owner_dir)
+    for tok_tpl in tok_specs:
+        allowed = _token_allowed_tiles(tok_tpl, owner_stub, rows, cols)
+        safe_set = set(tok_tpl.safe_tiles)
+        candidates = [rc for rc in allowed if rc not in occupied]
+        if not candidates and not tok_tpl.must_be_in_owner_range:
+            candidates = [rc for rc in tok_tpl.legal_tiles if rc not in occupied]
+        if not candidates:
+            continue
+        # Deterministic priority: safe tile first, then closer to owner (especially for adjacent-preferring summons)
+        candidates.sort(
+            key=lambda rc: (
+                0 if rc in safe_set else 1,
+                abs(rc[0] - owner_rc[0]) + abs(rc[1] - owner_rc[1]),
+                rc[0],
+                rc[1],
+            )
+        )
+        pick_rc = candidates[0]
+        occupied.add(pick_rc)
+        placed.append((tok_tpl, pick_rc, owner_dir))
+    return placed
+
+
 def evolve_placements_with_simulator(
     stage: StageProfile,
     loadouts: Sequence[OperatorLoadout],
@@ -1674,6 +1822,7 @@ def evolve_placements_with_simulator(
         seed_placements=seed_placements,
         locked_rcs=locked_rcs,
         enemy_route_tiles=enemy_route_tiles,
+        include_static_tokens=(evo_mode != "squad"),
     )
     if not templates:
         empty_sim = simulate_stage_battle(
@@ -1703,6 +1852,15 @@ def evolve_placements_with_simulator(
             forbid_locations=schedule.runes.forbid_locations,
         )
         if evo_mode == "squad"
+        else None
+    )
+    cand_token_specs = (
+        _build_candidate_token_specs(
+            stage,
+            candidate_pool,
+            forbid_locations=schedule.runes.forbid_locations,
+        )
+        if (evo_mode == "squad" and candidate_pool)
         else None
     )
     if evo_mode == "squad" and (not candidate_pool or len(candidate_pool) <= len(loadouts)):
@@ -1738,6 +1896,19 @@ def evolve_placements_with_simulator(
                         build_stat_curve=False,
                     )
                 )
+                for ti, tok_tpl in enumerate((cand_token_specs or {}).get(c_idx, ())):
+                    pool_specs.append(
+                        NativePoolEntrySpec(
+                            key=f"cand:{c_idx}:tok:{ti}",
+                            loadout=c_lo,
+                            is_token=True,
+                            token_name=tok_tpl.token_name,
+                            token_index=tok_tpl.token_index,
+                            token_total=tok_tpl.token_total,
+                            uses_deploy_limit=tok_tpl.uses_deploy_limit,
+                            role_tag=tok_tpl.role_tag,
+                        )
+                    )
         for tpl in templates:
             if tpl.is_stage_card:
                 pool_specs.append(
@@ -1788,7 +1959,9 @@ def evolve_placements_with_simulator(
 
     def _encode_genome_episode(genome: PlacementGenome) -> tuple[float, bool, list[tuple[Any, ...]]]:
         units: list[tuple[Any, ...]] = []
-        occupied_main: set[tuple[int, int]] = set()
+        occupied_main: set[tuple[int, int]] = {
+            (genome.genes[m].row, genome.genes[m].col) for m in genome.deploy_order
+        }
         for main_idx in genome.deploy_order:
             tpl = templates[main_idx]
             g = genome.genes[main_idx]
@@ -1822,7 +1995,30 @@ def evolve_placements_with_simulator(
                 (pidx, g.row, g.col, g.direction, lv_arg, fav_arg, sk_id, ret_id, -1, tpl.pre_deployed, redep, None)
             )
             occupied_main.add((g.row, g.col))
-            if evo_mode != "squad":
+            if evo_mode == "squad" and cand_token_specs is not None and g.loadout_idx >= 0:
+                dyn_specs = cand_token_specs.get(g.loadout_idx) or ()
+                for dyn_tpl, (tr, tc), tdir in _place_dynamic_tokens_for_owner(
+                    (g.row, g.col), g.direction, dyn_specs, occupied_main, rows_n, cols_n
+                ):
+                    tok_key = f"cand:{g.loadout_idx}:tok:{dyn_tpl.slot_idx}"
+                    if tok_key in pool_k2i:
+                        units.append(
+                            (
+                                pool_k2i[tok_key],
+                                tr,
+                                tc,
+                                tdir,
+                                -1,
+                                -1,
+                                0,
+                                0,
+                                owner_pos,
+                                False,
+                                None,
+                                None,
+                            )
+                        )
+            elif evo_mode != "squad":
                 for tok_tpl in tokens_by_owner.get(main_idx, ()):
                     tg = genome.genes[tok_tpl.slot_idx]
                     units.append(
@@ -1882,7 +2078,12 @@ def evolve_placements_with_simulator(
             total_cache_hits += 1
             return cached[0], cached[1], True
         hints, sk_map, ret_map, redep_map, mine_t_map = _decode_genome(
-            stage, genome, templates, eff_roster, candidate_pool=candidate_pool
+            stage,
+            genome,
+            templates,
+            eff_roster,
+            candidate_pool=candidate_pool,
+            cand_token_specs=cand_token_specs,
         )
         g_specs = _extract_unit_specs(genome, templates, candidate_pool)
         g_roster = _overlay_genome_roster(eff_roster, g_specs)
@@ -2177,7 +2378,12 @@ def evolve_placements_with_simulator(
         c_roster = _overlay_genome_roster(eff_roster, c_specs)
         c_fp = _genome_spec_footprint(genome, templates, candidate_pool) if evo_mode == "spec" else 0.0
         c_hints, c_sk, c_ret, c_redep, c_mine_t = _decode_genome(
-            stage, genome, templates, c_roster, candidate_pool=candidate_pool
+            stage,
+            genome,
+            templates,
+            c_roster,
+            candidate_pool=candidate_pool,
+            cand_token_specs=cand_token_specs,
         )
         sim_20 = simulate_stage_battle(
             stage,

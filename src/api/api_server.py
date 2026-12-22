@@ -240,6 +240,43 @@ class StonefishApiService:
             "avatar_url": f"/api/avatar/{op.char_id}" if self._has_avatar(op.char_id) else None,
         }
         if full:
+            # Attach live simulator interpretation summary & audit notes per skill
+            try:
+                from src.sim.battle_sim import _build_ally_unit
+                from src.sim.skill_audit import audit_loadout_skill, summarize_ally_unit_skill
+
+                probe_stage = getattr(self, "_audit_probe_stage", None)
+                if probe_stage is None:
+                    probe_stage = self._stage_repo.load_stage("main_01-07")
+                    self._audit_probe_stage = probe_stage
+                melee_rc = next(
+                    ((c.row, c.col) for row in probe_stage.tile_grid for c in row if c.buildable_type == "MELEE"),
+                    (0, 0),
+                )
+                ranged_rc = next(
+                    ((c.row, c.col) for row in probe_stage.tile_grid for c in row if c.buildable_type == "RANGED"),
+                    melee_rc,
+                )
+                rc_p = ranged_rc if op.position == "RANGED" else melee_rc
+                lo_by_slot = {
+                    lo_i.skill_slot: lo_i
+                    for lo_i in self.loadout_engine.bundle.loadouts
+                    if lo_i.operator.char_id == op.char_id
+                }
+                for sk_dict in base["skills"]:
+                    lo_s = lo_by_slot.get(int(sk_dict["slot"]))
+                    if lo_s is not None:
+                        h_p = create_manual_placement_hint(probe_stage, lo_s, rc_p[0], rc_p[1], 0)
+                        u_p = _build_ally_unit(0, h_p, probe_stage, None)
+                        sk_dict["sim_summary"] = summarize_ally_unit_skill(u_p)
+                        iss = audit_loadout_skill(lo_s, u_p)
+                        if iss:
+                            sk_dict["sim_audit_issues"] = [
+                                {"severity": x.severity, "code": x.code, "message": x.message}
+                                for x in iss
+                            ]
+            except Exception:
+                pass
             base["trait_description"] = op.trait_description
             base["tags"] = list(op.tags)
             base["phases"] = [
@@ -1780,7 +1817,7 @@ class StonefishApiService:
             eng = self.loadout_engine
             # Pick best loadout per operator across all 8 professions (honoring user's owned roster if restricted)
             best_by_cid: dict[str, OperatorLoadout] = {}
-            for lo_c in eng.loadouts:
+            for lo_c in eng.bundle.loadouts:
                 op_c = lo_c.operator
                 if roster.restrict_to_owned and not roster.is_available(op_c.char_id):
                     continue

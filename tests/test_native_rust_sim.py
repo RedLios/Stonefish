@@ -579,3 +579,59 @@ def test_native_redeploy_targets_empty_routes_to_rust(stage_repo, api_svc, monke
     assert len(native_calls) > before, "optimizer evals with empty redeploy_targets must run in Rust"
     assert opt.placements
     assert opt.sim_result.cleared is True
+
+
+def test_mudrock_s3_sleep_slow_wakeup_stun_and_melee_parity(stage_repo, api_svc):
+    """Mudrock S3 (Bloodline of Desecration): 10s 0-block invuln + -60% slow -> 1-time 5s ground stun -> 20s melee cleave."""
+    from src.sim.battle_sim import _build_ally_unit
+
+    st = stage_repo.load_stage("main_01-07")
+    lvl = stage_repo.load_level_json_for_stage(st.stage_id)
+    lo_mud = api_svc._resolve_loadout_spec("char_311_mudrok#S3")
+    melee_cell = next(c for row in st.tile_grid for c in row if c.buildable_type == "MELEE")
+    hint = create_manual_placement_hint(st, lo_mud, melee_cell.row, melee_cell.col, 0)
+    u = _build_ally_unit(0, hint, st, None)
+
+    assert u.skill_invuln_startup == pytest.approx(10.0)
+    assert u.skill_invuln_slow_pct == pytest.approx(0.60)
+    assert u.skill_invuln_wakeup_stun_sec == pytest.approx(5.0)
+    assert u.skill_stun_sec == 0.0
+    assert u.skill_attacks_use_base_cells is True
+    assert u.active_targets == 3
+    assert u.active_block == 3
+
+    # Run identical Mudrock S3 scenario on 1-7 in both Python and Rust kernels -> exact parity!
+    # Pick a melee tile on the main enemy lane so enemies walk past during the 10s sleep & get stunned on wake-up
+    h_lane = create_manual_placement_hint(st, lo_mud, 3, 2, 0)
+    res_py = simulate_stage_battle(
+        st,
+        [h_lane],
+        level_json=lvl,
+        respect_input_order=True,
+        skill_timings={(3, 2): "immediate"},
+        dt=0.20,
+        snapshot_interval=1.0,
+        use_native=False,
+    )
+    res_rs = simulate_stage_battle(
+        st,
+        [h_lane],
+        level_json=lvl,
+        respect_input_order=True,
+        skill_timings={(3, 2): "immediate"},
+        dt=0.20,
+        snapshot_interval=1.0,
+        use_native=True,
+    )
+    assert (res_rs.cleared, res_rs.stars, res_rs.enemies_killed, res_rs.leaked_count, res_rs.ally_deaths) == (
+        res_py.cleared,
+        res_py.stars,
+        res_py.enemies_killed,
+        res_py.leaked_count,
+        res_py.ally_deaths,
+    )
+    assert abs(res_rs.duration_sec - res_py.duration_sec) <= 0.25
+    # Verify wake-up stun event fired in both Python & Rust!
+    assert any("각성 기절" in ev.detail for ev in res_py.events)
+    assert any("각성 기절" in ev.detail for ev in res_rs.events)
+
