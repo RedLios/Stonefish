@@ -9,22 +9,28 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import dataclass
 from typing import Any, Sequence
 
-from src.core.roster import UserRoster
+from src.core.roster import RosterEntry, UserRoster, resolve_operator_spec
 from src.ml.active_learner import TilePlacementHint
+from src.operators.loadout import OperatorLoadout
 from src.sim.battle_sim import (
     _AllyUnit,
     _apply_runes_to_enemy_spec,
     _auto_deploy_sort_key,
     _build_ally_unit,
     _estimate_unit_wave_windows,
+    _lookup_module_attr_bonuses,
+    _lookup_potential_bonuses,
     _matches_profession_mask,
     _parse_stage_runes,
+    _resolve_phase_talents,
     apply_predefined_roster_overlay,
     extract_battle_schedule,
 )
 from src.sim.battle_sim_models import (
+    CAMOUFLAGE_TILE_KEYS,
     BattleSimResult,
     SimEvent,
     SimFrameAlly,
@@ -36,7 +42,7 @@ from src.sim.battle_sim_models import (
     StageRuneModifiers,
 )
 from src.sim.danger_zone import compute_stage_danger_map, score_enemy_threat_weight
-from src.sim.stage import StageEnemyEntry, StageProfile, StageRepository
+from src.sim.stage import HAZARD_TILE_KEYS, StageEnemyEntry, StageProfile, StageRepository
 
 try:
     import stonefish_sim as _native  # type: ignore[import-not-found]
@@ -296,6 +302,58 @@ def compile_stage_native(
             bt = str(cell.buildable_type or "NONE").upper()
             if bt not in ("NONE", "MELEE", "RANGED", "ALL"):
                 bt = "NONE"
+            tk = cell.tile_key
+            tbb_cell = cell.blackboard or {}
+            tile_def_m = (
+                1.25
+                if tk == "tile_defup"
+                else (
+                    max(0.25, 1.0 + float(tbb_cell.get("def", -0.25)))
+                    if tk in ("tile_corrosion", "tile_corrosion_2", "tile_defbreak")
+                    and float(tbb_cell.get("def", -0.25)) < 0.0
+                    and abs(float(tbb_cell.get("def", -0.25))) <= 1.0
+                    else (0.75 if tk in ("tile_corrosion", "tile_corrosion_2", "tile_defbreak") else 1.0)
+                )
+            )
+            tile_regen_pct = (
+                float(tbb_cell.get("HP_RECOVERY_PER_SEC_BY_MAX_HP_RATIO", 0.0))
+                if tk == "tile_healing"
+                else 0.0
+            )
+            tile_regen = 0.0 if tile_regen_pct > 0.0 else (45.0 if tk == "tile_healing" else 0.0)
+            tile_volc_dmg = float(tbb_cell.get("damage", 0.0)) if tk in ("tile_volcano", "tile_volspread") else 0.0
+            tile_volc_cd = (
+                0.5 * (float(tbb_cell.get("cd_min", 10.0)) + float(tbb_cell.get("cd_max", 10.0)))
+                if tile_volc_dmg > 0.0
+                else 0.0
+            )
+            if tk in ("tile_toxic", "tile_toxichill", "tile_toxicroad", "tile_toxicwall"):
+                tile_haz = max(15.0, float(tbb_cell.get("damage", 40.0)))
+            elif tile_volc_dmg > 0.0:
+                tile_haz = 0.0
+            elif tk in HAZARD_TILE_KEYS and tk not in (
+                "tile_corrosion",
+                "tile_corrosion_2",
+                "tile_defbreak",
+                "tile_mire",
+                "tile_quicksand",
+            ):
+                tile_haz = 35.0
+            else:
+                tile_haz = 0.0
+            tile_air_m = max(1.0, float(tbb_cell.get("atk_scale", 1.20))) if tk == "tile_gazebo" else 1.0
+            tile_aspd_b = (
+                float(tbb_cell.get("attack_speed", 0.0))
+                if tk == "tile_gazebo"
+                else (-30.0 if tk in ("tile_deepwater", "tile_deepsea") else 0.0)
+            )
+            tile_atk_m = 1.0
+            if tk in ("tile_yinyang_road", "tile_yinyang_wall"):
+                yy_s = float(tbb_cell.get("buff_yinyang[same].atk_scale", 0.0))
+                if yy_s > 0.5:
+                    tile_atk_m = yy_s
+            tile_camo = tk in CAMOUFLAGE_TILE_KEYS
+            tile_force_b = 1 if tk == "tile_bigforce" else 0
             tiles.append(
                 {
                     "row": r,
@@ -303,11 +361,22 @@ def compile_stage_native(
                     "buildable": bt,
                     "is_highland": str(cell.height_type).upper() == "HIGHLAND",
                     "is_fly_only": str(cell.passable_mask).upper() == "FLY_ONLY",
-                    "is_wall": cell.tile_key in ("tile_wall", "tile_forbidden"),
-                    "is_hole": cell.tile_key == "tile_hole",
-                    "is_ice": cell.tile_key == "tile_icestr",
+                    "is_wall": tk in ("tile_wall", "tile_forbidden"),
+                    "is_hole": tk == "tile_hole",
+                    "is_ice": tk == "tile_icestr",
                     "is_forbidden": (r, c) in runes.forbid_locations,
                     "danger_threat": float(danger_map.threat_at(r, c)),
+                    "tile_def_mult": float(tile_def_m),
+                    "tile_regen_hps": float(tile_regen),
+                    "tile_regen_pct_per_sec": float(tile_regen_pct),
+                    "tile_hazard_dps": float(tile_haz),
+                    "tile_volcano_dmg": float(tile_volc_dmg),
+                    "tile_volcano_cd": float(tile_volc_cd),
+                    "tile_aspd_bonus": float(tile_aspd_b),
+                    "tile_atk_mult": float(tile_atk_m),
+                    "tile_air_atk_mult": float(tile_air_m),
+                    "tile_camouflage": bool(tile_camo),
+                    "tile_force_bonus": int(tile_force_b),
                 }
             )
 
@@ -1238,6 +1307,321 @@ def simulate_batch_native(
         _native_res_to_battle_sim_result(stage, nr, lbs)
         for nr, lbs in zip(nres_list, labels_list)
     ]
+
+
+# ------------------------------------------------------------------ Zero-JSON Loadout Pool & Gene Batch API
+SKILL_TIMING_TO_ID: dict[str, int] = {
+    "auto": 0,
+    "immediate": 1,
+    "save_high_threat": 2,
+    "save_emergency": 3,
+    "wait_boss_p2": 4,
+}
+
+RETREAT_POLICY_TO_ID: dict[str, int] = {
+    "auto": 0,
+    "keep": 1,
+    "swap_out": 2,
+    "after_skill": 3,
+    "lane_clear": 4,
+}
+
+
+@dataclass(frozen=True)
+class NativePoolEntrySpec:
+    """One precompiled operator/token/card template in a Rust `CompiledLoadoutPool`."""
+
+    key: str
+    loadout: OperatorLoadout | None = None
+    phase: int | None = None  # Explicit promotion phase override (0/1/2), or None for roster default
+    is_token: bool = False
+    token_name: str = ""
+    token_index: int = 1
+    token_total: int = 1
+    uses_deploy_limit: bool = False
+    role_tag: str = ""
+    card_device_id: str = ""  # "trap_012_mine" | "trap_018_bomb"
+    build_stat_curve: bool = False
+
+
+def _build_phase_stat_curve(
+    lo: OperatorLoadout,
+    unit: _AllyUnit,
+    *,
+    phase: int,
+    roster: UserRoster | None,
+    runes: StageRuneModifiers,
+) -> dict[str, Any] | None:
+    """Extract exact linear interpolation curve for `(phase, level, favor_percent)` scaling in Rust."""
+    op = lo.operator
+    if not op.phases:
+        return None
+    try:
+        pspec = op.get_phase_spec(phase)
+    except ValueError:
+        return None
+
+    spec = resolve_operator_spec(op, roster)
+    bonus_hp = 0.0
+    bonus_atk = 0.0
+    bonus_def = 0.0
+    bonus_res = 0.0
+    if spec.potential_rank > 0:
+        pbon = _lookup_potential_bonuses(op.char_id, spec.potential_rank)
+        bonus_hp += pbon.get("MAX_HP", 0.0)
+        bonus_atk += pbon.get("ATK", 0.0)
+        bonus_def += pbon.get("DEF", 0.0)
+        bonus_res += pbon.get("MAGIC_RESISTANCE", 0.0)
+    if spec.equip_id and spec.equip_level > 0:
+        ebon = _lookup_module_attr_bonuses(spec.equip_id, spec.equip_level)
+        bonus_hp += ebon.get("max_hp", 0.0)
+        bonus_atk += ebon.get("atk", 0.0)
+        bonus_def += ebon.get("def", 0.0)
+        bonus_res += ebon.get("magic_resistance", 0.0)
+
+    tal_hp_mul = 1.0
+    tal_atk_mul = 1.0
+    tal_def_mul = 1.0
+    active_talents = _resolve_phase_talents(op, phase, pspec.max_level, spec.potential_rank)
+    for tal_p in active_talents:
+        td_p = tal_p.description or ""
+        tbb_p = tal_p.blackboard or {}
+        if any(
+            kw in td_p
+            for kw in (
+                "적", "범위 내", "편성", "배치 후", "스택", "중첩", "처치", "저지", "스킬",
+                "HP가", "초마다", "대역", "확률", "공격 시", "피격", "소환",
+            )
+        ):
+            continue
+        if 0.0 < float(tbb_p.get("atk", 0.0)) <= 0.35 and "공격력" in td_p:
+            tal_atk_mul *= 1.0 + float(tbb_p["atk"])
+        if 0.0 < float(tbb_p.get("max_hp", 0.0)) <= 0.35 and "HP" in td_p:
+            tal_hp_mul *= 1.0 + float(tbb_p["max_hp"])
+        if 0.0 < float(tbb_p.get("def", 0.0)) <= 0.40 and "방어력" in td_p:
+            tal_def_mul *= 1.0 + float(tbb_p["def"])
+
+    return {
+        "phase": int(phase),
+        "max_level": int(max(1, pspec.max_level)),
+        "min_hp": float(pspec.min_hp),
+        "max_hp": float(pspec.max_hp),
+        "min_atk": float(pspec.min_atk),
+        "max_atk": float(pspec.max_atk),
+        "min_def": float(pspec.min_def),
+        "max_def": float(pspec.max_def),
+        "min_res": float(pspec.min_magic_resistance),
+        "max_res": float(pspec.max_magic_resistance),
+        "favor_hp": float(op.favor_max_hp),
+        "favor_atk": float(op.favor_atk),
+        "favor_def": float(op.favor_def),
+        "favor_res": float(op.favor_magic_resistance),
+        "bonus_hp": float(bonus_hp),
+        "bonus_atk": float(bonus_atk),
+        "bonus_def": float(bonus_def),
+        "bonus_res": float(bonus_res),
+        "tal_hp_mul": float(tal_hp_mul),
+        "tal_atk_mul": float(tal_atk_mul),
+        "tal_def_mul": float(tal_def_mul),
+        "ref_hp": float(max(1.0, unit.max_hp)),
+        "ref_base_atk": float(max(1.0, unit.base_atk)),
+        "ref_base_def": float(max(0.0, unit.base_def)),
+        "rune_hp_mul": float(runes.char_hp_mul),
+        "rune_atk_mul": float(runes.char_atk_mul),
+        "rune_def_mul": float(runes.char_def_mul),
+    }
+
+
+def compile_loadout_pool_native(
+    stage: StageProfile,
+    entries: Sequence[NativePoolEntrySpec],
+    *,
+    schedule: StageBattleSchedule,
+    runes: StageRuneModifiers,
+    roster: UserRoster | None = None,
+) -> tuple[Any, dict[str, int], list[str]]:
+    """Precompile a pool of operator/token/card templates into a Rust `CompiledLoadoutPool` ONCE."""
+    if _native is None:
+        raise RuntimeError("Native Rust extension `stonefish_sim` is not installed.")
+    from src.core.ranges import get_loadout_range_offsets, resolve_token_deploy_spec
+
+    eff_roster = apply_predefined_roster_overlay(stage, roster)
+    stage_card_stocks: dict[str, int] = {}
+    for pdev in stage.predefined_devices:
+        if pdev.is_card and not pdev.hidden and pdev.initial_cnt > 0:
+            stage_card_stocks[pdev.device_id] = stage_card_stocks.get(pdev.device_id, 0) + int(pdev.initial_cnt)
+
+    templates_out: list[dict[str, Any]] = []
+    key_to_idx: dict[str, int] = {}
+    labels_by_idx: list[str] = []
+
+    for ent in entries:
+        if ent.key in key_to_idx:
+            continue
+        idx = len(templates_out)
+        key_to_idx[ent.key] = idx
+
+        if ent.card_device_id in ("trap_012_mine", "trap_018_bomb"):
+            templates_out.append(
+                {
+                    "is_card_device": True,
+                    "card_kind": _device_kind_str(ent.card_device_id),
+                    "card_device_id": ent.card_device_id,
+                    "card_cost": 5.0,
+                    "card_arm_sec": 25.0 if ent.card_device_id == "trap_012_mine" else 0.0,
+                    "base_offsets": [],
+                    "skill_offsets": [],
+                }
+            )
+            labels_by_idx.append("방해지뢰" if ent.card_device_id == "trap_012_mine" else "폭탄")
+            continue
+
+        lo = ent.loadout
+        assert lo is not None, f"NativePoolEntrySpec '{ent.key}' missing loadout"
+        op = lo.operator
+
+        # Build phase-overridden roster if an explicit promotion phase was requested
+        unit_roster = eff_roster
+        eff_phase = op.max_phase
+        if ent.phase is not None:
+            clamped_ph = max(0, min(op.max_phase, int(ent.phase)))
+            eff_phase = clamped_ph
+            try:
+                ph_max_lv = op.get_phase_spec(clamped_ph).max_level
+            except ValueError:
+                ph_max_lv = op.max_level
+            base_r = eff_roster.model_copy(deep=True) if eff_roster is not None else UserRoster()
+            prev_e = base_r.entries.get(op.char_id)
+            base_r.entries[op.char_id] = RosterEntry(
+                char_id=op.char_id,
+                owned=True,
+                phase=clamped_ph,
+                level=ph_max_lv,
+                favor_percent=prev_e.favor_percent if prev_e is not None else 100,
+                skill_level=prev_e.skill_level if prev_e is not None else None,
+                potential_rank=prev_e.potential_rank if prev_e is not None else 0,
+                equip_id=(prev_e.equip_id if (prev_e is not None and clamped_ph >= 2) else ""),
+                equip_level=(prev_e.equip_level if (prev_e is not None and clamped_ph >= 2) else 0),
+                skill_slot_override=prev_e.skill_slot_override if prev_e is not None else None,
+            )
+            unit_roster = base_r
+        elif eff_roster is not None:
+            eff_phase, _ = eff_roster.effective_phase_level(op)
+
+        if ent.is_token:
+            tok_spec = resolve_token_deploy_spec(lo)
+            b_offs = tok_spec.range_offsets if tok_spec is not None else ((0, 0),)
+            s_offs = b_offs
+        else:
+            b_offs, s_offs, _, _ = get_loadout_range_offsets(lo, phase=eff_phase)
+
+        dummy_hint = TilePlacementHint(
+            row=0,
+            col=0,
+            direction=0,
+            loadout=lo,
+            role_tag=ent.role_tag or ("소환수" if ent.is_token else ""),
+            reason="pool_template",
+            base_range_cells=((0, 0),),
+            skill_range_cells=((0, 0),),
+            is_token=ent.is_token,
+            token_name=ent.token_name,
+            token_index=ent.token_index,
+            token_total=ent.token_total,
+            uses_deploy_limit=ent.uses_deploy_limit,
+        )
+        unit = _build_ally_unit(0, dummy_hint, stage, unit_roster)
+
+        # Apply stage-wide runes once into the template
+        if not unit.is_trap:
+            if runes.char_hp_mul != 1.0:
+                unit.max_hp = max(100.0, unit.max_hp * runes.char_hp_mul)
+                unit.hp = unit.max_hp
+            if runes.char_atk_mul != 1.0:
+                unit.base_atk *= runes.char_atk_mul
+                unit.active_atk *= runes.char_atk_mul
+            if runes.char_def_mul != 1.0:
+                unit.base_def *= runes.char_def_mul
+                unit.active_def *= runes.char_def_mul
+            if runes.char_respawn_mul != 1.0:
+                unit.respawn_time = max(1.0, unit.respawn_time * runes.char_respawn_mul)
+            b_side = "RANGED" if unit.is_ranged else "MELEE"
+            for pm_r, bm_r, sc_r in runes.char_cost_rules:
+                if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
+                    unit.deploy_cost = float(max(0, int(round(unit.deploy_cost * sc_r))))
+            for pm_r, bm_r, dv_r in runes.char_block_rules:
+                if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
+                    unit.base_block = max(0, unit.base_block + dv_r)
+                    unit.active_block = max(0, unit.active_block + dv_r)
+            if op.char_id in schedule.predef_unlock_times and any(
+                pu.char_id == op.char_id and pu.hidden and not pu.pre_deployed for pu in stage.predefined_units
+            ):
+                unit.unlock_at_sec = float(schedule.predef_unlock_times[op.char_id])
+
+        excluded = (
+            op.char_id in runes.excluded_char_ids
+            or unit.profession in runes.excluded_professions
+        )
+        ally_dict = _serialize_ally(unit, excluded=excluded)
+        stat_curve = (
+            _build_phase_stat_curve(lo, unit, phase=eff_phase, roster=unit_roster, runes=runes)
+            if (ent.build_stat_curve and not ent.is_token)
+            else None
+        )
+        base_ling_cost = float(unit.deploy_cost)
+        if unit.is_ling_dragon:
+            tok_m = op.token_for_skill(lo.skill_slot)
+            if tok_m is not None:
+                base_ling_cost = float(tok_m.cost)
+
+        templates_out.append(
+            {
+                "is_card_device": False,
+                "ally": ally_dict,
+                "base_offsets": [[int(ro), int(co)] for (ro, co) in b_offs],
+                "skill_offsets": [[int(ro), int(co)] for (ro, co) in s_offs],
+                "stat_curve": stat_curve,
+                "base_ling_dragon_cost": base_ling_cost,
+                "token_respawn_delta": float(unit.token_respawn_delta),
+            }
+        )
+        labels_by_idx.append(unit.label)
+
+    payload = {
+        "templates": templates_out,
+        "stage_card_stocks": stage_card_stocks,
+    }
+    compiled_pool = _native.CompiledLoadoutPool.from_json(json.dumps(payload, ensure_ascii=False))
+    return compiled_pool, key_to_idx, labels_by_idx
+
+
+def simulate_batch_genes_native(
+    stage: StageProfile,
+    compiled_stage: Any,
+    compiled_pool: Any,
+    episodes: Sequence[tuple[float, bool, list[tuple[Any, ...]]]],
+    *,
+    labels_by_idx: Sequence[str] = (),
+    record_events: bool = True,
+) -> list[BattleSimResult]:
+    """Run a batch of compact gene episodes in Rust `rayon` with ZERO per-episode JSON overhead."""
+    if _native is None:
+        raise RuntimeError("Native Rust extension `stonefish_sim` is not installed.")
+    nres_list = _native.run_batch_genes(
+        compiled_stage,
+        compiled_pool,
+        list(episodes),
+        record_events=record_events,
+    )
+    out: list[BattleSimResult] = []
+    for nr, ep in zip(nres_list, episodes):
+        lbs = [
+            labels_by_idx[u[0]]
+            for u in ep[2]
+            if 0 <= u[0] < len(labels_by_idx)
+        ]
+        out.append(_native_res_to_battle_sim_result(stage, nr, lbs))
+    return out
 
 
 def make_native_rl_env(

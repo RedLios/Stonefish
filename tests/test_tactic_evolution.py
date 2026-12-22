@@ -276,3 +276,71 @@ def test_difficulty_assessment_monotonicity() -> None:
     assert trivial.grade == "TRIVIAL"
     assert extreme_2star.grade == "EXTREME"
     assert impossible.grade == "IMPOSSIBLE"
+
+
+def test_squad_and_spec_evolution_modes_zero_json() -> None:
+    from src.api.api_server import StonefishApiService
+
+    svc = StonefishApiService()
+    eng = svc.loadout_engine
+    repo = svc._stage_repo
+    stage = repo.load_stage("1-7")
+
+    base_los = [eng.resolve_loadout(q)[1] for q in ("실버애쉬#S3", "사리아#S1")]
+    cand_los = [
+        eng.resolve_loadout(q)[1]
+        for q in (
+            "실버애쉬#S3",
+            "사리아#S1",
+            "엑시아#S3",
+            "에이야퍄들라#S3",
+            "마운틴#S2",
+            "머드락#S2",
+            "쏜즈#S3",
+            "블레이즈#S2",
+        )
+    ]
+
+    # 1) "squad" mode: evolves operators from candidate_loadouts while pinning required_char_ids
+    res_sq = evolve_placements_with_simulator(
+        stage,
+        base_los,
+        stage_repo=repo,
+        evolution_mode="squad",
+        candidate_loadouts=cand_los,
+        required_char_ids=["char_172_svrash"],
+        population_size=36,
+        elite_count=6,
+        offspring_per_elite=5,
+        max_generations=4,
+        seed=7,
+    )
+    assert res_sq.evolution_mode == "squad"
+    assert res_sq.sim_result.cleared
+    assert any(p.loadout.operator.char_id == "char_172_svrash" for p in res_sq.placements)
+    assert res_sq.total_evals > 0
+
+    # 2) "spec" mode: evolves (phase, level, favor_percent) downward while keeping 3★ clear
+    res_sp = evolve_placements_with_simulator(
+        stage,
+        base_los,
+        stage_repo=repo,
+        evolution_mode="spec",
+        spec_optimize_direction="minimize",
+        population_size=40,
+        elite_count=8,
+        offspring_per_elite=4,
+        max_generations=5,
+        target_clear_ratio=0.95,
+        seed=11,
+    )
+    assert res_sp.evolution_mode == "spec"
+    assert res_sp.sim_result.cleared
+    assert res_sp.sim_result.stars == 3
+    assert len(res_sp.unit_specs) >= 2
+    assert 0.0 <= res_sp.spec_footprint < 0.95
+    for cid, sp in res_sp.unit_specs.items():
+        assert 0 <= sp["phase"] <= 2
+        assert sp["level"] >= 1
+        assert 0 <= sp["favor_percent"] <= 100
+

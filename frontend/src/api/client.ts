@@ -796,6 +796,14 @@ export interface RedeploySpec {
   new_direction: number;
 }
 
+export type EvolutionMode = "placement" | "squad" | "spec";
+
+export interface UnitSpecOverride {
+  phase: number;
+  level: number;
+  favor_percent: number;
+}
+
 export interface DiscoveredClearVariant {
   rank: number;
   discovered_gen: number;
@@ -804,11 +812,14 @@ export interface DiscoveredClearVariant {
   retreat_policies: Record<string, string>;
   redeploy_specs?: Record<string, RedeploySpec>;
   mine_timings?: Record<string, MineTimingValue>;
+  unit_specs?: Record<string, UnitSpecOverride>;
+  spec_footprint?: number;
   placements: PlacementHint[];
   sim: BattleSimResult;
 }
 
 export interface BattleEvolutionResponse {
+  evolution_mode?: EvolutionMode;
   generations_run: number;
   total_evals: number;
   cache_hits: number;
@@ -823,6 +834,8 @@ export interface BattleEvolutionResponse {
   retreat_policies: Record<string, string>;
   redeploy_specs?: Record<string, RedeploySpec>;
   mine_timings?: Record<string, MineTimingValue>;
+  unit_specs?: Record<string, UnitSpecOverride>;
+  spec_footprint?: number;
   sim_dt?: number;
   discovered_clears?: DiscoveredClearVariant[];
   history: EvolutionGenerationStat[];
@@ -1327,6 +1340,7 @@ export const api = {
       retreat_policies?: Record<string, string>;
       redeploy_specs?: Record<string, RedeploySpec>;
       mine_timings?: Record<string, MineTimingValue>;
+      unit_specs?: Record<string, UnitSpecOverride>;
       dt?: number;
       snapshot_interval?: number;
       use_native?: boolean | null;
@@ -1343,6 +1357,7 @@ export const api = {
         retreat_policies: tacticOpts?.retreat_policies || undefined,
         redeploy_specs: tacticOpts?.redeploy_specs || undefined,
         mine_timings: tacticOpts?.mine_timings || undefined,
+        unit_specs: tacticOpts?.unit_specs || undefined,
         dt: tacticOpts?.dt,
         snapshot_interval: tacticOpts?.snapshot_interval,
         use_native: tacticOpts?.use_native,
@@ -1409,6 +1424,10 @@ export const api = {
         pre_deployed?: boolean;
       }[];
       lockedRcs?: [number, number][];
+      evolutionMode?: EvolutionMode;
+      candidatePoolSize?: number;
+      requiredCharIds?: string[];
+      specOptimizeDirection?: "minimize" | "free";
       populationSize?: number;
       eliteCount?: number;
       offspringPerElite?: number;
@@ -1431,6 +1450,10 @@ export const api = {
         squad,
         placements: opts?.placements || undefined,
         locked_rcs: opts?.lockedRcs || undefined,
+        evolution_mode: opts?.evolutionMode ?? "placement",
+        candidate_pool_size: opts?.candidatePoolSize ?? 48,
+        required_char_ids: opts?.requiredCharIds || undefined,
+        spec_optimize_direction: opts?.specOptimizeDirection ?? "minimize",
         population_size: opts?.populationSize ?? 100,
         elite_count: opts?.eliteCount ?? 10,
         offspring_per_elite: opts?.offspringPerElite ?? 9,

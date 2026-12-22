@@ -1486,6 +1486,28 @@ class StonefishApiService:
         )
         hints = self._build_hints_from_payload(stage, raw_pl)
         roster = self._roster_store.load()
+        raw_unit_specs = payload.get("unit_specs")
+        if isinstance(raw_unit_specs, dict) and raw_unit_specs:
+            roster = roster.model_copy(deep=True)
+            for cid, sp in raw_unit_specs.items():
+                if not isinstance(sp, dict) or not str(cid).strip():
+                    continue
+                prev = roster.entries.get(cid)
+                ph = max(0, min(2, int(sp.get("phase", prev.phase if prev else 2))))
+                lv = max(1, min(90, int(sp.get("level", prev.level if prev else 60))))
+                fav = max(0, min(100, int(sp.get("favor_percent", prev.favor_percent if prev else 100))))
+                roster.entries[cid] = RosterEntry(
+                    char_id=str(cid),
+                    owned=True,
+                    phase=ph,
+                    level=lv,
+                    favor_percent=fav,
+                    skill_level=prev.skill_level if prev is not None else None,
+                    potential_rank=prev.potential_rank if prev is not None else 0,
+                    equip_id=(prev.equip_id if (prev is not None and ph >= 2) else ""),
+                    equip_level=(prev.equip_level if (prev is not None and ph >= 2) else 0),
+                    skill_slot_override=prev.skill_slot_override if prev is not None else None,
+                )
         challenge = bool(payload.get("challenge_mode", False))
         respect_order = bool(payload.get("respect_input_order", False))
         skill_timings = self._parse_rc_str_map(payload.get("skill_timings"))
@@ -1642,8 +1664,11 @@ class StonefishApiService:
             raise ValueError("유효한 오퍼레이터 편성이 없습니다.")
 
         roster = self._roster_store.load()
-        pop_size = max(10, min(200, int(payload.get("population_size") or 100)))
-        elite_cnt = max(2, min(pop_size, int(payload.get("elite_count") or 10)))
+        evo_mode = str(payload.get("evolution_mode") or "placement").strip().lower()
+        if evo_mode not in ("placement", "squad", "spec"):
+            evo_mode = "placement"
+        pop_size = max(10, min(1000, int(payload.get("population_size") or 100)))
+        elite_cnt = max(2, min(pop_size, int(payload.get("elite_count") or max(10, pop_size // 10))))
         offspring = max(1, min(20, int(payload.get("offspring_per_elite") or 9)))
         max_gens = max(1, min(80, int(payload.get("max_generations") or 20)))
         maximize_clears = bool(payload.get("maximize_clears", True))
@@ -1653,6 +1678,8 @@ class StonefishApiService:
         seed = int(payload.get("seed") or 42)
         challenge = bool(payload.get("challenge_mode", False))
         locked_rcs = self._parse_rc_set(payload.get("locked_rcs"))
+        req_cids = [str(x).strip() for x in (payload.get("required_char_ids") or ()) if str(x).strip()]
+        spec_dir = str(payload.get("spec_optimize_direction") or "minimize").strip().lower()
         raw_eval_dt = payload.get("eval_dt")
         eval_dt = 0.25
         if raw_eval_dt is not None:
@@ -1661,6 +1688,53 @@ class StonefishApiService:
             except (TypeError, ValueError):
                 eval_dt = 0.25
         use_native = bool(payload.get("use_native", True))
+
+        cand_loadouts: list[OperatorLoadout] | None = None
+        if evo_mode == "squad":
+            pool_cap = max(12, min(120, int(payload.get("candidate_pool_size") or 48)))
+            eng = self.loadout_engine
+            # Pick best loadout per operator across all 8 professions (honoring user's owned roster if restricted)
+            best_by_cid: dict[str, OperatorLoadout] = {}
+            for lo_c in eng.loadouts:
+                op_c = lo_c.operator
+                if roster.restrict_to_owned and not roster.is_available(op_c.char_id):
+                    continue
+                prev_lo = best_by_cid.get(op_c.char_id)
+                if prev_lo is None or lo_c.skill_slot > prev_lo.skill_slot:
+                    best_by_cid[op_c.char_id] = lo_c
+            by_prof: dict[str, list[OperatorLoadout]] = {}
+            for lo_c in best_by_cid.values():
+                by_prof.setdefault(lo_c.operator.profession, []).append(lo_c)
+            for p_list in by_prof.values():
+                p_list.sort(
+                    key=lambda x: (
+                        x.operator.rarity,
+                        float(x.operator.kit.peak_skill_dps) + float(x.operator.effective_atk),
+                    ),
+                    reverse=True,
+                )
+            picked: list[OperatorLoadout] = list(loadouts)
+            picked_lids = {x.loadout_id for x in picked}
+            # Round-robin across professions so every tactical role is well represented
+            prof_order = ("WARRIOR", "SNIPER", "CASTER", "TANK", "MEDIC", "PIONEER", "SUPPORT", "SPECIAL")
+            idx_by_p = {p: 0 for p in prof_order}
+            while len(picked) < pool_cap:
+                added_any = False
+                for p in prof_order:
+                    pl = by_prof.get(p) or []
+                    while idx_by_p[p] < len(pl):
+                        cand = pl[idx_by_p[p]]
+                        idx_by_p[p] += 1
+                        if cand.loadout_id not in picked_lids:
+                            picked.append(cand)
+                            picked_lids.add(cand.loadout_id)
+                            added_any = True
+                            break
+                    if len(picked) >= pool_cap:
+                        break
+                if not added_any:
+                    break
+            cand_loadouts = picked
 
         evo = evolve_placements_with_simulator(
             stage,
@@ -1682,9 +1756,14 @@ class StonefishApiService:
             locked_rcs=locked_rcs or None,
             eval_dt=eval_dt,
             use_native=use_native,
+            evolution_mode=evo_mode,
+            candidate_loadouts=cand_loadouts,
+            required_char_ids=req_cids or None,
+            spec_optimize_direction=spec_dir,
         )
         diff = evo.difficulty
         return {
+            "evolution_mode": evo.evolution_mode,
             "generations_run": evo.generations_run,
             "total_evals": evo.total_evals,
             "cache_hits": evo.cache_hits,
@@ -1723,6 +1802,8 @@ class StonefishApiService:
             "retreat_policies": {f"{r},{c}": v for (r, c), v in evo.retreat_policies.items()},
             "redeploy_specs": {f"{r},{c}": v for (r, c), v in evo.redeploy_specs.items()},
             "mine_timings": self._serialize_mine_timings(evo.mine_timings),
+            "unit_specs": evo.unit_specs,
+            "spec_footprint": round(float(evo.spec_footprint), 4),
             "sim_dt": evo.sim_dt,
             "discovered_clears": [
                 {
@@ -1733,6 +1814,8 @@ class StonefishApiService:
                     "retreat_policies": {f"{r},{c}": v for (r, c), v in dc.retreat_policies.items()},
                     "redeploy_specs": {f"{r},{c}": v for (r, c), v in dc.redeploy_specs.items()},
                     "mine_timings": self._serialize_mine_timings(dc.mine_timings),
+                    "unit_specs": dc.unit_specs,
+                    "spec_footprint": round(float(dc.spec_footprint), 4),
                     "placements": [_serialize_placement_hint(p) for p in dc.placements],
                     "sim": _serialize_sim_result(dc.sim_result),
                 }

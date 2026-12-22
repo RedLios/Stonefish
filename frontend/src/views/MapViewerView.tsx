@@ -6,6 +6,7 @@ import {
   type BattleSimResult,
   type CustomSquadEvalResponse,
   type DiscoveredClearVariant,
+  type EvolutionMode,
   type MineTimingValue,
   type MinSpecResponse,
   type MotifShare,
@@ -19,6 +20,7 @@ import {
   type StageGalleryResponse,
   type StageListItem,
   type TileCell,
+  type UnitSpecOverride,
 } from "../api/client";
 import {
   TacticalMapCanvas,
@@ -178,6 +180,9 @@ export const MapViewerView: React.FC<Props> = ({
   const [simRetreatPolicies, setSimRetreatPolicies] = useState<Record<string, string>>({});
   const [simRedeploySpecs, setSimRedeploySpecs] = useState<Record<string, RedeploySpec>>({});
   const [simMineTimings, setSimMineTimings] = useState<Record<string, MineTimingValue>>({});
+  const [simUnitSpecs, setSimUnitSpecs] = useState<Record<string, UnitSpecOverride>>({});
+  const [evoMode, setEvoMode] = useState<EvolutionMode>("placement");
+  const [evoPopSize, setEvoPopSize] = useState<number>(100);
   const [evoMaxGens, setEvoMaxGens] = useState<number>(35);
   const [simDt, setSimDt] = useState<number | undefined>(undefined);
   const [simFrameIdx, setSimFrameIdx] = useState(0);
@@ -398,6 +403,7 @@ export const MapViewerView: React.FC<Props> = ({
       setSimRetreatPolicies({});
       setSimRedeploySpecs({});
       setSimMineTimings({});
+      setSimUnitSpecs({});
       setLockedRcs([]);
       setEditingRedeployRc(null);
       setSimDt(undefined);
@@ -983,6 +989,7 @@ export const MapViewerView: React.FC<Props> = ({
         retreat_policies: Object.keys(simRetreatPolicies).length > 0 ? simRetreatPolicies : undefined,
         redeploy_specs: Object.keys(simRedeploySpecs).length > 0 ? simRedeploySpecs : undefined,
         mine_timings: Object.keys(simMineTimings).length > 0 ? simMineTimings : undefined,
+        unit_specs: Object.keys(simUnitSpecs).length > 0 ? simUnitSpecs : undefined,
         dt: simDt,
       });
       setSimResult(res);
@@ -1058,7 +1065,27 @@ export const MapViewerView: React.FC<Props> = ({
     setSimRetreatPolicies(variant.retreat_policies || {});
     setSimRedeploySpecs(variant.redeploy_specs || {});
     setSimMineTimings(variant.mine_timings || {});
+    setSimUnitSpecs(variant.unit_specs || {});
     setSimDt(variant.sim_dt);
+    // Sync squad list when squad-evolution swapped operators
+    if (variant.placements.length > 0) {
+      const nextSq: CustomSquadUnit[] = [];
+      for (const p of variant.placements) {
+        if (!p.is_token && !nextSq.some((u) => u.char_id === p.char_id)) {
+          const prevU = squad.find((u) => u.char_id === p.char_id);
+          const sp = variant.unit_specs?.[p.char_id];
+          nextSq.push({
+            char_id: p.char_id,
+            name: p.name,
+            skill_slot: p.skill_slot,
+            rarity: prevU?.rarity ?? 6,
+            phase: sp?.phase ?? prevU?.phase ?? 2,
+            level: sp?.level ?? prevU?.level ?? 60,
+          });
+        }
+      }
+      if (nextSq.length > 0) setSquad(nextSq);
+    }
     setSimResult(variant.sim);
     setSimFrameIdx(0);
     setSimPlaying(true);
@@ -1083,9 +1110,16 @@ export const MapViewerView: React.FC<Props> = ({
       return;
     }
     const isLowOp = sqPayload.length <= 3;
+    const modeLabel =
+      evoMode === "squad"
+        ? "편성+배치 진화"
+        : evoMode === "spec"
+        ? "최소 육성(Lv·신뢰) 진화"
+        : "배치 진화";
+    const eliteCnt = Math.max(10, Math.round(evoPopSize * 0.1));
     setBusyMsg(
-      `진화 배치 탐색 실행 중 (최대 ${evoMaxGens}세대 · Rust 병렬 시뮬 · Dynamic Threat${
-        isLowOp ? " · 소수 인원 3★ 탐색" : ""
+      `${modeLabel} 실행 중 (${evoPopSize}개체 × 최대 ${evoMaxGens}세대 · Rust Zero-JSON 병렬${
+        isLowOp ? " · 소수 인원 3★" : ""
       })...`
     );
     setBanner(null);
@@ -1111,12 +1145,16 @@ export const MapViewerView: React.FC<Props> = ({
       const res = await api.evolveBattlePlacements(detail.stage_id, sqPayload, {
         placements: seedPl,
         lockedRcs: lockedPairs.length > 0 ? lockedPairs : undefined,
-        populationSize: 100,
-        eliteCount: 10,
+        evolutionMode: evoMode,
+        candidatePoolSize: 48,
+        requiredCharIds: requiredOps.map((r) => r.char_id),
+        specOptimizeDirection: "minimize",
+        populationSize: evoPopSize,
+        eliteCount: eliteCnt,
         offspringPerElite: 9,
         maxGenerations: evoMaxGens,
-        maximizeClears: !isLowOp,
-        targetClearRatio: 0.7,
+        maximizeClears: evoMode === "placement" ? !isLowOp : true,
+        targetClearRatio: evoMode === "spec" ? 0.95 : 0.7,
         plateauPatience: evoMaxGens >= 25 ? 6 : 3,
         polishGenerations: isLowOp ? 1 : 0,
         challengeMode,
@@ -1134,6 +1172,7 @@ export const MapViewerView: React.FC<Props> = ({
         setSimRetreatPolicies(res.retreat_policies || {});
         setSimRedeploySpecs(res.redeploy_specs || {});
         setSimMineTimings(res.mine_timings || {});
+        setSimUnitSpecs(res.unit_specs || {});
         setSimDt(res.sim_dt);
         setSimResult(res.sim);
         setSimFrameIdx(0);
@@ -1662,11 +1701,37 @@ export const MapViewerView: React.FC<Props> = ({
               <>
                 <select
                   className="sf-select"
+                  value={evoMode}
+                  onChange={(e) => setEvoMode(e.target.value as EvolutionMode)}
+                  disabled={Boolean(busyMsg)}
+                  title="진화 탐색 모드 (배치 고정 / 편성 변경 / 최소 레벨·신뢰도 탐색)"
+                  style={{ padding: "2px 5px", fontSize: 11 }}
+                >
+                  <option value="placement">배치 진화</option>
+                  <option value="squad">편성+배치 진화</option>
+                  <option value="spec">최소 육성(Lv·신뢰)</option>
+                </select>
+                <select
+                  className="sf-select"
+                  value={evoPopSize}
+                  onChange={(e) => setEvoPopSize(Number(e.target.value) || 100)}
+                  disabled={Boolean(busyMsg)}
+                  title="세대당 진화 개체수 (Rust Zero-JSON: 500개체 ≈ 0.2초/세대)"
+                  style={{ padding: "2px 5px", fontSize: 11, width: 76 }}
+                >
+                  <option value={100}>100개체</option>
+                  <option value={200}>200개체</option>
+                  <option value={300}>300개체</option>
+                  <option value={500}>500개체</option>
+                  <option value={1000}>1000개체</option>
+                </select>
+                <select
+                  className="sf-select"
                   value={evoMaxGens}
                   onChange={(e) => setEvoMaxGens(Number(e.target.value) || 35)}
                   disabled={Boolean(busyMsg)}
-                  title="진화 탐색 최대 세대 수 (Rust 병렬 엔진: 45세대 ≈ 11초)"
-                  style={{ padding: "2px 6px", fontSize: 11, width: 74 }}
+                  title="진화 탐색 최대 세대 수"
+                  style={{ padding: "2px 6px", fontSize: 11, width: 70 }}
                 >
                   <option value={10}>10세대</option>
                   <option value={25}>25세대</option>
@@ -1678,7 +1743,7 @@ export const MapViewerView: React.FC<Props> = ({
                   className="sf-btn sm primary"
                   disabled={!detail || (squad.length === 0 && placements.length === 0) || Boolean(busyMsg)}
                   onClick={handleEvolveSim}
-                  title="무작위 100개 배치에서 Dynamic Threat 기반으로 지뢰 타이밍·재배치·스킬 타이밍까지 진화 탐색"
+                  title="Rust Zero-JSON 병렬 엔진으로 배치·편성·최소 레벨/신뢰도까지 진화 탐색"
                 >
                   🧬 진화 탐색
                 </button>
@@ -2176,9 +2241,26 @@ export const MapViewerView: React.FC<Props> = ({
                 {(Object.keys(simSkillTimings).length > 0 ||
                   Object.keys(simRetreatPolicies).length > 0 ||
                   Object.keys(simRedeploySpecs).length > 0 ||
-                  Object.keys(simMineTimings).length > 0) && (
+                  Object.keys(simMineTimings).length > 0 ||
+                  Object.keys(simUnitSpecs).length > 0) && (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 5, fontSize: 10.5, color: "#d6d3d1" }}>
                     <span style={{ color: "#a8a29e" }}>적용된 전술:</span>
+                    {Object.entries(simUnitSpecs).map(([cid, sp]) => {
+                      const op = placements.find((p) => !p.is_token && p.char_id === cid);
+                      return (
+                        <span
+                          key={`spec-${cid}`}
+                          style={{
+                            padding: "1px 6px",
+                            background: "rgba(16,185,129,0.16)",
+                            border: "1px solid rgba(52,211,153,0.45)",
+                            color: "#6ee7b7",
+                          }}
+                        >
+                          📈 {op ? op.name : cid} E{sp.phase} Lv{sp.level} · 신뢰 {sp.favor_percent}%
+                        </span>
+                      );
+                    })}
                     {Object.entries(simSkillTimings).map(([rc, policy]) => {
                       const [rStr, cStr] = rc.split(",");
                       const op = placements.find(
