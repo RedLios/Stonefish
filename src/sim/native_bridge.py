@@ -127,9 +127,6 @@ def _serialize_enemy_spec(
     summon_spec_idx: int | None,
     threat_weight: float,
 ) -> dict[str, Any]:
-    boom_scale = float(ent.death_boom_atk_scale)
-    if boom_scale <= 0.0 and "사망효과" in (ent.gimmick_tags or []):
-        boom_scale = 2.2
     races = list(ent.races or [])
     is_infected = any("감염" in r for r in races)
     dmg_types = [str(d).upper() for d in (ent.damage_types or [])]
@@ -186,8 +183,9 @@ def _serialize_enemy_spec(
         "stun_on_hit_sec": float(ent.stun_on_hit_sec),
         "stun_skill_cooldown": float(ent.stun_skill_cooldown),
         "multi_target_count": int(ent.multi_target_count),
-        "death_boom_atk_scale": boom_scale,
+        "death_boom_atk_scale": ent.unconditional_boom_scale,
         "death_boom_radius": float(ent.death_boom_radius),
+        "boom_aura": ent.boom_aura.model_dump() if ent.boom_aura else None,
         "charge_speed_bonus": float(ent.charge_speed_bonus),
         "charge_atk_scale": float(ent.charge_atk_scale),
         "aura_dps": float(ent.aura_dps),
@@ -366,6 +364,7 @@ def compile_stage_native(
                     "col": c,
                     "buildable": bt,
                     "is_highland": str(cell.height_type).upper() == "HIGHLAND",
+                    "yin_yang": cell.yin_yang,
                     "is_fly_only": str(cell.passable_mask).upper() == "FLY_ONLY",
                     "is_wall": tk in ("tile_wall", "tile_forbidden"),
                     "is_hole": tk == "tile_hole",

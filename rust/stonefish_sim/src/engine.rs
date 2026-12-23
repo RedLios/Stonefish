@@ -529,6 +529,7 @@ pub struct SimWorld {
     pub script_rear_delay_until: f64,
     pub script_daemon_active: bool,
     pub pending_branch_spawns: Vec<(f64, SpawnEventSpec)>,
+    pending_booms: Vec<(f64, usize, [f64; 3])>,
     pub triggered_branches: Vec<bool>,
     pub route_masks: Vec<GridMask>,
     pub squad_respawn_mult: f64,
@@ -746,6 +747,7 @@ impl SimWorld {
             script_rear_delay_until: 0.0,
             script_daemon_active: false,
             pending_branch_spawns: Vec::new(),
+            pending_booms: Vec::new(),
             triggered_branches: vec![false; branch_len],
             route_masks,
             squad_respawn_mult,
@@ -1090,6 +1092,7 @@ impl SimWorld {
         }
         self.next_spawn_idx >= self.stage.spawns.len()
             && self.pending_branch_spawns.is_empty()
+            && self.pending_booms.is_empty()
             && self.enemies.iter().all(|e| !e.alive)
     }
 
@@ -4258,6 +4261,7 @@ impl SimWorld {
 
         // 7) Enemy deaths, Phase 2 revives, death explosions & child splits
         self.tick_enemy_deaths();
+        self.tick_pending_booms();
 
         // 8) Enemy actions: summons, healers, bind/burn/AoE/power skills & standard attacks
         self.tick_enemy_actions(dt);
@@ -5287,7 +5291,120 @@ impl SimWorld {
         }
     }
 
+    fn arm_boom(&mut self, eid: usize, strong: bool) {
+        let source = &mut self.enemies[eid];
+        let Some(aura) = &self.stage.enemy_specs[source.spec_idx].boom_aura else { return };
+        source.hp = 0.0; // Normal death bookkeeping still runs once.
+        if source.silenced_left <= 0.0 {
+            let scales = if strong { aura.strong } else { aura.normal };
+            self.pending_booms.push((self.t + aura.delay_sec, eid, scales));
+        }
+    }
+
+    fn try_boom_contact(&mut self, eid: usize, radius: f64, x1: f64, y1: f64) -> bool {
+        let e = &self.enemies[eid];
+        if e.invisible || e.hp <= 0.0 {
+            return false;
+        }
+        let (x0, y0) = (e.col, e.row);
+        let mut first = f64::INFINITY;
+        for &uid in &self.deployed_uids {
+            let a = &self.allies[uid];
+            if !a.deployed || a.hp <= 0.0 || a.spec.is_trap || a.devoured_by_eid >= 0 {
+                continue;
+            }
+            if let Some((u, _, _)) = segment_circle_entry(
+                x0, y0, x1, y1, a.col as f64, a.row as f64, radius,
+            ) {
+                first = first.min(u);
+            }
+        }
+        if !first.is_finite() {
+            return false;
+        }
+        // Keep the point of contact, without the offset used for blocking.
+        self.enemies[eid].col = x0 + first * (x1 - x0);
+        self.enemies[eid].row = y0 + first * (y1 - y0);
+        self.arm_boom(eid, false);
+        true
+    }
+
+    fn pair_booms(&mut self, paths: &[(usize, f64, f64)]) {
+        // Compare relative motion over the same tick, independent of movement order.
+        for (i, &(aid, ax, ay)) in paths.iter().enumerate() {
+            let a = &self.enemies[aid];
+            if !a.alive || a.hp <= 0.0 || a.invisible {
+                continue;
+            }
+            let Some(left) = &self.stage.enemy_specs[a.spec_idx].boom_aura else { continue };
+            for &(bid, bx, by) in &paths[i + 1..] {
+                let b = &self.enemies[bid];
+                let Some(right) = &self.stage.enemy_specs[b.spec_idx].boom_aura else { continue };
+                if !b.alive || b.hp <= 0.0 || b.invisible
+                    || left.prefab_key != right.prefab_key || left.yin_yang == right.yin_yang
+                {
+                    continue;
+                }
+                if let Some((u, _, _)) = segment_circle_entry(
+                    ax - bx, ay - by, a.col - b.col, a.row - b.row, 0.0, 0.0,
+                    left.pair_radius.max(right.pair_radius),
+                ) {
+                    for (id, x, y) in [(aid, ax, ay), (bid, bx, by)] {
+                        let e = &mut self.enemies[id];
+                        e.col = x + u * (e.col - x);
+                        e.row = y + u * (e.row - y);
+                        self.arm_boom(id, true);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn tick_pending_booms(&mut self) {
+        if self.pending_booms.is_empty() {
+            return;
+        }
+        for (due, eid, scales) in std::mem::take(&mut self.pending_booms) {
+            if due > self.t + 1e-6 {
+                self.pending_booms.push((due, eid, scales));
+                continue;
+            }
+            let source = &self.enemies[eid];
+            let spec = &self.stage.enemy_specs[source.spec_idx];
+            let (col, row) = (source.col, source.row);
+            let (atk, radius) = (spec.atk, spec.death_boom_radius);
+            let color = spec.boom_aura.as_ref().and_then(|a| a.yin_yang);
+            if self.record_frames {
+                self.active_blasts.push((self.t + 0.9, SimFrameBlastOut {
+                    col, row, radius, is_arts: true, actor: spec.name.clone(), shape: "circle",
+                }));
+            }
+            for i in 0..self.deployed_uids.len() {
+                let uid = self.deployed_uids[i];
+                let a = &self.allies[uid];
+                if a.hp <= 0.0 || (a.col as f64 - col).hypot(a.row as f64 - row) > radius {
+                    continue;
+                }
+                let target = self.stage.cell(a.row, a.col).and_then(|tile| tile.yin_yang);
+                let scale = match (color, target) {
+                    (Some(x), Some(y)) if x == y => scales[1],
+                    (Some(_), Some(_)) => scales[2],
+                    _ => scales[0],
+                };
+                self.apply_damage_to_ally(
+                    uid, atk * scale, DamageType::Arts, Some(eid), 0.0, 0.0, 0.0, ElemType::None, false,
+                );
+            }
+        }
+    }
+
     fn try_block_along_segment(&mut self, eid: usize, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+        if let Some(aura) = &self.stage.enemy_specs[self.enemies[eid].spec_idx].boom_aura {
+            if self.try_boom_contact(eid, aura.trigger_radius, x1, y1) {
+                return true;
+            }
+        }
         let e = &self.enemies[eid];
         let esp = &self.stage.enemy_specs[e.spec_idx];
         let blk_cost = e.block_cost_override.unwrap_or(esp.block_cost);
@@ -5347,7 +5464,7 @@ impl SimWorld {
             if blk_cap <= 0 || used_blk + en_net_blk > blk_cap {
                 continue;
             }
-            if let Some((u_h, hx, hy)) = segment_circle_entry(x0, y0, x1, y1, ac, ar) {
+            if let Some((u_h, hx, hy)) = segment_circle_entry(x0, y0, x1, y1, ac, ar, BLOCK_ENGAGE_RADIUS) {
                 if best.map_or(true, |b| u_h < b.0) {
                     best = Some((u_h, hx, hy, auid));
                 }
@@ -5437,7 +5554,17 @@ impl SimWorld {
         let live_copy = self.live_eids.clone();
         let dep_copy = self.deployed_uids.clone();
 
+        let mut boom_paths = Vec::new();
         for eid in live_copy {
+            let e = &self.enemies[eid];
+            let sp = &self.stage.enemy_specs[e.spec_idx];
+            if let Some(aura) = &sp.boom_aura {
+                if aura.pair_radius > 0.0 && aura.yin_yang.is_some() && sp.motion == MotionMode::Fly
+                    && !e.invisible && e.revive_invuln <= 0.0
+                {
+                    boom_paths.push((eid, e.col, e.row));
+                }
+            }
             // Tick timers
             let mut dot_dmg = 0.0;
             {
@@ -5884,6 +6011,7 @@ impl SimWorld {
                 }
             }
         }
+        self.pair_booms(&boom_paths);
     }
 
     fn tick_ally_attacks_and_heals(&mut self, dt: f64) {
@@ -6213,6 +6341,9 @@ impl SimWorld {
                     continue;
                 }
                 let esp = &self.stage.enemy_specs[e.spec_idx];
+                if e.hp <= 0.0 && esp.boom_aura.is_some() {
+                    continue;
+                }
                 if ground_only && esp.motion == MotionMode::Fly {
                     continue;
                 }
@@ -7862,6 +7993,7 @@ impl SimWorld {
     pub fn build_result(&self) -> SimResultOut {
         let all_resolved = self.next_spawn_idx >= self.stage.spawns.len()
             && self.pending_branch_spawns.is_empty()
+            && self.pending_booms.is_empty()
             && self.enemies.iter().all(|e| !e.alive);
         let cleared = self.life_points > 0 && all_resolved;
         let stars = if !cleared {

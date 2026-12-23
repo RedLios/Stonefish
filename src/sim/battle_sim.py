@@ -319,7 +319,7 @@ def _parse_stage_runes(
 
 def _apply_runes_to_enemy_spec(spec: StageEnemyEntry, runes: StageRuneModifiers) -> StageEnemyEntry:
     """Apply matching global + enemy-specific `runes` attribute modifiers cleanly to a `StageEnemyEntry`."""
-    if not (runes.enemy_mul or runes.enemy_add or runes.enemy_range_mul):
+    if not (runes.enemy_mul or runes.enemy_add or runes.enemy_range_mul) and runes.enemy_boom_mul == 1.0:
         return spec
     updates: dict[str, Any] = {}
     attr_field_map = {
@@ -353,6 +353,11 @@ def _apply_runes_to_enemy_spec(spec: StageEnemyEntry, runes: StageRuneModifiers)
         updates["attack_speed"] = max(10.0, float(updates["attack_speed"]))
     if runes.enemy_boom_mul != 1.0 and spec.death_boom_atk_scale > 0.0:
         updates["death_boom_atk_scale"] = max(0.0, spec.death_boom_atk_scale * runes.enemy_boom_mul)
+        if aura := spec.boom_aura:
+            updates["boom_aura"] = aura.model_copy(update={
+                "normal": tuple(v * runes.enemy_boom_mul for v in aura.normal),
+                "strong": tuple(v * runes.enemy_boom_mul for v in aura.strong),
+            })
     return spec.model_copy(update=updates) if updates else spec
 
 
@@ -4034,6 +4039,7 @@ def simulate_stage_battle(
     events: list[SimEvent] = []
     frames: list[SimFrameSnapshot] = []
     active_blasts: list[tuple[float, SimFrameBlast]] = []
+    pending_booms: list[tuple[float, _EnemyUnit, tuple[float, float, float]]] = []
     peak_dp_wait = 0.0
 
     max_t = 7200.0
@@ -4914,6 +4920,56 @@ def simulate_stage_battle(
             aspd_v = max(20.0, aspd_v - 30.0)
         eff_bat = max(0.35, bat_base / max(0.2, aspd_v / 100.0))
         return (eff_atk, eff_def, eff_res, eff_bat, spd_v)
+
+    def _arm_boom(source: _EnemyUnit, strong: bool) -> None:
+        aura = source.spec.boom_aura
+        source.hp = 0.0  # The standard death pass handles kill counts and DP.
+        if aura and source.silenced_left <= 0.0:
+            pending_booms.append((t + aura.delay_sec, source, aura.strong if strong else aura.normal))
+
+    def _try_boom_contact(source: _EnemyUnit, x1: float, y1: float) -> bool:
+        """Sweep the movement segment, including a drop-in on a stationary flyer."""
+        aura = source.spec.boom_aura
+        if aura is None or source.invisible or source.hp <= 0.0:
+            return False
+        x0, y0 = source.col, source.row
+        first = math.inf
+        for ally in deployed_allies:
+            if not ally.deployed or ally.hp <= 0 or ally.is_trap or ally.devoured_by_eid >= 0:
+                continue
+            hit = _segment_circle_entry(x0, y0, x1, y1, ally.hint.col, ally.hint.row, aura.trigger_radius)
+            if hit:
+                first = min(first, hit[0])
+        if first == math.inf:
+            return False
+        # Use the entry point, not the radial displacement used for blocking.
+        source.col = x0 + first * (x1 - x0)
+        source.row = y0 + first * (y1 - y0)
+        _arm_boom(source, strong=False)
+        return True
+
+    def _pair_booms(paths: list[tuple[_EnemyUnit, float, float]]) -> None:
+        # Sweep relative motion after both flyers have moved. Comparing a new position
+        # with a peer's old one can detonate parallel flyers that never meet.
+        for i, (a, ax, ay) in enumerate(paths):
+            if not a.alive or a.hp <= 0 or a.invisible:
+                continue
+            for b, bx, by in paths[i + 1:]:
+                if not b.alive or b.hp <= 0 or b.invisible:
+                    continue
+                left, right = a.spec.boom_aura, b.spec.boom_aura
+                if left.prefab_key != right.prefab_key or left.yin_yang == right.yin_yang:
+                    continue
+                hit = _segment_circle_entry(
+                    ax - bx, ay - by, a.col - b.col, a.row - b.row, 0, 0,
+                    max(left.pair_radius, right.pair_radius),
+                )
+                if hit:
+                    for unit, x, y in ((a, ax, ay), (b, bx, by)):
+                        unit.col = x + hit[0] * (unit.col - x)
+                        unit.row = y + hit[0] * (unit.row - y)
+                        _arm_boom(unit, strong=True)
+                    break
 
     routes_live: dict[int, SimRoute] = dict(schedule.routes)
 
@@ -7368,7 +7424,14 @@ def simulate_stage_battle(
                                 al_b.stun_left = max(al_b.stun_left, 2.0)
 
         # 5) Enemy movement, CC/debuff ticks, regen, aura DPS, blocking & trap triggers
+        boom_paths = []
         for e in live_enemies:
+            aura = e.spec.boom_aura
+            if (
+                aura and aura.pair_radius > 0 and aura.yin_yang is not None
+                and e.spec.motion == "FLY" and not e.invisible and e.revive_invuln <= 0
+            ):
+                boom_paths.append((e, e.col, e.row))
             if e.silenced_left > 0.0:
                 e.silenced_left = max(0.0, e.silenced_left - dt)
             if e.slow_left > 0.0:
@@ -7628,6 +7691,8 @@ def simulate_stage_battle(
                 y1: float,
             ) -> bool:
                 """Intercept ground enemy at the first melee blocker hitbox touched along `(x0,y0)->(x1,y1)`."""
+                if en_obj.spec.boom_aura and _try_boom_contact(en_obj, x1, y1):
+                    return True
                 if en_obj.spec.motion == "FLY" or en_obj.invisible or en_obj.spec.block_cost <= 0:
                     return False
                 best_hit: tuple[float, float, float, _AllyUnit] | None = None
@@ -7863,6 +7928,9 @@ def simulate_stage_battle(
                             )
                         )
 
+        if len(boom_paths) >= 2:
+            _pair_booms(boom_paths)
+
         # 6) Ally attacks & healing (full 71-branch sub-profession traits, CC, shared debuffs & elemental damage!)
         def _apply_ally_cold_to_enemy(en_c: _EnemyUnit, dur: float) -> None:
             if dur <= 0.0 or en_c.spec.frozen_immune:
@@ -8042,7 +8110,7 @@ def simulate_stage_battle(
             fortress_melee = a.is_fortress and bool(a.blocked_enemy_ids)
             in_range: list[_EnemyUnit] = []
             for e in live_enemies:
-                if not e.alive or e.invisible or e.revive_invuln > 0.0:
+                if not e.alive or e.invisible or e.revive_invuln > 0.0 or (e.hp <= 0 and e.spec.boom_aura):
                     continue
                 if fortress_melee and e.blocked_by_uid != a.uid:
                     continue
@@ -8470,9 +8538,7 @@ def simulate_stage_battle(
                     SimEvent(round(t, 1), "BOSS_KILL", e.spec.name, (int(round(e.col)), int(round(e.row))), "보스 처치")
                 )
             # Exact death explosion (boom.atk_scale / Originium spider / Ice Originium Slug freeze!) unless silenced
-            boom_scale = float(e.spec.death_boom_atk_scale)
-            if boom_scale <= 0.0 and "사망효과" in e.spec.gimmick_tags:
-                boom_scale = 2.2
+            boom_scale = e.spec.unconditional_boom_scale
             if (boom_scale > 0.0 or e.spec.freeze_on_death_sec > 0.0) and e.silenced_left <= 0.0 and not e.pit_killed:
                 b_rad = max(1.0, float(e.spec.death_boom_radius or 1.45)) + 0.1
                 for al in deployed_allies:
@@ -8516,6 +8582,25 @@ def simulate_stage_battle(
 
         # 8) Enemy actions: periodic summons, healers, bind/burn/AoE/power skills, and standard attacks
         active_blasts = [(exp_t, b) for exp_t, b in active_blasts if exp_t > t]
+
+        # Select victims at impact, even when the last enemy has already died.
+        if pending_booms:
+            waiting = []
+            for due, source, scales in pending_booms:
+                if due > t + 1e-6:
+                    waiting.append((due, source, scales))
+                    continue
+                radius = source.spec.death_boom_radius
+                color = source.spec.boom_aura.yin_yang
+                for ally in deployed_allies:
+                    row, col = ally.hint.row, ally.hint.col
+                    if ally.hp <= 0 or math.hypot(col - source.col, row - source.row) > radius:
+                        continue
+                    target = grid[row][col].yin_yang
+                    index = 0 if color is None or target is None else (1 if color == target else 2)
+                    _apply_damage_to_ally(ally, source.spec.atk * scales[index], "ARTS", attacker=source, cur_t=t)
+                active_blasts.append((t + 0.9, SimFrameBlast(source.col, source.row, radius, True, source.spec.name)))
+            pending_booms = waiting
 
         for e in live_enemies:
             if (
@@ -8962,6 +9047,7 @@ def simulate_stage_battle(
         if (
             next_spawn_idx >= scheduled_spawns_count
             and not pending_branch_spawns
+            and not pending_booms
             and all(not e.alive for e in enemies)
         ):
             break
@@ -9014,6 +9100,7 @@ def simulate_stage_battle(
     all_resolved = (
         next_spawn_idx >= scheduled_spawns_count
         and not pending_branch_spawns
+        and not pending_booms
         and all(not e.alive for e in enemies)
     )
     cleared = life_points > 0 and all_resolved
