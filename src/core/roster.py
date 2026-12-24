@@ -8,8 +8,9 @@ filtering on/off at any time.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterable, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -213,3 +214,101 @@ class UserRosterStore:
     def save(self, roster: UserRoster) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(roster.model_dump_json(indent=2), encoding="utf-8")
+
+
+@dataclass
+class ScannedRosterItem:
+    """One operator recognized from one or more screenshots."""
+
+    char_id: str
+    name: str
+    rarity: int
+    profession: str
+    phase: int
+    level: int
+    confidence: float
+    raw_name: str = ""
+    raw_level: str = ""
+    source_file: str = ""
+    phase_uncertain: bool = False
+    warnings: list[str] = field(default_factory=list)
+
+
+def clamp_phase_level(op: OperatorStats, phase: int, level: int | None) -> tuple[int, int]:
+    """Clamp `(phase, level)` strictly to valid in-game caps for `op`."""
+    p = max(0, min(op.max_phase, int(phase)))
+    try:
+        cap = op.get_phase_spec(p).max_level
+    except ValueError:
+        p = op.max_phase
+        cap = op.max_level
+    if level is None:
+        return (p, cap)
+    lv = max(1, min(cap, int(level)))
+    return (p, lv)
+
+
+def list_unscanned_operators(
+    operators: Sequence[OperatorStats],
+    scanned_char_ids: Iterable[str],
+    *,
+    roster: UserRoster | None = None,
+    exclude_already_in_roster: bool = False,
+) -> list[OperatorStats]:
+    """Return operators not present in `scanned_char_ids` (sorted by rarity desc, name asc)."""
+    seen = set(scanned_char_ids)
+    out: list[OperatorStats] = []
+    for op in operators:
+        if op.char_id in seen:
+            continue
+        if exclude_already_in_roster and roster is not None and op.char_id in roster.entries:
+            continue
+        out.append(op)
+    out.sort(key=lambda o: (-o.rarity, o.profession, o.name))
+    return out
+
+
+def apply_scanned_roster(
+    roster: UserRoster,
+    items: Iterable[ScannedRosterItem],
+    *,
+    operators: Sequence[OperatorStats] | None = None,
+    replace_owned: bool = False,
+    enable_restrict: bool = True,
+) -> UserRoster:
+    """Apply reviewed `ScannedRosterItem`s to a copy of `roster` and return it."""
+    updated = roster.model_copy(deep=True)
+    op_by_id = {op.char_id: op for op in (operators or [])}
+    scanned_list = list(items)
+    scanned_ids = {it.char_id for it in scanned_list}
+
+    if replace_owned:
+        # Mark previously configured entries not in the scan as unowned
+        for cid, entry in list(updated.entries.items()):
+            if cid not in scanned_ids:
+                updated.entries[cid] = entry.model_copy(update={"owned": False})
+        updated.restrict_to_owned = True
+    elif enable_restrict and scanned_list:
+        updated.restrict_to_owned = True
+
+    for it in scanned_list:
+        op = op_by_id.get(it.char_id)
+        if op is not None:
+            phase, level = clamp_phase_level(op, it.phase, it.level)
+        else:
+            phase = max(0, min(2, int(it.phase)))
+            level = max(1, min(90, int(it.level)))
+        prev = updated.entries.get(it.char_id)
+        updated.entries[it.char_id] = RosterEntry(
+            char_id=it.char_id,
+            owned=True,
+            phase=phase,
+            level=level,
+            favor_percent=prev.favor_percent if prev is not None else 100,
+            skill_level=prev.skill_level if prev is not None else None,
+            potential_rank=prev.potential_rank if prev is not None else 0,
+            equip_id=prev.equip_id if prev is not None else "",
+            equip_level=prev.equip_level if prev is not None else 0,
+            skill_slot_override=prev.skill_slot_override if prev is not None else None,
+        )
+    return updated

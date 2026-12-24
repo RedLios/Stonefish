@@ -531,7 +531,7 @@ def test_api_recommend_temperature_diversity_and_determinism(tmp_path: Path) -> 
 
 
 def test_stage1_roster_spec_preservation_and_sim_api_fields(tmp_path: Path) -> None:
-    from src.vision.roster_scanner import ScannedRosterItem, apply_scanned_roster
+    from src.core.roster import ScannedRosterItem, apply_scanned_roster
 
     svc = StonefishApiService(record_store=ClearRecordStore(tmp_path / "records"))
     svc._roster_store = UserRosterStore(tmp_path / "user_roster.json")

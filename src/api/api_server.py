@@ -2952,7 +2952,7 @@ class StonefishApiService:
         return self._format_roster_scan_result(res)
 
     def apply_scanned_roster_items(self, payload: dict[str, Any]) -> dict[str, Any]:
-        from src.vision.roster_scanner import ScannedRosterItem, apply_scanned_roster
+        from src.core.roster import ScannedRosterItem, apply_scanned_roster
 
         raw_items = payload.get("items") or []
         replace_owned = bool(payload.get("replace_owned", False))
@@ -3347,28 +3347,16 @@ class StonefishApiService:
         return {"ok": True, "removed": before - len(self._monitor_drafts)}
 
     def list_monitor_unscanned(self, *, exclude_owned: bool = True) -> dict[str, Any]:
+        from src.core.roster import list_unscanned_operators
+
         ops = self._all_operators_list()
         roster = self._roster_store.load()
-        try:
-            from src.vision.roster_scanner import list_unscanned_operators
-
-            unscanned = list_unscanned_operators(
-                ops,
-                self._monitor_scanned_ids,
-                roster=roster,
-                exclude_already_in_roster=exclude_owned,
-            )
-        except ImportError:
-            unscanned = [
-                o
-                for o in ops
-                if o.char_id not in self._monitor_scanned_ids
-                and not (
-                    exclude_owned
-                    and roster.entries.get(o.char_id) is not None
-                    and roster.entries[o.char_id].owned
-                )
-            ]
+        unscanned = list_unscanned_operators(
+            ops,
+            self._monitor_scanned_ids,
+            roster=roster,
+            exclude_already_in_roster=exclude_owned,
+        )
         return {
             "total": len(unscanned),
             "items": [self._serialize_operator(o, full=False) for o in unscanned[:120]],
