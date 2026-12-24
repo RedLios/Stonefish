@@ -219,14 +219,14 @@ def test_predefined_tutorial_gimmick_screening_and_selfplay_collection(tmp_path:
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
 
-    # Clean tutorials must pass; unimplemented gimmick stages (crate, EMP, sentinel, civilian, sightManager) must be excluded
-    for clean_id in ("tr_01", "tr_06", "tr_14", "tr_15", "tr_s_1"):
+    # Clean tutorials must pass; unimplemented gimmick stages (crate, EMP, civilian, sightManager) must be excluded
+    for clean_id in ("tr_01", "tr_06", "tr_14", "tr_15", "tr_17", "tr_s_1"):
         st = repo.load_stage(clean_id)
         lvl = repo.load_level_json_for_stage(st.stage_id)
         au = audit_predefined_tutorial_stage(st, lvl)
         assert au.is_clean is True, f"{clean_id} unexpectedly excluded: {au.exclusion_reasons}"
 
-    for dirty_id in ("tr_08", "tr_09", "tr_17", "tr_18", "tr_22"):
+    for dirty_id in ("tr_08", "tr_09", "tr_18", "tr_22"):
         st = repo.load_stage(dirty_id)
         lvl = repo.load_level_json_for_stage(st.stage_id)
         au = audit_predefined_tutorial_stage(st, lvl)

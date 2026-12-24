@@ -270,6 +270,9 @@ class SimFrameBlast:
     is_arts: bool
     actor: str
     shape: str = "circle"  # "circle" | "diamond" | "square"
+    id: int = 0
+    progress: float = 0.0
+    dur: float = 0.8
 
 
 @dataclass(frozen=True)

@@ -669,12 +669,15 @@ export interface SimFrameAlly {
 }
 
 export interface SimFrameBlast {
+  id?: number;
   col: number;
   row: number;
   radius: number;
   is_arts: boolean;
   actor: string;
   shape?: "circle" | "diamond" | "square";
+  progress?: number;
+  dur?: number;
 }
 
 export interface SimFrameProjectile {

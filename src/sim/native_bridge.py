@@ -280,9 +280,35 @@ def compile_stage_native(
     if _native is None:
         raise RuntimeError("Native Rust extension `stonefish_sim` is not installed.")
 
-    cache_key = (stage.stage_id, bool(challenge_mode))
-    if use_cache and schedule is None and cache_key in _COMPILED_STAGE_CACHE:
-        return _COMPILED_STAGE_CACHE[cache_key]
+    schedule_was_provided = schedule is not None
+    stage_sig = (
+        stage.stage_id,
+        bool(challenge_mode),
+        bool(level_json is not None or stage_repo is not None),
+        int(stage.max_life_point),
+        int(stage.initial_cost),
+        int(stage.max_cost),
+        float(stage.cost_increase_time),
+        int(stage.character_limit),
+        tuple(
+            (
+                c.tile_key,
+                c.buildable_type,
+                c.height_type,
+                c.passable_mask,
+                c.yin_yang,
+                tuple(sorted((c.blackboard or {}).items())),
+            )
+            for row in stage.tile_grid
+            for c in row
+        ),
+        tuple(
+            (d.device_id, d.alias, d.row, d.col, d.direction, d.level, d.hidden, d.is_card)
+            for d in stage.predefined_devices
+        ),
+    )
+    if use_cache and (not schedule_was_provided) and stage_sig in _COMPILED_STAGE_CACHE:
+        return _COMPILED_STAGE_CACHE[stage_sig]
 
     if schedule is None:
         if level_json is None and stage_repo is not None:
@@ -569,8 +595,8 @@ def compile_stage_native(
         "stage_ref_threat": stage_ref_threat,
     }
     compiled = _native.CompiledStage.from_json(json.dumps(stage_payload, ensure_ascii=False))
-    if use_cache and schedule is not None:
-        _COMPILED_STAGE_CACHE[cache_key] = (compiled, schedule, runes)
+    if use_cache and (not schedule_was_provided):
+        _COMPILED_STAGE_CACHE[stage_sig] = (compiled, schedule, runes)
     return compiled, schedule, runes
 
 
@@ -622,6 +648,8 @@ def _serialize_auto_spawn(u: _AllyUnit) -> dict[str, Any] | None:
 
 
 def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool = False) -> dict[str, Any]:
+    from src.core.ranges import get_loadout_range_offsets, resolve_token_deploy_spec
+
     a_icon_id = u.hint.loadout.operator.char_id
     if u.is_token:
         tok_m = next(
@@ -630,6 +658,11 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         )
         if tok_m is not None:
             a_icon_id = tok_m.token_id
+        tok_spec = resolve_token_deploy_spec(u.hint.loadout)
+        b_offs = tok_spec.range_offsets if tok_spec is not None else ((0, 0),)
+        s_offs = b_offs
+    else:
+        b_offs, s_offs, _, _ = get_loadout_range_offsets(u.hint.loadout)
     rm_label = ""
     rm_icon = ""
     if u.auto_spawn_spec is not None and u.auto_spawn_spec.trigger == "RETURN_MARKER":
@@ -672,6 +705,7 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "is_pure_heal": bool(u.is_pure_heal),
         "is_hybrid_heal": bool(u.is_hybrid_heal),
         "is_ranged": bool(u.is_ranged),
+        "can_high_ground_melee": bool(u.hint.loadout.features.get("high_ground_melee", 0.0) >= 0.5),
         "ground_only": bool(u.ground_only),
         "air_priority": bool(u.air_priority),
         "can_stealth_reveal": bool(u.can_stealth_reveal),
@@ -689,6 +723,8 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "trap_stock": int(u.trap_stock),
         "base_cells": [[int(r), int(c)] for (r, c) in u.base_cells],
         "skill_cells": [[int(r), int(c)] for (r, c) in u.skill_cells],
+        "base_range_offsets": [[int(ro), int(co)] for (ro, co) in b_offs],
+        "skill_range_offsets": [[int(ro), int(co)] for (ro, co) in s_offs],
         "is_ammo_skill": bool(u.is_ammo_skill),
         "ammo_max": int(u.ammo_max),
         "dp_on_hit": float(u.dp_on_hit),
@@ -1200,6 +1236,9 @@ def _native_res_to_battle_sim_result(
                             is_arts=bool(b["is_arts"]),
                             actor=str(b["actor"]),
                             shape=str(b.get("shape") or "circle"),
+                            id=int(b.get("id", 0)),
+                            progress=float(b.get("progress", 0.0)),
+                            dur=float(b.get("dur", 0.8)),
                         )
                         for b in fr.get("blasts") or ()
                     ),

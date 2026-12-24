@@ -1105,6 +1105,7 @@ pub struct AllySpec {
     pub is_pure_heal: bool,
     pub is_hybrid_heal: bool,
     pub is_ranged: bool,
+    pub can_high_ground_melee: bool,
     pub ground_only: bool,
     pub air_priority: bool,
     pub can_stealth_reveal: bool,
@@ -1122,6 +1123,8 @@ pub struct AllySpec {
     pub trap_stock: i32,
     pub base_cells: Vec<(i32, i32)>,
     pub skill_cells: Vec<(i32, i32)>,
+    pub base_range_offsets: Vec<(i32, i32)>,
+    pub skill_range_offsets: Vec<(i32, i32)>,
     pub is_ammo_skill: bool,
     pub ammo_max: i32,
     pub dp_on_hit: f64,
@@ -1414,6 +1417,7 @@ impl AllySpec {
             is_pure_heal: jb(v, "is_pure_heal", false),
             is_hybrid_heal: jb(v, "is_hybrid_heal", false),
             is_ranged: jb(v, "is_ranged", false),
+            can_high_ground_melee: jb(v, "can_high_ground_melee", false),
             ground_only: jb(v, "ground_only", false),
             air_priority: jb(v, "air_priority", false),
             can_stealth_reveal: jb(v, "can_stealth_reveal", false),
@@ -1431,6 +1435,8 @@ impl AllySpec {
             trap_stock: ji(v, "trap_stock", 0),
             base_cells: parse_cells(v, "base_cells"),
             skill_cells: parse_cells(v, "skill_cells"),
+            base_range_offsets: parse_cells(v, "base_range_offsets"),
+            skill_range_offsets: parse_cells(v, "skill_range_offsets"),
             is_ammo_skill: jb(v, "is_ammo_skill", false),
             ammo_max: ji(v, "ammo_max", 0),
             dp_on_hit: jf(v, "dp_on_hit", 0.0),
@@ -1771,12 +1777,15 @@ pub struct SimFrameAllyOut {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SimFrameBlastOut {
+    pub id: u32,
     pub col: f64,
     pub row: f64,
     pub radius: f64,
     pub is_arts: bool,
     pub actor: String,
     pub shape: &'static str,
+    pub progress: f64,
+    pub dur: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2211,6 +2220,12 @@ pub fn materialize_gene_episode(
             }
         }
 
+        a.base_range_offsets = tmpl.base_offsets.clone();
+        a.skill_range_offsets = if tmpl.skill_offsets.is_empty() {
+            tmpl.base_offsets.clone()
+        } else {
+            tmpl.skill_offsets.clone()
+        };
         // Project exact rotated attack & skill ranges from template offsets
         a.base_cells = project_range_to_grid(
             a.row,

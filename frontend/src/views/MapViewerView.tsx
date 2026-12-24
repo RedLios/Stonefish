@@ -703,14 +703,22 @@ export const MapViewerView: React.FC<Props> = ({
         return;
       }
       const blastCells: [number, number][] = [];
-      for (let dr = -1; dr <= 1; dr++) {
-        for (let dc = -1; dc <= 1; dc++) {
+      if (stageCard.device_id === "trap_018_bomb") {
+        for (const [dr, dc] of [
+          [0, 0],
+          [-1, 0],
+          [1, 0],
+          [0, -1],
+          [0, 1],
+        ]) {
           const nr = row + dr;
           const nc = col + dc;
           if (detail && nr >= 0 && nr < detail.rows && nc >= 0 && nc < detail.cols) {
             blastCells.push([nr, nc]);
           }
         }
+      } else {
+        blastCells.push([row, col]);
       }
       const mineHint: PlacementHint = {
         char_id: stageCard.device_id,

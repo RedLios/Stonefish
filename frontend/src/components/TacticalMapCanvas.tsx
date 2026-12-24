@@ -1808,15 +1808,54 @@ function interpolateSimFrames(f0: SimFrame, f1: SimFrame | null, rawAlpha: numbe
     }
   }
 
-  // 4) Gently expand circular shockwaves; keep tile-locked (diamond/square) blast extents fixed
-  const blasts: SimFrameBlast[] = (f0.blasts || []).map((b) =>
-    b.shape === "diamond" || b.shape === "square"
-      ? { ...b }
-      : {
-          ...b,
-          radius: b.radius * (0.90 + 0.16 * alpha),
+  // 4) Track each blast across keyframes by id so its expand/fade plays ONCE (never replays per keyframe)
+  const b0List = f0.blasts || [];
+  const b1List = f1.blasts || [];
+  const b1ById = new Map<number, SimFrameBlast>();
+  const b0Ids = new Set<number>();
+  for (const b1 of b1List) {
+    if (typeof b1.id === "number" && b1.id > 0) b1ById.set(b1.id, b1);
+  }
+  const blasts: SimFrameBlast[] = [];
+  for (const b0 of b0List) {
+    const bid = typeof b0.id === "number" && b0.id > 0 ? b0.id : 0;
+    if (bid > 0) {
+      b0Ids.add(bid);
+      const b1 = b1ById.get(bid);
+      const p0 = typeof b0.progress === "number" ? b0.progress : 0;
+      if (b1 && typeof b1.progress === "number") {
+        blasts.push({
+          ...b0,
+          progress: lerpNum(p0, b1.progress, alpha),
+        });
+      } else {
+        const dur = Math.max(0.15, b0.dur || 0.75);
+        const nextProg = p0 + (alpha * dtSpan) / dur;
+        if (nextProg <= 1.0) {
+          blasts.push({
+            ...b0,
+            progress: Math.max(0, Math.min(1, nextProg)),
+          });
         }
-  );
+      }
+    } else {
+      // Legacy blasts without id: keep radius steady instead of re-expanding on every keyframe
+      blasts.push({ ...b0 });
+    }
+  }
+  for (const b1 of b1List) {
+    const bid = typeof b1.id === "number" && b1.id > 0 ? b1.id : 0;
+    if (bid <= 0 || b0Ids.has(bid)) continue;
+    const dur = Math.max(0.15, b1.dur || 0.75);
+    const p1 = typeof b1.progress === "number" ? b1.progress : 0;
+    const estProg = p1 - ((1 - alpha) * dtSpan) / dur;
+    if (estProg >= 0.0 && estProg <= 1.0) {
+      blasts.push({
+        ...b1,
+        progress: Math.max(0, Math.min(1, estProg)),
+      });
+    }
+  }
 
   return {
     time_sec: lerpNum(f0.time_sec, f1.time_sec, alpha),
@@ -2554,19 +2593,25 @@ function drawLiveBattleLayer(
   }
 
   // 4) Live blast / shockwave / spear strike rings (tile-grid for diamond/square, projected circle otherwise)
-  const minBlastRadTiles = 18 / Math.max(1, cam.approxCellPx);
+  const minBlastRadTiles = Math.min(0.22, 10 / Math.max(1, cam.approxCellPx));
   for (const b of simFrame.blasts || []) {
+    const hasProg = typeof b.progress === "number";
+    const prog = hasProg ? Math.max(0, Math.min(1, b.progress!)) : 0.45;
+    const fade = hasProg ? (prog < 0.25 ? 1.0 : Math.max(0, 1 - (prog - 0.25) / 0.75)) : 1.0;
+    if (fade <= 0.01) continue;
+
     const shape = b.shape || "circle";
     const fillStyle = b.is_arts ? "rgba(168,85,247,0.22)" : "rgba(251,146,60,0.25)";
     const strokeStyle = b.is_arts ? "#c084fc" : "#fb923c";
     ctx.save();
+    ctx.globalAlpha = fade;
     ctx.fillStyle = fillStyle;
     ctx.strokeStyle = strokeStyle;
 
     if (shape === "diamond" || shape === "square") {
       const cr = Math.round(b.row);
       const cc = Math.round(b.col);
-      const span = Math.max(1, Math.round(b.radius));
+      const span = Math.max(0, Math.round(b.radius));
       let topY = Infinity;
       ctx.lineWidth = 1.6;
       for (let dr = -span; dr <= span; dr++) {
@@ -2598,7 +2643,10 @@ function drawLiveBattleLayer(
       const ir = Math.max(0, Math.min(cam.rows - 1, Math.round(b.row)));
       const ic = Math.max(0, Math.min(cam.cols - 1, Math.round(b.col)));
       const bz = (elevCache.get(`${ir},${ic}`) || 0) + 0.08;
-      const radTiles = Math.max(minBlastRadTiles, b.radius);
+      const expandT = Math.min(1, prog / 0.45);
+      const ease = 1 - Math.pow(1 - expandT, 3);
+      const radScale = hasProg ? 0.50 + 0.50 * ease : 1.0;
+      const radTiles = Math.max(minBlastRadTiles, b.radius * radScale);
       const bp = cam.tilePt(b.col + 0.5, b.row + 0.5, bz);
       const topY = traceGroundCircle(ctx, cam, b.col + 0.5, b.row + 0.5, bz, radTiles, 40);
       ctx.lineWidth = 2.2;

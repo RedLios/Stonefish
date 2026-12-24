@@ -141,6 +141,19 @@ def test_heavy_entries_smoke():
     stages = sorted({r.stage_id for r in records})
     if len(stages) < 2:
         pytest.skip("real clear records unavailable")
+    # Cap smoke sample size so local gitignored bulk shards (e.g. zoot_plus.jsonl) do not stall pytest for minutes.
+    if len(records) > 120:
+        sampled = []
+        per_stage: dict[str, int] = {}
+        for r in records:
+            cnt = per_stage.get(r.stage_id, 0)
+            if cnt < 40 and (r.stage_id in per_stage or len(per_stage) < 3):
+                sampled.append(r)
+                per_stage[r.stage_id] = cnt + 1
+            if len(sampled) >= 120:
+                break
+        if len(per_stage) >= 2:
+            records = sampled
     train, test = stage_folds(records)[0]
     sm = SimplexOutcomeModel(epochs=2)
     sm.fit(train)

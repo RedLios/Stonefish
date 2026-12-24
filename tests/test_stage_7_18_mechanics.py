@@ -249,3 +249,125 @@ def test_api_7_18_token_cards_and_mine_sim(api_svc):
     assert sim_res["frames"]
     assert "blasts" in sim_res["frames"][0]
     assert any(ev["kind"] == "DEPLOY" and ev["actor"] == "방해지뢰" for ev in sim_res["events"])
+
+
+def test_7_18_patriot_spear_ignores_ground_only_units(stage_repo, stage_7_18, api_svc):
+    """Patriot Phase 2 spear (`throwspear[Rage]`) must NEVER target ground/melee-tile units."""
+    from src.sim.native_bridge import is_native_sim_available, simulate_stage_battle_native
+
+    lvl = stage_repo.load_level_json_for_stage(stage_7_18.stage_id)
+    used_rc: set[tuple[int, int]] = set()
+    hints = []
+    # Ground-only squad capable of pushing Patriot into Phase 2 without deploying any highland unit.
+    ground_specs = [
+        ("char_151_myrtle#S1", (2, 1), 0),
+        ("char_017_huang#S2", (6, 1), 0),
+        ("char_202_demkni#S1", (6, 2), 0),
+        ("char_4064_mlynar#S3", (4, 5), 0),
+        ("char_350_surtr#S3", (6, 5), 0),
+        ("char_1014_nearl2#S3", (5, 5), 0),
+        ("char_172_svrash#S3", (3, 5), 1),
+        ("char_1028_texas2#S3", (4, 3), 0),
+    ]
+    for spec, (r, c), d in ground_specs:
+        assert stage_7_18.tile_grid[r][c].height_type != "HIGHLAND"
+        assert stage_7_18.tile_grid[r][c].buildable_type in ("MELEE", "ALL")
+        lo = api_svc._resolve_loadout_spec(spec)
+        used_rc.add((r, c))
+        hints.append(create_manual_placement_hint(stage_7_18, lo, r, c, d))
+
+    for r, c in [(1, 10), (1, 9), (1, 8), (1, 7), (2, 7), (3, 7), (4, 7), (5, 7), (6, 7), (6, 6)]:
+        if (r, c) not in used_rc and stage_7_18.tile_grid[r][c].buildable_type in ("MELEE", "ALL"):
+            hints.append(make_stage_card_hint("trap_012_mine", r, c))
+            used_rc.add((r, c))
+
+    py_res = simulate_stage_battle(
+        stage_7_18,
+        hints,
+        level_json=lvl,
+        respect_input_order=True,
+        snapshot_interval=999.0,
+        use_native=False,
+    )
+    runs = [("python", py_res)]
+    if is_native_sim_available():
+        runs.append(
+            (
+                "rust",
+                simulate_stage_battle_native(
+                    stage_7_18,
+                    hints,
+                    level_json=lvl,
+                    respect_input_order=True,
+                    record_events=True,
+                ),
+            )
+        )
+    for label, res in runs:
+        revive_evs = [ev for ev in res.events if ev.kind == "REVIVE" and "패트리어트" in ev.actor]
+        spear_evs = [ev for ev in res.events if ev.kind == "SKILL" and "창던지기" in ev.detail]
+        assert len(revive_evs) >= 1, f"[{label}] Patriot should enter Phase 2 revive"
+        assert len(spear_evs) == 0, f"[{label}] Spear must NOT target ground-only units: {spear_evs}"
+
+
+def test_7_18_mine_blast_display_and_radius(stage_repo, stage_7_18):
+    """`trap_012_mine` uses single-tile range preview, a 0.55-tile circular blast, and monotonic single-play progress."""
+    from src.api.api_serializers import serialize_sim_result
+    from src.sim.native_bridge import is_native_sim_available, simulate_stage_battle_native
+
+    mine_hint = make_stage_card_hint("trap_012_mine", 4, 4)
+    assert mine_hint.base_range_cells == ((4, 4),)
+    assert mine_hint.skill_range_cells == ((4, 4),)
+
+    bomb_hint = make_stage_card_hint("trap_018_bomb", 4, 4)
+    assert set(bomb_hint.skill_range_cells) == {(4, 4), (3, 4), (5, 4), (4, 3), (4, 5)}
+
+    lvl = stage_repo.load_level_json_for_stage(stage_7_18.stage_id)
+    hints = [make_stage_card_hint("trap_012_mine", 1, 10), make_stage_card_hint("trap_012_mine", 6, 7)]
+
+    py_res = simulate_stage_battle(
+        stage_7_18,
+        hints,
+        level_json=lvl,
+        snapshot_interval=0.25,
+        use_native=False,
+    )
+    runs = [("python", py_res)]
+    if is_native_sim_available():
+        runs.append(
+            (
+                "rust",
+                simulate_stage_battle_native(
+                    stage_7_18,
+                    hints,
+                    level_json=lvl,
+                    snapshot_interval=0.25,
+                    record_events=True,
+                ),
+            )
+        )
+    for label, res in runs:
+        by_id: dict[int, list[float]] = {}
+        mine_blasts = []
+        for fr in res.frames:
+            for b in fr.blasts:
+                if b.actor == "방해지뢰":
+                    mine_blasts.append(b)
+                    by_id.setdefault(b.id, []).append(b.progress)
+        assert len(mine_blasts) >= 2, f"[{label}] Expected multi-frame mine blast snapshots"
+        for b in mine_blasts:
+            assert b.shape == "circle", f"[{label}] Expected circle blast for mine, got {b.shape}"
+            assert b.radius == pytest.approx(0.55), f"[{label}] Expected 0.55 radius, got {b.radius}"
+            assert b.id > 0, f"[{label}] Blast must have stable positive id"
+            assert b.dur > 0.0, f"[{label}] Blast must report positive dur"
+            assert 0.0 <= b.progress <= 1.0
+        for bid, progs in by_id.items():
+            assert len(progs) >= 2, f"[{label}] Mine blast #{bid} should span >=2 snapshots at 0.25s"
+            assert all(progs[i] < progs[i + 1] for i in range(len(progs) - 1)), (
+                f"[{label}] Blast #{bid} progress must strictly increase without resetting: {progs}"
+            )
+        ser = serialize_sim_result(res)
+        ser_blasts = [b for fr in ser["frames"] for b in fr["blasts"] if b["actor"] == "방해지뢰"]
+        assert ser_blasts and all(
+            b["id"] > 0 and b["dur"] > 0 and 0.0 <= b["progress"] <= 1.0 for b in ser_blasts
+        )

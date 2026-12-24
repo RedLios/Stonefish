@@ -108,12 +108,15 @@ def serialize_sim_result(res: Any, *, max_frames: int = 640, max_events: int = 5
                 ],
                 "blasts": [
                     {
+                        "id": int(getattr(b, "id", 0)),
                         "col": round(float(b.col), 2),
                         "row": round(float(b.row), 2),
                         "radius": round(float(b.radius), 2),
                         "is_arts": bool(b.is_arts),
                         "actor": b.actor,
                         "shape": str(getattr(b, "shape", "circle") or "circle"),
+                        "progress": round(float(getattr(b, "progress", 0.0)), 3),
+                        "dur": round(float(getattr(b, "dur", 0.8)), 2),
                     }
                     for b in fr.blasts
                 ],

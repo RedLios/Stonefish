@@ -374,6 +374,7 @@ pub struct EnemyState {
     pub shift_is_pull: bool,
     pub shift_rem_dist: f64,
     pub shift_wall_stun_sec: f64,
+    pub shift_source_uid: i32,
     pub pit_killed: bool,
     pub move_true_dmg_per_tile: f64,
     pub move_true_dmg_left: f64,
@@ -579,10 +580,24 @@ pub struct SimWorld {
     stealth_reveal: GridMask,
     buffs: TickBuffs,
     pub events: Vec<SimEventOut>,
-    pub active_blasts: Vec<(f64, SimFrameBlastOut)>,
+    active_blasts: Vec<ActiveBlast>,
+    next_blast_id: u32,
     active_projectiles: Vec<ActiveProjectile>,
     next_proj_id: u32,
     pub frames: Vec<SimFrameOut>,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveBlast {
+    id: u32,
+    start_t: f64,
+    dur: f64,
+    col: f64,
+    row: f64,
+    radius: f64,
+    is_arts: bool,
+    actor: String,
+    shape: &'static str,
 }
 
 #[derive(Clone, Debug)]
@@ -794,6 +809,7 @@ impl SimWorld {
             buffs,
             events: Vec::new(),
             active_blasts: Vec::new(),
+            next_blast_id: 1,
             active_projectiles: Vec::new(),
             next_proj_id: 1,
             frames: Vec::new(),
@@ -1083,6 +1099,36 @@ impl SimWorld {
             to_z,
             kind,
             skill_boost,
+        });
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn emit_blast(
+        &mut self,
+        col: f64,
+        row: f64,
+        radius: f64,
+        is_arts: bool,
+        actor: String,
+        shape: &'static str,
+        dur: f64,
+    ) {
+        if !self.record_frames || self.active_blasts.len() >= 64 {
+            return;
+        }
+        let bid = self.next_blast_id;
+        self.next_blast_id = self.next_blast_id.wrapping_add(1).max(1);
+        self.active_blasts.push(ActiveBlast {
+            id: bid,
+            start_t: self.t,
+            dur: dur.max(0.15),
+            col,
+            row,
+            radius,
+            is_arts,
+            actor,
+            shape,
         });
     }
 
@@ -1639,6 +1685,17 @@ impl SimWorld {
                         self.enemies[eid].blocked_by_uid = -1;
                     }
                 }
+                if self.record_events && self.events.len() < 80 {
+                    let a = &self.allies[uid];
+                    self.events.push(SimEventOut {
+                        time_sec: (self.t * 10.0).round() / 10.0,
+                        kind: "SKILL".to_string(),
+                        actor: a.spec.label.clone(),
+                        col: a.col,
+                        row: a.row,
+                        detail: "대체 인형 전환 (20s)".to_string(),
+                    });
+                }
             } else if self.allies[uid].spec.talent_revive_once && !self.allies[uid].revived_second_life {
                 self.allies[uid].revived_second_life = true;
                 self.allies[uid].max_hp =
@@ -1863,6 +1920,7 @@ impl SimWorld {
                     return;
                 }
                 e.shift_is_pull = true;
+                e.shift_source_uid = caster_uid as i32;
                 e.shift_vx = ux * pull_spd;
                 e.shift_vy = uy * pull_spd;
                 e.shift_rem_dist = rem_d;
@@ -1893,9 +1951,11 @@ impl SimWorld {
                     }
                     e.shift_vx = nvx;
                     e.shift_vy = nvy;
+                    e.shift_source_uid = caster_uid as i32;
                     e.unbalance_left = e.unbalance_left.max(nspd / SHIFT_FRICTION_ACCEL);
                 } else {
                     e.shift_is_pull = false;
+                    e.shift_source_uid = caster_uid as i32;
                     e.shift_vx = ux * p_v0;
                     e.shift_vy = uy * p_v0;
                     e.shift_rem_dist = 0.0;
@@ -2007,6 +2067,7 @@ impl SimWorld {
             shift_is_pull: false,
             shift_rem_dist: 0.0,
             shift_wall_stun_sec: 0.0,
+            shift_source_uid: -1,
             pit_killed: false,
             move_true_dmg_per_tile: 0.0,
             move_true_dmg_left: 0.0,
@@ -2054,6 +2115,19 @@ impl SimWorld {
             no_revive: false,
             no_summon: false,
         });
+        if !is_child && self.record_events && self.events.len() < 80 {
+            let sp_ref = &self.stage.enemy_specs[spec_idx];
+            if sp_ref.level_type == LevelType::Boss {
+                self.events.push(SimEventOut {
+                    time_sec: (self.t * 10.0).round() / 10.0,
+                    kind: "BOSS_SPAWN".to_string(),
+                    actor: sp_ref.name.clone(),
+                    col: col as i32,
+                    row: row as i32,
+                    detail: "보스 출현".to_string(),
+                });
+            }
+        }
         eid
     }
 
@@ -2703,13 +2777,23 @@ impl SimWorld {
             } else {
                 "DEPLOY"
             };
+            let tag = if is_token {
+                "소환 배치".to_string()
+            } else {
+                format!("#{dep_ord} 배치")
+            };
+            let cost_txt = if req_cost <= 0.0 {
+                "DP 0".to_string()
+            } else {
+                format!("DP -{req_cost:.0}")
+            };
             self.events.push(SimEventOut {
                 time_sec: (self.t * 10.0).round() / 10.0,
                 kind: kind.to_string(),
                 actor: u.spec.label.clone(),
                 col: u.col,
                 row: u.row,
-                detail: format!("#{dep_ord} 배치 (DP -{req_cost:.0})"),
+                detail: format!("{tag} ({cost_txt})"),
             });
         }
         let dep_spawn_cnt = self.allies[uid]
@@ -3022,17 +3106,15 @@ impl SimWorld {
         if self.record_frames {
             let label_b = self.allies[uid].spec.label.clone();
             let rad_b = self.allies[uid].spec.anchor_impact_radius;
-            self.active_blasts.push((
-                self.t + 1.0,
-                SimFrameBlastOut {
-                    col: land_c as f64,
-                    row: land_r as f64,
-                    radius: (rad_b * 100.0).round() / 100.0,
-                    is_arts: false,
-                    actor: label_b,
-                    shape: "circle",
-                },
-            ));
+            self.emit_blast(
+                land_c as f64,
+                land_r as f64,
+                (rad_b * 100.0).round() / 100.0,
+                false,
+                label_b,
+                "circle",
+                1.0,
+            );
         }
 
         if self.record_events && self.events.len() < 80 {
@@ -4686,6 +4768,507 @@ impl SimWorld {
                 }
             }
         }
+
+        // (D) Smart Deploy-Cap & DP-Funding Tactical Retreat
+        for _ in 0..n {
+            let waiting_uid = match self.next_waiting_unit() {
+                Some(wu) if !self.allies[wu].spec.is_token => wu,
+                _ => break,
+            };
+            let w_uses_lim = self.allies[waiting_uid].spec.uses_deploy_limit;
+            let need_slot = w_uses_lim && (self.active_deploy_used() >= self.stage.char_limit);
+            let w_cost = self.allies[waiting_uid].current_deploy_cost();
+            let need_dp = self.dp < w_cost;
+            if !need_slot && !need_dp {
+                break;
+            }
+            let inc_urg = if need_slot {
+                self.incoming_urgency_score(waiting_uid)
+            } else {
+                0.0
+            };
+            let w_label = self.allies[waiting_uid].spec.label.clone();
+            let w_base_block = self.allies[waiting_uid].spec.base_block;
+            let mut best_cand: Option<(i32, f64, usize, String, bool)> = None;
+            for uid in 0..n {
+                let (deployed, is_trap, is_token, policy, pre_dep, on_field, blk_empty, refund, refund_ratio, a_r, a_c, a_blk, dep_at) = {
+                    let a = &self.allies[uid];
+                    (
+                        a.deployed,
+                        a.spec.is_trap,
+                        a.spec.is_token,
+                        a.spec.retreat_policy,
+                        a.spec.pre_deployed,
+                        self.t - a.deployed_at_sec,
+                        a.blocked_enemy_ids.is_empty(),
+                        a.retreat_refund_dp(),
+                        a.spec.retreat_refund_ratio,
+                        a.row,
+                        a.col,
+                        a.spec.base_block,
+                        a.deployed_at_sec,
+                    )
+                };
+                if !deployed || is_trap || is_token || policy == RetreatPolicy::Keep || pre_dep {
+                    continue;
+                }
+                let lane_done = on_field >= 4.0 && blk_empty && self.is_unit_lane_finished(uid);
+                let cand: Option<(i32, f64, usize, String, bool)> = if lane_done {
+                    Some((0, -refund, uid, "담당 라인 종료 · DP 환급".to_string(), true))
+                } else if policy == RetreatPolicy::SwapOut && on_field >= 10.0 {
+                    if need_slot || (blk_empty && (self.dp + refund >= w_cost || refund >= 5.0)) {
+                        let why = if need_slot {
+                            format!("배치상한 교대 ({w_label} 투입)")
+                        } else {
+                            "코스트 확보 교대".to_string()
+                        };
+                        Some((1, dep_at, uid, why, false))
+                    } else {
+                        None
+                    }
+                } else if need_slot && on_field >= 8.0 && (self.dp + refund >= w_cost) {
+                    let nec_sc = self.deployed_necessity_score(uid, waiting_uid);
+                    if inc_urg > nec_sc + 18.0 {
+                        Some((2, nec_sc, uid, format!("배치상한 교대 · 최소 필요도 ({w_label} 투입)"), false))
+                    } else {
+                        None
+                    }
+                } else if need_dp
+                    && policy == RetreatPolicy::Auto
+                    && refund_ratio >= 0.95
+                    && on_field >= 10.0
+                    && blk_empty
+                    && (self.dp + refund >= w_cost)
+                    && w_base_block >= a_blk
+                {
+                    let near_threat = self.live_eids.iter().any(|&eid| {
+                        let e = &self.enemies[eid];
+                        e.alive && !e.invisible && (e.col - a_c as f64).hypot(e.row - a_r as f64) <= 2.2
+                    });
+                    if !near_threat {
+                        Some((3, dep_at, uid, "킬뱅 DP 전액 환급".to_string(), false))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(c) = cand {
+                    let better = match &best_cand {
+                        None => true,
+                        Some(b) => (c.0 < b.0) || (c.0 == b.0 && c.1 < b.1),
+                    };
+                    if better {
+                        best_cand = Some(c);
+                    }
+                }
+            }
+            if let Some((_, _, chosen_uid, r_why, retire_flag)) = best_cand {
+                self.dismiss_unit(chosen_uid, true, &r_why);
+                if retire_flag {
+                    self.allies[chosen_uid].permanently_retired = true;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    #[inline]
+    fn unit_power_proxy(a: &AllyState) -> f64 {
+        if a.spec.is_pure_heal {
+            a.spec.base_atk * 2.1 + a.max_hp * 0.2
+        } else {
+            a.spec.base_atk * (1.0 + 0.35 * (a.spec.base_block.max(0) as f64)) + a.max_hp * 0.25
+        }
+    }
+
+    fn deployed_necessity_score(&self, a_uid: usize, w_uid: usize) -> f64 {
+        let a = &self.allies[a_uid];
+        let w = &self.allies[w_uid];
+        let on_f = self.t - a.deployed_at_sec;
+        let mut nec = 0.0;
+        if !a.blocked_enemy_ids.is_empty() {
+            nec += 65.0 + 25.0 * (a.blocked_enemy_ids.len() as f64);
+            for &b_id in &a.blocked_enemy_ids {
+                if b_id < self.enemies.len()
+                    && matches!(self.stage.enemy_specs[self.enemies[b_id].spec_idx].level_type, LevelType::Boss | LevelType::Elite)
+                {
+                    nec += 50.0;
+                }
+            }
+        }
+        if a.skill_left > 0.0 || a.ammo_left > 0 {
+            nec += 35.0;
+        }
+        if !a.spec.is_pure_heal {
+            let mut in_rng_cnt = 0usize;
+            let mut has_high = false;
+            for &eid in &self.live_eids {
+                let e = &self.enemies[eid];
+                if e.alive && !e.invisible && self.enemy_in_ally_mask(e, a, &a.base_mask) {
+                    in_rng_cnt += 1;
+                    if matches!(self.stage.enemy_specs[e.spec_idx].level_type, LevelType::Boss | LevelType::Elite) {
+                        has_high = true;
+                    }
+                }
+            }
+            nec += 20.0 * (in_rng_cnt.min(3) as f64);
+            if has_high {
+                nec += 28.0;
+            }
+            if in_rng_cnt == 0 {
+                let routes = self.routes();
+                let mut approaching = false;
+                for &eid in &self.live_eids {
+                    let e = &self.enemies[eid];
+                    if !e.alive {
+                        continue;
+                    }
+                    let stps = &routes[e.route_idx].steps;
+                    let end = (e.step_idx + 6).min(stps.len());
+                    for stp in &stps[e.step_idx..end] {
+                        if a.base_mask.contains(stp.row.round() as i32, stp.col.round() as i32) {
+                            approaching = true;
+                            break;
+                        }
+                    }
+                    if approaching {
+                        break;
+                    }
+                }
+                if approaching {
+                    nec += 14.0;
+                }
+            }
+        } else {
+            let mut cov_cnt = 0usize;
+            let mut inj_cnt = 0usize;
+            let mut cov_melee = false;
+            let mut other_healers = 0usize;
+            for (oi, al) in self.allies.iter().enumerate() {
+                if !al.deployed || al.spec.is_trap {
+                    continue;
+                }
+                if oi != a_uid && al.spec.is_pure_heal {
+                    other_healers += 1;
+                }
+                if !al.spec.cannot_be_healed_by_allies && a.base_mask.contains(al.row, al.col) {
+                    cov_cnt += 1;
+                    if al.hp < al.max_hp * 0.80 {
+                        inj_cnt += 1;
+                    }
+                    if !al.spec.is_ranged {
+                        cov_melee = true;
+                    }
+                }
+            }
+            nec += 10.0 * (cov_cnt.min(4) as f64) + 32.0 * (inj_cnt as f64);
+            if other_healers == 0 && cov_melee {
+                nec += 35.0;
+            }
+        }
+        if a.spec.role_tag == "뱅가드" && a.blocked_enemy_ids.is_empty() && on_f >= 16.0 && (self.t >= 25.0 || self.dp >= 24.0) {
+            nec -= 35.0;
+        }
+        let same_role_others = self
+            .allies
+            .iter()
+            .enumerate()
+            .filter(|(oi, al)| *oi != a_uid && al.deployed && !al.spec.is_trap && !al.spec.is_token && al.spec.role_tag == a.spec.role_tag)
+            .count();
+        if same_role_others >= 1 {
+            nec -= 10.0 * (same_role_others.min(2) as f64);
+        }
+        let a_pw = Self::unit_power_proxy(a);
+        let w_pw = Self::unit_power_proxy(w);
+        if w_pw > a_pw {
+            nec -= (18.0 * (w_pw - a_pw) / w_pw.max(1.0)).min(22.0);
+        }
+        nec -= (on_f * 0.06).min(8.0);
+        nec
+    }
+
+    fn incoming_urgency_score(&self, w_uid: usize) -> f64 {
+        let w = &self.allies[w_uid];
+        let mut urg = if w.deploy_count == 0 { 45.0 } else { 15.0 };
+        let routes = self.routes();
+        let unblocked_urgent = self.live_eids.iter().any(|&eid| {
+            let e = &self.enemies[eid];
+            e.alive && !e.invisible && e.blocked_by_uid < 0 && e.remaining_steps(routes) <= 6.5
+        });
+        let boss_or_elite_live = self.live_eids.iter().any(|&eid| {
+            let e = &self.enemies[eid];
+            e.alive
+                && !e.invisible
+                && matches!(self.stage.enemy_specs[e.spec_idx].level_type, LevelType::Boss | LevelType::Elite)
+        });
+        if unblocked_urgent && !w.spec.is_pure_heal {
+            urg += if w.deploy_count >= 1 { 42.0 } else { 28.0 };
+        }
+        if boss_or_elite_live && (w.spec.is_fast_redeploy || w.spec.on_deploy_aoe_atk_scale > 0.0 || w.spec.base_atk >= 650.0) {
+            urg += 32.0;
+        }
+        if w.spec.is_pure_heal {
+            let unhealed_inj = self.allies.iter().any(|al| {
+                al.deployed
+                    && !al.spec.is_trap
+                    && !al.spec.cannot_be_healed_by_allies
+                    && al.hp < al.max_hp * 0.72
+                    && !self.allies.iter().any(|h| h.deployed && h.spec.is_pure_heal && h.base_mask.contains(al.row, al.col))
+            });
+            if unhealed_inj {
+                urg += 45.0;
+            }
+        }
+        urg
+    }
+
+    fn is_tile_occupied_now(&self, r: i32, c: i32) -> bool {
+        self.allies.iter().any(|a| {
+            a.deployed
+                && !a.spec.is_trap
+                && a.devoured_by_eid < 0
+                && ((a.row == r && a.col == c)
+                    || (a.spec.is_anchor_dash_skill && a.anchor_dashed && a.orig_row == r && a.orig_col == c))
+        })
+    }
+
+    fn select_and_apply_dynamic_redeploy(&mut self, uid: usize) -> bool {
+        let (is_token, is_trap, pre_dep, is_ranged, can_high_m, is_fr, on_dep_aoe, dep_cnt, is_pure_heal, ground_only, air_prio, orig_r, orig_c, orig_dir) = {
+            let u = &self.allies[uid];
+            (
+                u.spec.is_token,
+                u.spec.is_trap,
+                u.spec.pre_deployed,
+                u.spec.is_ranged,
+                u.spec.can_high_ground_melee,
+                u.spec.is_fast_redeploy,
+                u.spec.on_deploy_aoe_atk_scale,
+                u.deploy_count,
+                u.spec.is_pure_heal,
+                u.spec.ground_only,
+                u.spec.air_priority,
+                u.row,
+                u.col,
+                u.direction.rem_euclid(4),
+            )
+        };
+        if is_token || is_trap || pre_dep {
+            return true;
+        }
+        let b_offs = if !self.allies[uid].spec.base_range_offsets.is_empty() {
+            self.allies[uid].spec.base_range_offsets.clone()
+        } else {
+            vec![(0, 0)]
+        };
+        let s_offs = if !self.allies[uid].spec.skill_range_offsets.is_empty() {
+            self.allies[uid].spec.skill_range_offsets.clone()
+        } else {
+            b_offs.clone()
+        };
+        let has_dist_sk = s_offs != b_offs;
+
+        let is_helidrop = is_fr || on_dep_aoe > 0.0;
+        if is_helidrop && dep_cnt >= 1 && self.live_eids.is_empty() {
+            let end_i = (self.next_spawn_idx + 4).min(self.stage.spawns.len());
+            let imminent = self.stage.spawns[self.next_spawn_idx..end_i]
+                .iter()
+                .any(|sp| sp.spawn_time <= self.t + 3.0);
+            if !imminent {
+                return false;
+            }
+        }
+
+        let rows = self.stage.rows;
+        let cols = self.stage.cols;
+        let n_cells = (rows * cols).max(1) as usize;
+        let mut g_heat = vec![0.0_f64; n_cells];
+        let mut a_heat = vec![0.0_f64; n_cells];
+        let mut f_heat = vec![0.0_f64; n_cells];
+        let mut active_heat_cnt = 0usize;
+        let routes = self.routes();
+        for &eid in &self.live_eids {
+            let e = &self.enemies[eid];
+            if !e.alive || e.invisible {
+                continue;
+            }
+            let sp = &self.stage.enemy_specs[e.spec_idx];
+            let mut bw = match sp.level_type {
+                LevelType::Boss => 11.0,
+                LevelType::Elite => 6.0,
+                LevelType::Normal => 2.5,
+            };
+            if e.blocked_by_uid < 0 {
+                bw *= 2.8;
+            }
+            bw *= 1.0 + 3.0 / e.remaining_steps(routes).max(1.0);
+            let hmap = if sp.motion == MotionMode::Fly { &mut a_heat } else { &mut g_heat };
+            let (er_raw, ec_raw) = enemy_tile_rc(e.row, e.col);
+            let er_i = er_raw.clamp(0, rows - 1);
+            let ec_i = ec_raw.clamp(0, cols - 1);
+            let idx0 = (er_i * cols + ec_i) as usize;
+            if hmap[idx0] == 0.0 {
+                active_heat_cnt += 1;
+            }
+            hmap[idx0] += bw;
+            let stps = &routes[e.route_idx].steps;
+            for (off_i, decay) in [(0usize, 0.85), (1, 0.65), (2, 0.45)] {
+                let si = e.step_idx + off_i;
+                if si < stps.len() {
+                    let rr = (stps[si].row.round() as i32).clamp(0, rows - 1);
+                    let cc = (stps[si].col.round() as i32).clamp(0, cols - 1);
+                    let idxh = (rr * cols + cc) as usize;
+                    if hmap[idxh] == 0.0 {
+                        active_heat_cnt += 1;
+                    }
+                    hmap[idxh] = hmap[idxh].max(bw * decay);
+                }
+            }
+        }
+        if active_heat_cnt < 3 {
+            let end_f = (self.next_spawn_idx + 12).min(self.stage.spawns.len());
+            for sp in &self.stage.spawns[self.next_spawn_idx..end_f] {
+                if sp.spawn_time > self.t + 20.0 {
+                    break;
+                }
+                let esp = &self.stage.enemy_specs[sp.enemy_spec_idx];
+                let wf = if matches!(esp.level_type, LevelType::Boss | LevelType::Elite) { 1.6 } else { 0.7 };
+                let rmask = &self.route_masks[sp.route_idx];
+                for rr in 0..rows {
+                    for cc in 0..cols {
+                        if rmask.contains(rr, cc) {
+                            f_heat[(rr * cols + cc) as usize] += wf;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut best: Option<(f64, i32, i32, i32, Vec<(i32, i32)>, Vec<(i32, i32)>)> = None;
+        for rr in 0..rows {
+            for cc in 0..cols {
+                let cell = match self.stage.cell(rr, cc) {
+                    Some(cl) => cl,
+                    None => continue,
+                };
+                if cell.is_forbidden || cell.is_hole || cell.is_wall {
+                    continue;
+                }
+                let legal = if is_ranged {
+                    matches!(cell.buildable, BuildableType::Ranged | BuildableType::All)
+                } else if can_high_m {
+                    matches!(cell.buildable, BuildableType::Melee | BuildableType::Ranged | BuildableType::All)
+                } else {
+                    matches!(cell.buildable, BuildableType::Melee | BuildableType::All)
+                };
+                if !legal || self.is_tile_occupied_now(rr, cc) {
+                    continue;
+                }
+                let mut base_sc = 0.0;
+                if cell.tile_hazard_dps > 0.0 || cell.tile_volcano_dmg > 0.0 {
+                    base_sc -= 3.2;
+                }
+                if cell.tile_def_mult > 1.05 && !is_ranged {
+                    base_sc += 1.4;
+                }
+                if cell.tile_regen_hps > 0.0 || cell.tile_regen_pct_per_sec > 0.0 {
+                    base_sc += 1.1;
+                }
+                if cell.tile_air_atk_mult > 1.05 && air_prio {
+                    base_sc += 1.8;
+                }
+                let here_idx = (rr * cols + cc) as usize;
+                for d_c in 0..4 {
+                    let b_cells = project_range_to_grid(rr, cc, d_c, &b_offs, rows, cols);
+                    let s_cells = if has_dist_sk {
+                        project_range_to_grid(rr, cc, d_c, &s_offs, rows, cols)
+                    } else {
+                        b_cells.clone()
+                    };
+                    let mut sc = base_sc;
+                    if is_pure_heal {
+                        for &(pr, pc) in &b_cells {
+                            if let Some(al) = self.allies.iter().find(|a| a.deployed && !a.spec.is_trap && a.row == pr && a.col == pc && !a.spec.cannot_be_healed_by_allies) {
+                                let hp_r = al.hp / al.max_hp.max(1.0);
+                                sc += if hp_r < 0.75 { 7.5 } else if hp_r < 0.95 { 4.0 } else { 2.0 };
+                                if !al.spec.is_ranged {
+                                    sc += 1.8;
+                                }
+                            }
+                        }
+                    } else if !is_ranged {
+                        sc += g_heat[here_idx] * 4.5 + f_heat[here_idx] * 1.4;
+                        for &(pr, pc) in &b_cells {
+                            let pi = (pr * cols + pc) as usize;
+                            sc += g_heat[pi] * 0.9 + if ground_only { 0.0 } else { a_heat[pi] * 0.6 } + f_heat[pi] * 0.25;
+                        }
+                        if is_helidrop && has_dist_sk {
+                            for &(pr, pc) in &s_cells {
+                                let pi = (pr * cols + pc) as usize;
+                                sc += g_heat[pi] * 0.55 + a_heat[pi] * 0.45;
+                            }
+                        }
+                    } else {
+                        let air_w = if air_prio { 2.6 } else { 1.25 };
+                        for &(pr, pc) in &b_cells {
+                            let pi = (pr * cols + pc) as usize;
+                            sc += g_heat[pi] * 1.4 + a_heat[pi] * air_w + f_heat[pi] * 0.30;
+                        }
+                        if has_dist_sk {
+                            for &(pr, pc) in &s_cells {
+                                let pi = (pr * cols + pc) as usize;
+                                sc += g_heat[pi] * 0.45 + a_heat[pi] * (air_w * 0.4);
+                            }
+                        }
+                    }
+                    if rr == orig_r && cc == orig_c && sc > 0.8 {
+                        sc += 1.5 + if d_c == orig_dir { 0.3 } else { 0.0 };
+                    }
+                    let better = match &best {
+                        None => true,
+                        Some(b) => sc > b.0,
+                    };
+                    if better {
+                        best = Some((sc, rr, cc, d_c, b_cells, s_cells));
+                    }
+                }
+            }
+        }
+        let (best_sc, br, bc, bd, bb_cells, bs_cells) = match best {
+            Some(b) => b,
+            None => return false,
+        };
+        if is_helidrop && dep_cnt >= 1 && best_sc < 1.5 {
+            return false;
+        }
+        if br != orig_r || bc != orig_c || bd != orig_dir {
+            let bm = GridMask::from_cells(rows, cols, &bb_cells);
+            let sm = GridMask::from_cells(rows, cols, &bs_cells);
+            let u = &mut self.allies[uid];
+            u.row = br;
+            u.col = bc;
+            u.direction = bd;
+            u.base_mask = bm;
+            u.skill_mask = sm;
+            if br != orig_r || bc != orig_c {
+                u.relocated_once = true;
+            }
+            if let Some(cell) = self.stage.cell(br, bc) {
+                u.spec.tile_def_mult = cell.tile_def_mult;
+                u.spec.tile_regen_hps = cell.tile_regen_hps;
+                u.spec.tile_regen_pct_per_sec = cell.tile_regen_pct_per_sec;
+                u.spec.tile_hazard_dps = cell.tile_hazard_dps;
+                u.spec.tile_volcano_dmg = cell.tile_volcano_dmg;
+                u.spec.tile_volcano_cd = cell.tile_volcano_cd;
+                u.spec.tile_aspd_bonus = cell.tile_aspd_bonus;
+                u.spec.tile_atk_mult = cell.tile_atk_mult;
+                u.spec.tile_air_atk_mult = cell.tile_air_atk_mult;
+                u.spec.tile_camouflage = cell.tile_camouflage;
+                u.spec.tile_force_bonus = cell.tile_force_bonus;
+            }
+        }
+        true
     }
 
     fn run_heuristic_deployments(&mut self) {
@@ -4772,6 +5355,32 @@ impl SimWorld {
                 if !u_is_token {
                     break;
                 }
+                continue;
+            }
+            let (u_pre_dep, has_redep_spec, reloc_once, cur_r, cur_c) = {
+                let u = &self.allies[uid];
+                (u.spec.pre_deployed, u.spec.redeploy.is_some(), u.relocated_once, u.row, u.col)
+            };
+            let cur_forbidden = self.stage.cell(cur_r, cur_c).map_or(false, |cl| cl.is_forbidden);
+            let cur_occupied = !u_is_trap && self.is_tile_occupied_now(cur_r, cur_c);
+            let explicit_planned_ok = has_redep_spec
+                && reloc_once
+                && u_dep_cnt == 1
+                && !cur_occupied
+                && !cur_forbidden;
+            if !u_is_token && u_dep_cnt == 0 && cur_forbidden {
+                continue;
+            }
+            let need_dyn_tile = !u_is_token
+                && !u_is_trap
+                && !u_pre_dep
+                && !explicit_planned_ok
+                && (u_dep_cnt >= 1 || cur_occupied);
+            if need_dyn_tile {
+                if !self.select_and_apply_dynamic_redeploy(uid) {
+                    continue;
+                }
+            } else if (!u_is_token && cur_forbidden) || cur_occupied {
                 continue;
             }
             self.deploy_unit(uid);
@@ -5040,17 +5649,15 @@ impl SimWorld {
                             }
                         }
                         if self.record_frames {
-                            self.active_blasts.push((
-                                self.t + 0.9,
-                                SimFrameBlastOut {
-                                    col: d_col as f64,
-                                    row: d_row as f64,
-                                    radius: 2.0,
-                                    is_arts: true,
-                                    actor: "오리지늄 제단".to_string(),
-                                    shape: "diamond",
-                                },
-                            ));
+                            self.emit_blast(
+                                d_col as f64,
+                                d_row as f64,
+                                2.0,
+                                true,
+                                "오리지늄 제단".to_string(),
+                                "diamond",
+                                0.9,
+                            );
                         }
                     }
                 }
@@ -5079,27 +5686,36 @@ impl SimWorld {
                         self.devices[di].arm_left = (self.devices[di].arm_left - dt).max(0.0);
                         continue;
                     }
+                    let is_mine = kind == DeviceKind::Mine;
+                    let trig_rad = if is_mine { 0.55 } else { 0.65 };
                     let tripped = live_copy.iter().any(|&eid| {
                         let e = &self.enemies[eid];
                         e.alive
                             && !e.invisible
                             && e.revive_invuln <= 0.0
                             && self.stage.enemy_specs[e.spec_idx].motion != MotionMode::Fly
-                            && (e.col - d_col as f64).hypot(e.row - d_row as f64) <= 0.95
+                            && (e.col - d_col as f64).hypot(e.row - d_row as f64) <= trig_rad
                     });
                     if tripped {
                         self.devices[di].triggered = true;
                         let mut hit_cnt = 0;
                         for &eid in &live_copy {
-                            if self.enemies[eid].alive
-                                && self.enemies[eid].revive_invuln <= 0.0
-                                && (self.enemies[eid].col - d_col as f64).hypot(self.enemies[eid].row - d_row as f64) <= 1.65
-                            {
+                            if !self.enemies[eid].alive || self.enemies[eid].revive_invuln > 0.0 {
+                                continue;
+                            }
+                            let dx = self.enemies[eid].col - d_col as f64;
+                            let dy = self.enemies[eid].row - d_row as f64;
+                            let in_blast = if is_mine {
+                                dx.hypot(dy) <= 0.55
+                            } else {
+                                dx.abs() + dy.abs() <= 1.35
+                            };
+                            if in_blast {
                                 hit_cnt += 1;
                                 // Authentic Arknights: Fragile (+50%) applies to subsequent mine True damage (2000 -> 3000)!
                                 let frag_mult = 1.0 + self.enemies[eid].fragile_pct;
                                 self.damage_enemy(eid, 2000.0 * frag_mult, DamageType::True, None);
-                                if kind == DeviceKind::Mine {
+                                if is_mine {
                                     let em = &mut self.enemies[eid];
                                     em.fragile_pct = em.fragile_pct.max(0.50);
                                     em.fragile_left = em.fragile_left.max(15.0);
@@ -5111,27 +5727,25 @@ impl SimWorld {
                             }
                         }
                         if self.record_frames {
-                            self.active_blasts.push((
-                                self.t + 1.0,
-                                SimFrameBlastOut {
-                                    col: d_col as f64,
-                                    row: d_row as f64,
-                                    radius: 1.0,
-                                    is_arts: true,
-                                    actor: if kind == DeviceKind::Mine {
-                                        "방해지뢰".to_string()
-                                    } else {
-                                        "폭탄".to_string()
-                                    },
-                                    shape: "square",
+                            self.emit_blast(
+                                d_col as f64,
+                                d_row as f64,
+                                if is_mine { 0.55 } else { 1.0 },
+                                false,
+                                if is_mine {
+                                    "방해지뢰".to_string()
+                                } else {
+                                    "폭탄".to_string()
                                 },
-                            ));
+                                if is_mine { "circle" } else { "diamond" },
+                                0.75,
+                            );
                         }
                         if self.record_events && self.events.len() < 80 {
                             self.events.push(SimEventOut {
                                 time_sec: (self.t * 10.0).round() / 10.0,
                                 kind: "MINE".to_string(),
-                                actor: if kind == DeviceKind::Mine {
+                                actor: if is_mine {
                                     "방해지뢰".to_string()
                                 } else {
                                     "폭탄".to_string()
@@ -5271,17 +5885,15 @@ impl SimWorld {
                                 }
                             }
         if self.record_frames {
-            self.active_blasts.push((
-                self.t + 1.0,
-                SimFrameBlastOut {
-                    col: (gc * 100.0).round() / 100.0,
-                    row: (gr * 100.0).round() / 100.0,
-                    radius: 2.35,
-                    is_arts: false,
-                    actor: "런디니움 부성포".to_string(),
-                    shape: "circle",
-                },
-            ));
+            self.emit_blast(
+                (gc * 100.0).round() / 100.0,
+                (gr * 100.0).round() / 100.0,
+                2.35,
+                false,
+                "런디니움 부성포".to_string(),
+                "circle",
+                1.0,
+            );
         }
                         }
                     }
@@ -5473,9 +6085,7 @@ impl SimWorld {
             let radius = spec.death_boom_radius;
             let color = spec.boom_aura.as_ref().and_then(|a| a.yin_yang);
             if self.record_frames {
-                self.active_blasts.push((self.t + 0.9, SimFrameBlastOut {
-                    col, row, radius, is_arts: true, actor: spec.name.clone(), shape: "circle",
-                }));
+                self.emit_blast(col, row, radius, true, spec.name.clone(), "circle", 0.9);
             }
             for i in 0..self.deployed_uids.len() {
                 let uid = self.deployed_uids[i];
@@ -5633,6 +6243,20 @@ impl SimWorld {
                     e.row += (bdy / bseg) * blink_rem;
                     blink_rem = 0.0;
                 }
+            }
+            if self.record_events && self.events.len() < 80 {
+                let en_name = self.stage.enemy_specs[self.enemies[eid].spec_idx].name.clone();
+                let blk_label = self.allies[blk_uid].spec.label.clone();
+                let blk_col = self.allies[blk_uid].col;
+                let blk_row = self.allies[blk_uid].row;
+                self.events.push(SimEventOut {
+                    time_sec: (self.t * 10.0).round() / 10.0,
+                    kind: "BLINK".to_string(),
+                    actor: en_name,
+                    col: blk_col,
+                    row: blk_row,
+                    detail: format!("{blk_label} 저지 돌파 (점멸)"),
+                });
             }
             return true;
         }
@@ -5950,14 +6574,34 @@ impl SimWorld {
                     let nr_s = ny_s.round() as i32;
                     let nc_s = nx_s.round() as i32;
                     if self.stage.is_hole(nr_s, nc_s) {
-                        let e = &mut self.enemies[eid];
-                        e.col = nx_s;
-                        e.row = ny_s;
-                        e.hp = 0.0;
-                        e.pit_killed = true;
-                        e.unbalance_left = 0.0;
-                        e.shift_vx = 0.0;
-                        e.shift_vy = 0.0;
+                        let src_uid = {
+                            let e = &mut self.enemies[eid];
+                            e.col = nx_s;
+                            e.row = ny_s;
+                            e.hp = 0.0;
+                            e.pit_killed = true;
+                            e.unbalance_left = 0.0;
+                            e.shift_vx = 0.0;
+                            e.shift_vy = 0.0;
+                            e.shift_source_uid
+                        };
+                        if self.record_events && self.events.len() < 80 {
+                            let sp_name = self.stage.enemy_specs[self.enemies[eid].spec_idx].name.clone();
+                            let actor = if src_uid >= 0 && (src_uid as usize) < self.allies.len() {
+                                self.allies[src_uid as usize].spec.label.clone()
+                            } else {
+                                sp_name.clone()
+                            };
+                            let mode_kr = if is_pull { "끌어당기기" } else { "밀치기" };
+                            self.events.push(SimEventOut {
+                                time_sec: (self.t * 10.0).round() / 10.0,
+                                kind: "PIT_KILL".to_string(),
+                                actor,
+                                col: nc_s,
+                                row: nr_s,
+                                detail: format!("{sp_name} 강제이동 구멍 낙사 ({mode_kr})"),
+                            });
+                        }
                         fell_in_pit = true;
                         break;
                     }
@@ -6851,17 +7495,15 @@ impl SimWorld {
                     };
                     self.emit_projectile(a_col, a_row, fz, tc, tr, tz, p_kind, p_dur, use_active);
                     if is_splash_shot && (use_active || a_spec.ally_splash_radius >= 1.0) {
-                        self.active_blasts.push((
-                            self.t + 0.36,
-                            SimFrameBlastOut {
-                                col: (tc * 100.0).round() / 100.0,
-                                row: (tr * 100.0).round() / 100.0,
-                                radius: a_spec.ally_splash_radius.clamp(0.7, 2.2),
-                                is_arts: cur_dmg_t == DamageType::Arts,
-                                actor: String::new(),
-                                shape: "circle",
-                            },
-                        ));
+                        self.emit_blast(
+                            (tc * 100.0).round() / 100.0,
+                            (tr * 100.0).round() / 100.0,
+                            a_spec.ally_splash_radius.clamp(0.7, 2.2),
+                            cur_dmg_t == DamageType::Arts,
+                            String::new(),
+                            "circle",
+                            0.36,
+                        );
                     }
                 }
             }
@@ -7591,27 +8233,24 @@ impl SimWorld {
                     if self.enemies[eid].power_skill_cd <= 0.0 {
                         let p_tgt = match sp.power_skill_target_mode {
                             PowerTargetMode::FarthestRanged => {
-                                let pcands: Vec<usize> = dep_copy
-                                    .iter()
-                                    .copied()
-                                    .filter(|&auid| !self.allies[auid].spec.is_trap && !self.allies[auid].is_untargetable_ranged())
-                                    .collect();
-                                let hl: Vec<usize> = pcands
+                                // Patriot Spear Throw strictly targets high-ground (ranged) units only.
+                                dep_copy
                                     .iter()
                                     .copied()
                                     .filter(|&auid| {
-                                        self.stage
-                                            .cell(self.allies[auid].row, self.allies[auid].col)
-                                            .map_or(false, |cl| cl.is_highland || cl.buildable == BuildableType::Ranged)
+                                        !self.allies[auid].spec.is_trap
+                                            && !self.allies[auid].is_untargetable_ranged()
+                                            && self
+                                                .stage
+                                                .cell(self.allies[auid].row, self.allies[auid].col)
+                                                .map_or(false, |cl| cl.is_highland || cl.buildable == BuildableType::Ranged)
                                     })
-                                    .collect();
-                                let pool = if !hl.is_empty() { hl } else { pcands };
-                                pool.into_iter().max_by(|&i, &j| {
-                                    let di = (self.allies[i].col as f64 - ec).hypot(self.allies[i].row as f64 - er);
-                                    let dj = (self.allies[j].col as f64 - ec).hypot(self.allies[j].row as f64 - er);
-                                    di.total_cmp(&dj)
-                                        .then_with(|| self.allies[i].deploy_order.cmp(&self.allies[j].deploy_order))
-                                })
+                                    .max_by(|&i, &j| {
+                                        let di = (self.allies[i].col as f64 - ec).hypot(self.allies[i].row as f64 - er);
+                                        let dj = (self.allies[j].col as f64 - ec).hypot(self.allies[j].row as f64 - er);
+                                        di.total_cmp(&dj)
+                                            .then_with(|| self.allies[i].deploy_order.cmp(&self.allies[j].deploy_order))
+                                    })
                             }
                             PowerTargetMode::Aggro => {
                                 if sp.power_skill_range > 1.0 {
@@ -7668,17 +8307,15 @@ impl SimWorld {
                                     true,
                                 );
                                 if is_spear {
-                                    self.active_blasts.push((
-                                        self.t + 0.65,
-                                        SimFrameBlastOut {
-                                            col: tgt_c,
-                                            row: tgt_r,
-                                            radius: 0.95,
-                                            is_arts: false,
-                                            actor: sp_name.clone(),
-                                            shape: "circle",
-                                        },
-                                    ));
+                                    self.emit_blast(
+                                        tgt_c,
+                                        tgt_r,
+                                        0.95,
+                                        false,
+                                        sp_name.clone(),
+                                        "circle",
+                                        0.65,
+                                    );
                                 }
                             }
                             if is_spear && self.record_events && self.events.len() < 80 {
@@ -7791,17 +8428,15 @@ impl SimWorld {
                         let pc = self.allies[prim].col as f64;
                         let pr = self.allies[prim].row as f64;
                         let e_actor = self.stage.enemy_specs[self.enemies[eid].spec_idx].name.clone();
-                        self.active_blasts.push((
-                            self.t + 0.40,
-                            SimFrameBlastOut {
-                                col: pc,
-                                row: pr,
-                                radius: sp_splash.clamp(0.6, 2.0),
-                                is_arts: e_dmg_t == DamageType::Arts,
-                                actor: e_actor,
-                                shape: "circle",
-                            },
-                        ));
+                        self.emit_blast(
+                            pc,
+                            pr,
+                            sp_splash.clamp(0.6, 2.0),
+                            e_dmg_t == DamageType::Arts,
+                            e_actor,
+                            "circle",
+                            0.40,
+                        );
                     }
                 }
 
@@ -7890,17 +8525,15 @@ impl SimWorld {
                     self.enemies[eid].alive = false;
                     if self.record_frames {
                         let e_actor = self.stage.enemy_specs[self.enemies[eid].spec_idx].name.clone();
-                        self.active_blasts.push((
-                            self.t + 0.9,
-                            SimFrameBlastOut {
-                                col: (self.enemies[eid].col * 100.0).round() / 100.0,
-                                row: (self.enemies[eid].row * 100.0).round() / 100.0,
-                                radius: sd_rad_base,
-                                is_arts: e_dmg_t == DamageType::Arts,
-                                actor: e_actor,
-                                shape: "circle",
-                            },
-                        ));
+                        self.emit_blast(
+                            (self.enemies[eid].col * 100.0).round() / 100.0,
+                            (self.enemies[eid].row * 100.0).round() / 100.0,
+                            sd_rad_base,
+                            e_dmg_t == DamageType::Arts,
+                            e_actor,
+                            "circle",
+                            0.9,
+                        );
                     }
                 } else if is_ranged_shot && rng_rad_sp <= 4.5 {
                     self.enemies[eid].firing_halt_left = (eff_e_bat * 0.65).min(1.35);
@@ -8066,8 +8699,25 @@ impl SimWorld {
             None => (String::new(), 0),
         };
 
-        self.active_blasts.retain(|(exp_t, _)| *exp_t >= cur_t - 1e-6);
-        let cur_blasts: Vec<SimFrameBlastOut> = self.active_blasts.iter().map(|(_, b)| b.clone()).collect();
+        self.active_blasts.retain(|b| cur_t <= b.start_t + b.dur + 1e-6);
+        let cur_blasts: Vec<SimFrameBlastOut> = self
+            .active_blasts
+            .iter()
+            .map(|b| {
+                let prog = ((cur_t - b.start_t) / b.dur).clamp(0.0, 1.0);
+                SimFrameBlastOut {
+                    id: b.id,
+                    col: b.col,
+                    row: b.row,
+                    radius: b.radius,
+                    is_arts: b.is_arts,
+                    actor: b.actor.clone(),
+                    shape: b.shape,
+                    progress: (prog * 1000.0).round() / 1000.0,
+                    dur: (b.dur * 100.0).round() / 100.0,
+                }
+            })
+            .collect();
 
         self.active_projectiles.retain(|p| cur_t <= p.start_t + p.dur + 0.06);
         let cur_projectiles: Vec<SimFrameProjectileOut> = self

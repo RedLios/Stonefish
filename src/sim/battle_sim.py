@@ -1295,11 +1295,20 @@ def make_stage_card_hint(
         )
         lo = build_all_loadouts([op])[0]
         _STAGE_CARD_LOADOUT_CACHE[cid] = lo
-    blast_cells = tuple(
-        (row + dr, col + dc)
-        for dr in (-1, 0, 1)
-        for dc in (-1, 0, 1)
-    )
+    if cid == "trap_012_mine":
+        # Authentic `trap_012_mine` (방해지뢰): rangeId `0-1`, explosion radius 0.55 tiles (its own tile).
+        blast_cells: tuple[tuple[int, int], ...] = ((int(row), int(col)),)
+    elif cid == "trap_018_bomb":
+        # Authentic `trap_018_bomb` (미스터 럼블): rangeId `x-5` (center + 4 cardinal neighbors).
+        blast_cells = (
+            (int(row), int(col)),
+            (int(row) - 1, int(col)),
+            (int(row) + 1, int(col)),
+            (int(row), int(col) - 1),
+            (int(row), int(col) + 1),
+        )
+    else:
+        blast_cells = ((int(row), int(col)),)
     return TilePlacementHint(
         row=int(row),
         col=int(col),
@@ -4225,7 +4234,40 @@ def simulate_stage_battle(
     retreats = 0
     events: list[SimEvent] = []
     frames: list[SimFrameSnapshot] = []
-    active_blasts: list[tuple[float, SimFrameBlast]] = []
+    active_blasts: list[tuple[float, float, SimFrameBlast]] = []
+    next_blast_id = 1
+
+    def _emit_blast(
+        start_t: float,
+        dur: float,
+        col: float,
+        row: float,
+        radius: float,
+        is_arts: bool,
+        actor: str,
+        shape: str = "circle",
+    ) -> None:
+        nonlocal next_blast_id
+        d_clamped = max(0.15, float(dur))
+        bid = next_blast_id
+        next_blast_id += 1
+        active_blasts.append(
+            (
+                float(start_t),
+                float(start_t) + d_clamped,
+                SimFrameBlast(
+                    col=float(col),
+                    row=float(row),
+                    radius=float(radius),
+                    is_arts=bool(is_arts),
+                    actor=str(actor),
+                    shape=str(shape),
+                    id=bid,
+                    progress=0.0,
+                    dur=round(d_clamped, 2),
+                ),
+            )
+        )
     pending_booms: list[tuple[float, _EnemyUnit, tuple[float, float, float], float]] = []
     peak_dp_wait = 0.0
 
@@ -4853,7 +4895,21 @@ def simulate_stage_battle(
                 )
         fr_a = tuple(fr_a_list)
         nxt_u = _next_waiting_unit()
-        cur_blasts = tuple(b for exp_t, b in active_blasts if exp_t >= cur_t - 1e-6)
+        cur_blasts = tuple(
+            SimFrameBlast(
+                col=b.col,
+                row=b.row,
+                radius=b.radius,
+                is_arts=b.is_arts,
+                actor=b.actor,
+                shape=b.shape,
+                id=b.id,
+                progress=round(max(0.0, min(1.0, (cur_t - st_t) / max(0.15, exp_t - st_t))), 3),
+                dur=b.dur,
+            )
+            for st_t, exp_t, b in active_blasts
+            if exp_t >= cur_t - 1e-6
+        )
         cur_cds = tuple(
             sorted(
                 (
@@ -6135,17 +6191,14 @@ def simulate_stage_battle(
                                 _apply_enemy_hp_loss(en_sp, dm_sp * (1.0 + en_sp.fragile_pct))
                             if spec.spawn_stun_sec > 0.0 and not en_sp.spec.stun_immune:
                                 en_sp.stun_left = max(en_sp.stun_left, spec.spawn_stun_sec)
-                    active_blasts.append(
-                        (
-                            cur_t + 0.6,
-                            SimFrameBlast(
-                                col=float(sc),
-                                row=float(sr),
-                                radius=1.25,
-                                is_arts=(spec.spawn_aoe_dmg_type in ("ARTS", "TRUE")),
-                                actor=tok.name,
-                            ),
-                        )
+                    _emit_blast(
+                        cur_t,
+                        0.6,
+                        float(sc),
+                        float(sr),
+                        1.25,
+                        (spec.spawn_aoe_dmg_type in ("ARTS", "TRUE")),
+                        tok.name,
                     )
             return spawned
 
@@ -6734,17 +6787,14 @@ def simulate_stage_battle(
                                 _apply_enemy_hp_loss(en_sp, dm_sp * (1.0 + en_sp.fragile_pct))
                             if spec.spawn_stun_sec > 0.0 and not en_sp.spec.stun_immune:
                                 en_sp.stun_left = max(en_sp.stun_left, spec.spawn_stun_sec)
-                    active_blasts.append(
-                        (
-                            cur_t + 0.6,
-                            SimFrameBlast(
-                                col=float(sc),
-                                row=float(sr),
-                                radius=1.25,
-                                is_arts=(spec.spawn_aoe_dmg_type in ("ARTS", "TRUE")),
-                                actor=tok.name,
-                            ),
-                        )
+                    _emit_blast(
+                        cur_t,
+                        0.6,
+                        float(sc),
+                        float(sr),
+                        1.25,
+                        (spec.spawn_aoe_dmg_type in ("ARTS", "TRUE")),
+                        tok.name,
                     )
             return spawned
 
@@ -7308,17 +7358,14 @@ def simulate_stage_battle(
                                             _award_ally_kill_stacks(a)
                                     if a.anchor_impact_stun_sec > 0.0 and not en_a.spec.stun_immune:
                                         en_a.stun_left = max(en_a.stun_left, a.anchor_impact_stun_sec)
-                            active_blasts.append(
-                                (
-                                    t + 0.8,
-                                    SimFrameBlast(
-                                        col=float(land_c),
-                                        row=float(land_r),
-                                        radius=a.anchor_impact_radius,
-                                        is_arts=False,
-                                        actor=a.label,
-                                    ),
-                                )
+                            _emit_blast(
+                                t,
+                                0.8,
+                                float(land_c),
+                                float(land_r),
+                                a.anchor_impact_radius,
+                                False,
+                                a.label,
                             )
                             # Teleport to landing tile if deployable melee & unoccupied; restrict 25s active range to 1-1 melee!
                             land_cell = stage.tile_grid[land_r][land_c]
@@ -7521,18 +7568,15 @@ def simulate_stage_battle(
                             en_o.altar_enhanced = True
                             if not en_o.spec.altar_immune_and_arts:
                                 _damage_enemy(en_o, ore_dmg, "TRUE")
-                    active_blasts.append(
-                        (
-                            t + 0.8,
-                            SimFrameBlast(
-                                col=float(dev.col),
-                                row=float(dev.row),
-                                radius=2.0,
-                                is_arts=True,
-                                actor="오리지늄 제단",
-                                shape="diamond",
-                            ),
-                        )
+                    _emit_blast(
+                        t,
+                        0.8,
+                        float(dev.col),
+                        float(dev.row),
+                        2.0,
+                        True,
+                        "오리지늄 제단",
+                        "diamond",
                     )
             elif dev.device_id == "trap_007_ballis":
                 dev.cd_left -= dt
@@ -7551,22 +7595,32 @@ def simulate_stage_battle(
                         if on_ray:
                             _apply_damage_to_ally(al_d, b_dmg, "PHYSICAL", cur_t=t)
             elif dev.device_id in ("trap_012_mine", "trap_018_bomb"):
-                # Authentic `trap_012_mine`: arms for 25s after placement; detonates on ground enemy contact -> 2000 TRUE dmg + 15s +50% Fragile!
+                # Authentic `trap_012_mine`: arms for 25s after placement; triggers on its tile (`0-1`),
+                # detonates in a 0.55-tile radius circle -> 2000 TRUE dmg + 15s +50% Fragile!
                 if dev.arm_left > 0.0:
                     dev.arm_left = max(0.0, dev.arm_left - dt)
                     continue
+                is_mine = dev.device_id == "trap_012_mine"
+                trig_rad = 0.55 if is_mine else 0.65
                 if any(
-                    en_m.alive and (not en_m.invisible) and en_m.spec.motion != "FLY"
-                    and math.hypot(en_m.col - dev.col, en_m.row - dev.row) <= 0.95
+                    en_m.alive and (not en_m.invisible) and en_m.revive_invuln <= 0.0 and en_m.spec.motion != "FLY"
+                    and math.hypot(en_m.col - dev.col, en_m.row - dev.row) <= trig_rad
                     for en_m in live_enemies
                 ):
                     dev.triggered = True
                     m_dmg = 2000.0
                     hit_cnt = 0
                     for en_m in live_enemies:
-                        if en_m.alive and math.hypot(en_m.col - dev.col, en_m.row - dev.row) <= 1.65:
+                        if not en_m.alive or en_m.revive_invuln > 0.0:
+                            continue
+                        in_blast = (
+                            math.hypot(en_m.col - dev.col, en_m.row - dev.row) <= 0.55
+                            if is_mine
+                            else (abs(en_m.col - dev.col) + abs(en_m.row - dev.row) <= 1.35)
+                        )
+                        if in_blast:
                             hit_cnt += 1
-                            if dev.device_id == "trap_012_mine":
+                            if is_mine:
                                 en_m.fragile_pct = max(en_m.fragile_pct, 0.50)
                                 en_m.fragile_left = max(en_m.fragile_left, 15.0)
                             else:
@@ -7577,23 +7631,20 @@ def simulate_stage_battle(
                         SimEvent(
                             round(t, 1),
                             "MINE",
-                            "방해지뢰" if dev.device_id == "trap_012_mine" else "폭탄",
+                            "방해지뢰" if is_mine else "폭탄",
                             (dev.col, dev.row),
                             f"폭발 ({hit_cnt}기 · 2000 트루딜 · 15초 취약+50%)",
                         )
                     )
-                    active_blasts.append(
-                        (
-                            t + 0.8,
-                            SimFrameBlast(
-                                col=float(dev.col),
-                                row=float(dev.row),
-                                radius=1.0,
-                                is_arts=False,
-                                actor="방해지뢰" if dev.device_id == "trap_012_mine" else "폭탄",
-                                shape="square",
-                            ),
-                        )
+                    _emit_blast(
+                        t,
+                        0.75,
+                        float(dev.col),
+                        float(dev.row),
+                        0.55 if is_mine else 1.0,
+                        False,
+                        "방해지뢰" if is_mine else "폭탄",
+                        "circle" if is_mine else "diamond",
                     )
             elif dev.device_id == "trap_014_tower":
                 # L-44 Gramophone: ally presence charges tower; once charged fires 1200 Arts bolt or heals allies!
@@ -7870,17 +7921,14 @@ def simulate_stage_battle(
                                         en_tr.stun_left = max(en_tr.stun_left, a.auto_trap_stun_sec)
                                     if a.auto_trap_sluggish_sec > 0.0:
                                         en_tr.sluggish_left = max(en_tr.sluggish_left, a.auto_trap_sluggish_sec)
-                            active_blasts.append(
-                                (
-                                    t + 0.6,
-                                    SimFrameBlast(
-                                        col=float(a.hint.col),
-                                        row=float(a.hint.row),
-                                        radius=1.3,
-                                        is_arts=(a.damage_type == "ARTS"),
-                                        actor=a.label,
-                                    ),
-                                )
+                            _emit_blast(
+                                t,
+                                0.6,
+                                float(a.hint.col),
+                                float(a.hint.row),
+                                1.3,
+                                (a.damage_type == "ARTS"),
+                                a.label,
                             )
                             a.deployed = False
                             a.permanently_retired = True
@@ -8920,7 +8968,7 @@ def simulate_stage_battle(
                         total_enemies += 1
 
         # 8) Enemy actions: periodic summons, healers, bind/burn/AoE/power skills, and standard attacks
-        active_blasts = [(exp_t, b) for exp_t, b in active_blasts if exp_t > t]
+        active_blasts = [(st_t, exp_t, b) for st_t, exp_t, b in active_blasts if exp_t > t]
 
         # Select victims at impact, even when the last enemy has already died.
         if pending_booms:
@@ -8938,7 +8986,7 @@ def simulate_stage_battle(
                     target = grid[row][col].yin_yang
                     index = 0 if color is None or target is None else (1 if color == target else 2)
                     _apply_damage_to_ally(ally, eff_atk * scales[index], "ARTS", attacker=source, cur_t=t)
-                active_blasts.append((t + 0.9, SimFrameBlast(source.col, source.row, radius, True, source.spec.name)))
+                _emit_blast(t, 0.9, source.col, source.row, radius, True, source.spec.name)
             pending_booms = waiting
 
         for e in live_enemies:
@@ -9096,17 +9144,14 @@ def simulate_stage_battle(
                                 al.aspd_debuff_left = max(al.aspd_debuff_left, float(e.spec.skill_aspd_debuff_dur))
                             if e.spec.cold_duration > 0.0 and e.silenced_left <= 0.0:
                                 _apply_cold_to_ally(al, float(e.spec.cold_duration))
-                        active_blasts.append(
-                            (
-                                t + 1.0,
-                                SimFrameBlast(
-                                    col=round(e.col, 2),
-                                    row=round(e.row, 2),
-                                    radius=e.spec.aoe_skill_radius,
-                                    is_arts=(e_dmg_t == "ARTS"),
-                                    actor=e.spec.name,
-                                ),
-                            )
+                        _emit_blast(
+                            t,
+                            1.0,
+                            round(e.col, 2),
+                            round(e.row, 2),
+                            e.spec.aoe_skill_radius,
+                            (e_dmg_t == "ARTS"),
+                            e.spec.name,
                         )
                         e.aoe_skill_cd = e.spec.aoe_skill_cooldown
                         e.atk_cd = max(e.atk_cd, 1.0)
@@ -9121,32 +9166,28 @@ def simulate_stage_battle(
                     if e.power_skill_cd <= 0.0:
                         p_tgt: _AllyUnit | None = None
                         if e.spec.power_skill_target_mode == "farthest_ranged":
-                            # Patriot Spear Throw: global range, targets FARTHEST high-ground (ranged) unit, else farthest ground unit!
-                            pcands = [
+                            # Patriot Spear Throw: global range, targets FARTHEST high-ground (ranged) unit ONLY (never ground units).
+                            highland_cands = [
                                 al
                                 for al in deployed_allies
-                                if (not al.is_trap) and (not _is_ally_untargetable_ranged(al))
+                                if (not al.is_trap)
+                                and (not _is_ally_untargetable_ranged(al))
+                                and 0 <= al.hint.row < rows
+                                and 0 <= al.hint.col < cols
+                                and (
+                                    grid[al.hint.row][al.hint.col].height_type == "HIGHLAND"
+                                    or grid[al.hint.row][al.hint.col].buildable_type == "RANGED"
+                                )
                             ]
-                            if pcands:
-                                highland_cands = [
-                                    al
-                                    for al in pcands
-                                    if 0 <= al.hint.row < rows
-                                    and 0 <= al.hint.col < cols
-                                    and (
-                                        grid[al.hint.row][al.hint.col].height_type == "HIGHLAND"
-                                        or grid[al.hint.row][al.hint.col].buildable_type == "RANGED"
-                                    )
-                                ]
-                                pool = highland_cands if highland_cands else pcands
-                                pool.sort(
+                            if highland_cands:
+                                highland_cands.sort(
                                     key=lambda al: (
                                         math.hypot(al.hint.col - e.col, al.hint.row - e.row),
                                         al.deploy_order,
                                     ),
                                     reverse=True,
                                 )
-                                p_tgt = pool[0]
+                                p_tgt = highland_cands[0]
                         elif e.spec.power_skill_range > 1.0:
                             p_rad = float(e.spec.power_skill_range) + 0.35
                             pcands = [
@@ -9192,17 +9233,14 @@ def simulate_stage_battle(
                                         f"창던지기 → {p_tgt.label} (물리 {int(round(spear_raw_dmg))})",
                                     )
                                 )
-                                active_blasts.append(
-                                    (
-                                        t + 0.8,
-                                        SimFrameBlast(
-                                            col=float(p_tgt.hint.col),
-                                            row=float(p_tgt.hint.row),
-                                            radius=0.85,
-                                            is_arts=False,
-                                            actor=f"{e.spec.name} 창",
-                                        ),
-                                    )
+                                _emit_blast(
+                                    t,
+                                    0.65,
+                                    float(p_tgt.hint.col),
+                                    float(p_tgt.hint.row),
+                                    0.85,
+                                    False,
+                                    f"{e.spec.name} 창",
                                 )
                             e.power_skill_cd = float(e.spec.power_skill_cooldown)
                             e.atk_cd = max(e.atk_cd, 0.8)
@@ -9283,17 +9321,14 @@ def simulate_stage_battle(
                             al.def_debuff_flat_left = max(al.def_debuff_flat_left, 10.0)
                         if e.spec.cold_duration > 0.0 and e.silenced_left <= 0.0:
                             _apply_cold_to_ally(al, float(e.spec.cold_duration))
-                    active_blasts.append(
-                        (
-                            t + 0.95,
-                            SimFrameBlast(
-                                col=float(primary_ally.hint.col),
-                                row=float(primary_ally.hint.row),
-                                radius=float(e.spec.splash_radius),
-                                is_arts=(e_dmg_t == "ARTS"),
-                                actor=e.spec.name,
-                            ),
-                        )
+                    _emit_blast(
+                        t,
+                        0.95,
+                        float(primary_ally.hint.col),
+                        float(primary_ally.hint.row),
+                        float(e.spec.splash_radius),
+                        (e_dmg_t == "ARTS"),
+                        e.spec.name,
                     )
                 else:
                     apply_stun = e.spec.stun_on_hit_sec > 0.0 and e.stun_cd <= 0.0 and e.silenced_left <= 0.0
@@ -9351,17 +9386,14 @@ def simulate_stage_battle(
                         e.blocked_by_uid = -1
                     e.hp = 0.0
                     e.alive = False
-                    active_blasts.append(
-                        (
-                            t + 0.9,
-                            SimFrameBlast(
-                                col=round(e.col, 2),
-                                row=round(e.row, 2),
-                                radius=max(1.25, float(e.spec.death_boom_radius or 1.25)),
-                                is_arts=(e_dmg_t == "ARTS"),
-                                actor=e.spec.name,
-                            ),
-                        )
+                    _emit_blast(
+                        t,
+                        0.9,
+                        round(e.col, 2),
+                        round(e.row, 2),
+                        max(1.25, float(e.spec.death_boom_radius or 1.25)),
+                        (e_dmg_t == "ARTS"),
+                        e.spec.name,
                     )
                 elif is_ranged_shot and e.spec.range_radius <= 4.5:
                     # Authentic Arknights: ranged enemies halt during attack animation (~0.85-1.35s), then advance during remaining cooldown

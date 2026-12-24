@@ -193,7 +193,7 @@ def test_partial_remaining_enemy_hp_increases_fitness_and_optimizer_score() -> N
     res_empty = simulate_stage_battle(st, [], level_json=lvl, snapshot_interval=9999.0)
     res_mined = simulate_stage_battle(
         st,
-        [make_stage_card_hint("trap_012_mine", 6, 7), make_stage_card_hint("trap_012_mine", 6, 5)],
+        [make_stage_card_hint("trap_012_mine", 6, 7)],
         level_json=lvl,
         snapshot_interval=9999.0,
     )

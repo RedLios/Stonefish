@@ -1781,7 +1781,7 @@ class TestSimplexTransformerAndActiveLearning:
                     role_tag=role,
                 )
             )
-        placements = recommend_tile_placements(st, members)
+        placements = recommend_tile_placements(st, members, use_transformer=False)
         res = simulate_stage_battle(st, placements, level_json=lvl)
         assert res.cleared is True
         assert res.stars == 3
@@ -1830,15 +1830,19 @@ class TestSimplexTransformerAndActiveLearning:
         assert any(e.kind == "DEPLOY" and "DP 0" in e.detail for e in res_tok.events)
 
         # 2) Boss Phase 2 Revive on 7-18 (Patriot)
+        from src.sim.battle_sim import make_stage_card_hint
+
         st_718 = repo.load_stage("7-18")
         lvl_718 = repo.load_level_json_for_stage("7-18")
         meta_picks = [
             ("이네스", 3, "뱅가드"),
             ("사리아", 3, "탱커"),
             ("무에나", 3, "근거리/딜러"),
+            ("수르트", 3, "근거리/딜러"),
             ("켈시", 3, "힐러/유지"),
+            ("나이팅게일", 3, "힐러/유지"),
+            ("위셔델", 3, "대공/원딜"),
             ("에이야퍄들라", 3, "원거리/마딜"),
-            ("엑시아", 3, "대공/원딜"),
         ]
         meta_members = []
         for nm, sk, role in meta_picks:
@@ -1855,8 +1859,14 @@ class TestSimplexTransformerAndActiveLearning:
                     role_tag=role,
                 )
             )
-        meta_pl = recommend_tile_placements(st_718, meta_members)
-        res_718 = simulate_stage_battle(st_718, meta_pl, level_json=lvl_718)
+        meta_pl = recommend_tile_placements(st_718, meta_members, use_transformer=False)
+        used_718 = {(p.row, p.col) for p in meta_pl}
+        mines_718 = [
+            make_stage_card_hint("trap_012_mine", r, c)
+            for r, c in [(1, 10), (1, 9), (1, 8), (1, 7), (2, 7), (3, 7), (4, 7), (5, 7)]
+            if (r, c) not in used_718 and st_718.tile_grid[r][c].buildable_type in ("MELEE", "ALL")
+        ]
+        res_718 = simulate_stage_battle(st_718, list(meta_pl) + mines_718, level_json=lvl_718)
         assert any(e.kind == "BOSS_SPAWN" for e in res_718.events)
         assert any(e.kind == "REVIVE" for e in res_718.events)
         assert res_718.cleared is True

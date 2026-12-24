@@ -131,7 +131,9 @@ def test_post_clear_alternative_search_and_clear_speed_bonus() -> None:
         )
         for n, s, r in picks
     ]
-    init_pl = compute_default_deploy_order(st17, recommend_tile_placements(st17, members), level_json=lvl17)
+    init_pl = compute_default_deploy_order(
+        st17, recommend_tile_placements(st17, members, use_transformer=False), level_json=lvl17
+    )
     opt = optimize_placements_with_simulator(st17, init_pl, level_json=lvl17, max_evals=24)
 
     # Even though initial layout already 3★ clears 1-7, optimizer MUST explore multiple alternative layouts!
@@ -599,7 +601,7 @@ def test_predefined_stage_exact_specs_and_tr15_plume_benchmark() -> None:
     assert ov_1420 is not None and ov_1420.entries["char_4133_logos"].equip_level == 3
     rc14 = next(c for row in st_1420.tile_grid for c in row if c.buildable_type == "RANGED")
     u_log = _build_ally_unit(0, create_manual_placement_hint(st_1420, lo_by_cs[("char_4133_logos", 3)], rc14.row, rc14.col, 0, roster=ov_1420), st_1420, ov_1420)
-    assert u_log.max_hp == 1833.0 and u_log.base_atk == 783.0  # E2 Lv90 + 50% trust + Module Lv3!
+    assert u_log.max_hp == 1833.0 and u_log.base_atk == 933.0  # E2 Lv90 + 50% trust + Module Lv3 + T2 atk_addition (+150)!
 
     # 5) Phase-exact talents: E1 Ptilopsis gives +0.15 SP/s (NOT E2's +0.30 SP/s!)
     e1_plo_r = UserRoster(entries={"char_128_plosis": RosterEntry(char_id="char_128_plosis", phase=1, level=50, favor_percent=0)})
