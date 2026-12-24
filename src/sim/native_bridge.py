@@ -186,6 +186,7 @@ def _serialize_enemy_spec(
         "death_boom_atk_scale": ent.unconditional_boom_scale,
         "death_boom_radius": float(ent.death_boom_radius),
         "boom_aura": ent.boom_aura.model_dump() if ent.boom_aura else None,
+        "takes_one_damage_per_hit": bool(ent.takes_one_damage_per_hit),
         "charge_speed_bonus": float(ent.charge_speed_bonus),
         "charge_atk_scale": float(ent.charge_atk_scale),
         "aura_dps": float(ent.aura_dps),
@@ -352,10 +353,6 @@ def compile_stage_native(
                 else (-30.0 if tk in ("tile_deepwater", "tile_deepsea") else 0.0)
             )
             tile_atk_m = 1.0
-            if tk in ("tile_yinyang_road", "tile_yinyang_wall"):
-                yy_s = float(tbb_cell.get("buff_yinyang[same].atk_scale", 0.0))
-                if yy_s > 0.5:
-                    tile_atk_m = yy_s
             tile_camo = tk in CAMOUFLAGE_TILE_KEYS
             tile_force_b = 1 if tk == "tile_bigforce" else 0
             tiles.append(

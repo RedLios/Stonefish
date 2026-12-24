@@ -470,6 +470,7 @@ pub struct EnemySpec {
     pub death_boom_atk_scale: f64,
     pub death_boom_radius: f64,
     pub boom_aura: Option<Box<BoomAura>>,
+    pub takes_one_damage_per_hit: bool,
     pub charge_speed_bonus: f64,
     pub charge_atk_scale: f64,
     pub aura_dps: f64,
@@ -613,6 +614,7 @@ impl EnemySpec {
             death_boom_radius: jf(v, "death_boom_radius", 1.45),
             boom_aura: v.get("boom_aura").filter(|a| a.is_object())
                 .and_then(|a| serde_json::from_value(a.clone()).ok()),
+            takes_one_damage_per_hit: jb(v, "takes_one_damage_per_hit", false),
             charge_speed_bonus: jf(v, "charge_speed_bonus", 0.0),
             charge_atk_scale: jf(v, "charge_atk_scale", 1.0),
             aura_dps: jf(v, "aura_dps", 0.0),

@@ -1,5 +1,8 @@
 """Contact explosions using a small synthetic flight path, with no boss or stage script."""
 
+import json
+from pathlib import Path
+
 import pytest
 
 from src.ml.active_learner import create_manual_placement_hint
@@ -13,6 +16,7 @@ from src.sim.battle_sim import (
     StageRuneModifiers,
     _apply_runes_to_enemy_spec,
     _build_ally_unit,
+    extract_battle_schedule,
     simulate_stage_battle,
 )
 from src.sim.native_bridge import is_native_sim_available
@@ -161,3 +165,84 @@ def test_boom_only_rune_scales_both_modes_once():
     assert scaled.boom_aura.normal == pytest.approx((3, 0.9, 2.1))
     assert scaled.boom_aura.strong == pytest.approx((4.5, 2.7, 6.3))
     assert scaled.unconditional_boom_scale == 0 and original.boom_aura.normal[0] == 2
+
+
+def test_boom_only_rune_scales_even_when_base_scale_zero():
+    original = _flyer(death_boom_atk_scale=0.0)
+    scaled = _apply_runes_to_enemy_spec(original, StageRuneModifiers(enemy_boom_mul=1.5))
+    assert scaled.boom_aura.normal == pytest.approx((3, 0.9, 2.1))
+    assert scaled.boom_aura.strong == pytest.approx((4.5, 2.7, 6.3))
+
+
+def test_hit_count_hp_requires_multiple_hits(battle):
+    # With 10-hit HP, a single sniper shot only removes 1 HP instead of 1-shotting the flyer.
+    tough_liang = _flyer(max_hp=10.0, takes_one_damage_per_hit=True, move_speed=2.0)
+    result, hp = battle((tough_liang, 1.0, 1.0), operator="char_124_kroos", direction=2)
+    assert result.enemies_killed == 1
+    assert any(f.blasts for f in result.frames)
+    assert result.frames[-1].allies[0].hp_ratio < 1.0
+
+    # A 2-hit HP flyer facing Kroos dies cleanly before reaching contact (no explosion).
+    two_hit = _flyer(max_hp=2.0, takes_one_damage_per_hit=True, move_speed=0.5)
+    killed, _ = battle((two_hit, 0.0, 1.0), operator="char_124_kroos", direction=2)
+    assert killed.enemies_killed == 1
+    assert killed.frames[-1].allies[0].hp_ratio == 1.0
+    assert not any(f.blasts for f in killed.frames)
+
+
+def test_pair_beats_later_ally_contact_in_same_tick(battle):
+    # At speed 20 (1.0 tile/tick): Yin moves 1.0 -> 2.0 (touches ally at col 2 at u=0.7),
+    # while stationary Yang at col 1.5 triggers pair collision at u=0.2 (earlier than u=0.7).
+    yin = _flyer(1, move_speed=20.0)
+    yang = _flyer(0, move_speed=0.01)
+    result, hp = battle((yin, 1.0, 1.0), (yang, 1.5, 1.0))
+    assert result.enemies_killed == 2
+    last = result.frames[-1]
+    assert len(last.blasts) == 2
+    assert last.allies[0].hp_ratio == pytest.approx(1 - 600 / hp, abs=0.005)
+
+
+def test_stacked_opposite_flyers_all_detonate(battle):
+    # One Yin overlapping two stacked Yang flyers triggers strong blasts for all three.
+    result, hp = battle((_flyer(1), 3.0, 1.0), (_flyer(0), 3.0, 1.0), (_flyer(0), 3.0, 1.0))
+    assert result.enemies_killed == 3
+    last = result.frames[-1]
+    assert len(last.blasts) == 3
+    assert last.allies[0].hp_ratio == pytest.approx(1 - 900 / hp, abs=0.005)
+
+
+def test_real_liang_and_ro5_extra_routes():
+    root = Path(__file__).resolve().parents[1]
+    lv_path = root / "data/kr/gamedata/levels/obt/roguelike/ro5/level_rogue5_b-4.json"
+    db_path = root / "data/kr/gamedata/levels/enemydata/enemy_database.json"
+    hb_path = root / "data/kr/gamedata/excel/enemy_handbook_table.json"
+    if not (lv_path.exists() and db_path.exists() and hb_path.exists()):
+        pytest.skip("local kr gamedata not present")
+
+    ld = json.loads(lv_path.read_text(encoding="utf-8"))
+    edb = json.loads(db_path.read_text(encoding="utf-8"))
+    ehb = json.loads(hb_path.read_text(encoding="utf-8"))
+    stage = parse_stage_from_level_json({"stageId": "rogue5_b-4"}, ld, edb, ehb)
+
+    by_id = {e.enemy_id: e for e in stage.enemies.entries}
+    yin = by_id["enemy_2122_dybgzd"]
+    yang = by_id["enemy_2122_dybgzd_b"]
+    for ent, expected_yy, expected_sil in ((yin, 1, True), (yang, 0, False)):
+        assert ent.takes_one_damage_per_hit is True
+        assert ent.deals_arts is True
+        assert ent.abilities
+        assert ent.silence_immune is expected_sil
+        assert ent.boom_aura is not None
+        assert ent.boom_aura.yin_yang == expected_yy
+        assert ent.boom_aura.prefab_key == "enemy_2122_dybgzd"
+
+    sched = extract_battle_schedule(stage, ld)
+    yin_ev = sched.branch_spawns["yin"][0]
+    yang_ev = sched.branch_spawns["yang"][0]
+    yin_rt = sched.routes[yin_ev.route_index]
+    yang_rt = sched.routes[yang_ev.route_index]
+    assert yin_rt.motion_mode == "FLY" and yang_rt.motion_mode == "FLY"
+    assert not yin_rt.ends_at_defense_goal and not yang_rt.ends_at_defense_goal
+    assert yin_rt.steps[0].row == yang_rt.steps[0].row
+    assert yin_rt.steps[0].col < yin_rt.steps[-1].col
+    assert yang_rt.steps[0].col > yang_rt.steps[-1].col

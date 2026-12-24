@@ -529,7 +529,7 @@ pub struct SimWorld {
     pub script_rear_delay_until: f64,
     pub script_daemon_active: bool,
     pub pending_branch_spawns: Vec<(f64, SpawnEventSpec)>,
-    pending_booms: Vec<(f64, usize, [f64; 3])>,
+    pending_booms: Vec<(f64, usize, [f64; 3], f64)>,
     pub triggered_branches: Vec<bool>,
     pub route_masks: Vec<GridMask>,
     pub squad_respawn_mult: f64,
@@ -1453,7 +1453,8 @@ impl SimWorld {
                         al.spec.base_atk
                     };
                     let r_dt = if reflect_phys { DamageType::Physical } else { DamageType::Arts };
-                    self.enemies[aeid].hp -= calc_damage(r_atk_base * reflect_scale, r_dt, r_def, r_res);
+                    let r_dmg = calc_damage(r_atk_base * reflect_scale, r_dt, r_def, r_res);
+                    self.apply_enemy_hp_loss(aeid, r_dmg, 1.0, false);
                 }
                 if sk_on && sk_ref_scale > 0.0 {
                     let (_, r_def, r_res, _, _) = self.enemy_eff_stats(aeid);
@@ -1469,7 +1470,8 @@ impl SimWorld {
                         eff_a + self.buffs.insp_atk[uid]
                     };
                     let r_dt_s = if sk_ref_phys { DamageType::Physical } else { DamageType::Arts };
-                    self.enemies[aeid].hp -= calc_damage(r_base_s * sk_ref_scale, r_dt_s, r_def, r_res);
+                    let r_dmg_s = calc_damage(r_base_s * sk_ref_scale, r_dt_s, r_def, r_res);
+                    self.apply_enemy_hp_loss(aeid, r_dmg_s, 1.0, false);
                 }
             }
         }
@@ -1533,7 +1535,8 @@ impl SimWorld {
                     if self.enemies[aeid].alive {
                         let (_, _, a_res, _, _) = self.enemy_eff_stats(aeid);
                         let b_atk = self.allies[uid].spec.base_atk;
-                        self.enemies[aeid].hp -= calc_damage(b_atk * thorns_scale, DamageType::Arts, 0.0, a_res);
+                        let th_dmg = calc_damage(b_atk * thorns_scale, DamageType::Arts, 0.0, a_res);
+                        self.apply_enemy_hp_loss(aeid, th_dmg, 1.0, false);
                     }
                 }
             }
@@ -1744,7 +1747,20 @@ impl SimWorld {
         if en.sleep_left > 0.0 && dmg_eff > 0.0 {
             en.sleep_left = 0.0;
         }
-        en.hp -= dmg_eff;
+        self.apply_enemy_hp_loss(eid, dmg_eff, 1.0, false);
+    }
+
+    #[inline]
+    fn apply_enemy_hp_loss(&mut self, eid: usize, dmg: f64, hits: f64, is_dot: bool) {
+        if dmg <= 0.0 {
+            return;
+        }
+        let one_per_hit = self.stage.enemy_specs[self.enemies[eid].spec_idx].takes_one_damage_per_hit;
+        self.enemies[eid].hp -= if one_per_hit {
+            if is_dot { dmg.min(hits) } else { hits }
+        } else {
+            dmg
+        };
     }
 
     fn award_ally_kill_stacks(&mut self, killer_uid: usize) {
@@ -2432,7 +2448,7 @@ impl SimWorld {
                             let (_, ed_sp, er_sp, _, _) = self.enemy_eff_stats(eid);
                             let dm = calc_damage(owner_base_atk * spec.spawn_aoe_atk_scale, spec.spawn_aoe_dmg_type, ed_sp, er_sp);
                             let frag = 1.0 + self.enemies[eid].fragile_pct;
-                            self.enemies[eid].hp -= dm * frag;
+                            self.apply_enemy_hp_loss(eid, dm * frag, 1.0, false);
                         }
                         if spec.spawn_stun_sec > 0.0 && !self.stage.enemy_specs[self.enemies[eid].spec_idx].stun_immune {
                             self.enemies[eid].stun_left = self.enemies[eid].stun_left.max(spec.spawn_stun_sec);
@@ -2666,7 +2682,7 @@ impl SimWorld {
                         }
                         let (_, e_def, e_res, _, _) = self.enemy_eff_stats(eid);
                         let hit_d = calc_damage(base_atk * aoe_scale, act_dmg_t, e_def, e_res);
-                        self.enemies[eid].hp -= hit_d * (aoe_hits as f64);
+                        self.apply_enemy_hp_loss(eid, hit_d * (aoe_hits as f64), aoe_hits as f64, false);
                         if aoe_stun > 0.0 && !self.stage.enemy_specs[self.enemies[eid].spec_idx].stun_immune {
                             self.enemies[eid].stun_left = self.enemies[eid].stun_left.max(aoe_stun);
                         }
@@ -2875,7 +2891,7 @@ impl SimWorld {
             for eid in cands.into_iter().take(cap) {
                 let (_, e_def, e_res, _, _) = self.enemy_eff_stats(eid);
                 let dmg_s = calc_damage(act_atk, dmg_t, e_def, e_res);
-                self.enemies[eid].hp -= dmg_s;
+                self.apply_enemy_hp_loss(eid, dmg_s, 1.0, false);
                 if sk_stun > 0.0 && wall_stun <= 0.0 && !self.stage.enemy_specs[self.enemies[eid].spec_idx].stun_immune {
                     self.enemies[eid].stun_left = self.enemies[eid].stun_left.max(sk_stun);
                 }
@@ -2955,7 +2971,7 @@ impl SimWorld {
                     let was_alive = self.enemies[eid].hp > 0.0;
                     let frag = 1.0 + self.enemies[eid].fragile_pct;
                     let dmg_a = calc_damage(imp_atk, DamageType::Physical, e_def, e_res) * frag;
-                    self.enemies[eid].hp -= dmg_a;
+                    self.apply_enemy_hp_loss(eid, dmg_a, 1.0, false);
                     if was_alive && self.enemies[eid].hp <= 0.0 {
                         self.award_ally_kill_stacks(uid);
                     }
@@ -3620,8 +3636,8 @@ impl SimWorld {
                         }
                         if s_dk_dps > 0.0 {
                             let (_, _, e_res_dk, _, _) = self.enemy_eff_stats(eid);
-                            self.enemies[eid].hp -=
-                                calc_damage(s_base_atk * s_dk_dps * dt, DamageType::Arts, 0.0, e_res_dk);
+                            let dk_d = calc_damage(s_base_atk * s_dk_dps * dt, DamageType::Arts, 0.0, e_res_dk);
+                            self.apply_enemy_hp_loss(eid, dk_d, dt, true);
                         }
                     }
                     if s_ep_aura > 0.0 && s_elem_t != ElemType::None {
@@ -3641,8 +3657,8 @@ impl SimWorld {
                             if s_elem_t == ElemType::Necrosis {
                                 em.necrosis_left = em.necrosis_left.max(15.0);
                             } else if s_elem_t == ElemType::Burn {
-                                em.hp -= 7000.0;
                                 em.burn_res_debuff_left = em.burn_res_debuff_left.max(10.0);
+                                self.apply_enemy_hp_loss(eid, 7000.0, 1.0, false);
                             }
                         }
                     }
@@ -3977,9 +3993,8 @@ impl SimWorld {
                     if self.enemy_in_ally_mask(e, &self.allies[uid], &self.allies[uid].skill_mask) {
                         let (_, z_def, z_res, _, _) = self.enemy_eff_stats(eid);
                         let z_hit = calc_damage(z_dmg, z_dt, z_def, z_res);
-                        let em = &mut self.enemies[eid];
-                        let z_frag = 1.0 + em.fragile_pct + if z_dt == DamageType::Arts { em.arts_fragile_pct } else { 0.0 };
-                        em.hp -= z_hit * z_frag;
+                        let z_frag = 1.0 + self.enemies[eid].fragile_pct + if z_dt == DamageType::Arts { self.enemies[eid].arts_fragile_pct } else { 0.0 };
+                        self.apply_enemy_hp_loss(eid, z_hit * z_frag, dt, true);
                     }
                 }
             } else if !self.allies[uid].is_skill_active() && self.allies[uid].spec.passive_zone_dps_ratio > 0.0 {
@@ -3997,9 +4012,8 @@ impl SimWorld {
                     if self.enemy_in_ally_mask(e, &self.allies[uid], &self.allies[uid].base_mask) {
                         let (_, z_def, z_res, _, _) = self.enemy_eff_stats(eid);
                         let z_hit = calc_damage(pz_dmg, DamageType::Arts, z_def, z_res);
-                        let em = &mut self.enemies[eid];
-                        let z_frag = 1.0 + em.fragile_pct + em.arts_fragile_pct;
-                        em.hp -= z_hit * z_frag;
+                        let z_frag = 1.0 + self.enemies[eid].fragile_pct + self.enemies[eid].arts_fragile_pct;
+                        self.apply_enemy_hp_loss(eid, z_hit * z_frag, dt, true);
                     }
                 }
             }
@@ -4023,9 +4037,8 @@ impl SimWorld {
                         if (e.row - dr).abs() + (e.col - dc).abs() <= 1.55 {
                             let (_, z_def, z_res, _, _) = self.enemy_eff_stats(eid);
                             let z_hit = calc_damage(l_dps, DamageType::Arts, z_def, z_res);
-                            let em = &mut self.enemies[eid];
-                            let z_frag = 1.0 + em.fragile_pct + em.arts_fragile_pct;
-                            em.hp -= z_hit * z_frag;
+                            let z_frag = 1.0 + self.enemies[eid].fragile_pct + self.enemies[eid].arts_fragile_pct;
+                            self.apply_enemy_hp_loss(eid, z_hit * z_frag, dt, true);
                         }
                     }
                 }
@@ -5292,25 +5305,39 @@ impl SimWorld {
     }
 
     fn arm_boom(&mut self, eid: usize, strong: bool) {
+        let (eff_atk, _, _, _, _) = self.enemy_eff_stats(eid);
         let source = &mut self.enemies[eid];
         let Some(aura) = &self.stage.enemy_specs[source.spec_idx].boom_aura else { return };
         source.hp = 0.0; // Normal death bookkeeping still runs once.
         if source.silenced_left <= 0.0 {
             let scales = if strong { aura.strong } else { aura.normal };
-            self.pending_booms.push((self.t + aura.delay_sec, eid, scales));
+            self.pending_booms.push((self.t + aura.delay_sec, eid, scales, eff_atk));
         }
     }
 
-    fn try_boom_contact(&mut self, eid: usize, radius: f64, x1: f64, y1: f64) -> bool {
+    fn find_boom_contact(
+        &self,
+        eid: usize,
+        radius: f64,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    ) -> Option<(f64, f64, f64)> {
         let e = &self.enemies[eid];
         if e.invisible || e.hp <= 0.0 {
-            return false;
+            return None;
         }
-        let (x0, y0) = (e.col, e.row);
         let mut first = f64::INFINITY;
         for &uid in &self.deployed_uids {
             let a = &self.allies[uid];
-            if !a.deployed || a.hp <= 0.0 || a.spec.is_trap || a.devoured_by_eid >= 0 {
+            if !a.deployed
+                || a.hp <= 0.0
+                || a.spec.is_trap
+                || a.spec.is_skadi2_seaborn
+                || a.devoured_by_eid >= 0
+                || a.skill_invuln_left > 0.0
+            {
                 continue;
             }
             if let Some((u, _, _)) = segment_circle_entry(
@@ -5320,43 +5347,111 @@ impl SimWorld {
             }
         }
         if !first.is_finite() {
-            return false;
+            return None;
         }
         // Keep the point of contact, without the offset used for blocking.
-        self.enemies[eid].col = x0 + first * (x1 - x0);
-        self.enemies[eid].row = y0 + first * (y1 - y0);
-        self.arm_boom(eid, false);
-        true
+        Some((first, x0 + first * (x1 - x0), y0 + first * (y1 - y0)))
     }
 
-    fn pair_booms(&mut self, paths: &[(usize, f64, f64)]) {
-        // Compare relative motion over the same tick, independent of movement order.
-        for (i, &(aid, ax, ay)) in paths.iter().enumerate() {
+    fn finish_enemy_route_end(&mut self, eid: usize) {
+        let ends_at_goal = self.routes()[self.enemies[eid].route_idx].ends_at_defense_goal;
+        self.enemies[eid].alive = false;
+        let dev_auid = self.enemies[eid].devoured_ally_uid;
+        if dev_auid >= 0 {
+            self.enemies[eid].devoured_ally_uid = -1;
+            let du = dev_auid as usize;
+            if du < self.allies.len() && self.allies[du].devoured_by_eid == eid as i32 {
+                self.allies[du].devoured_by_eid = -1;
+                self.dismiss_unit(du, false, "포식자 이탈 — 강제 퇴각(재배치 쿨다운 시작)");
+            }
+        }
+        if ends_at_goal {
+            self.enemies[eid].leaked = true;
+            let sp = &self.stage.enemy_specs[self.enemies[eid].spec_idx];
+            if !sp.not_count_in_total {
+                self.leaked += 1;
+            }
+            let lp_loss = sp.life_point_reduce.max(0);
+            if lp_loss > 0 {
+                self.life_points = (self.life_points - lp_loss).max(0);
+                if self.record_events && self.events.len() < 80 {
+                    let e = &self.enemies[eid];
+                    self.events.push(SimEventOut {
+                        time_sec: (self.t * 10.0).round() / 10.0,
+                        kind: "LEAK".to_string(),
+                        actor: sp.name.clone(),
+                        col: e.col.round() as i32,
+                        row: e.row.round() as i32,
+                        detail: format!("방어선 돌파 (남은 HP {}/{})", self.life_points, self.stage.max_lp),
+                    });
+                }
+            }
+        }
+    }
+
+    fn resolve_boom_tracks(&mut self, tracks: &[(usize, f64, f64, f64, f64, bool, Option<(f64, f64, f64)>, bool)]) {
+        // Resolve opposite-color pair collisions and ally contacts over the same tick by earliest `u`.
+        let mut pair_hits: Vec<(f64, usize, usize)> = Vec::new();
+        for (i, &(aid, asx, asy, aex, aey, a_pair, a_ally, _)) in tracks.iter().enumerate() {
             let a = &self.enemies[aid];
-            if !a.alive || a.hp <= 0.0 || a.invisible {
+            if !a_pair || !a.alive || a.hp <= 0.0 || a.invisible {
                 continue;
             }
             let Some(left) = &self.stage.enemy_specs[a.spec_idx].boom_aura else { continue };
-            for &(bid, bx, by) in &paths[i + 1..] {
+            let a_max_u = a_ally.map_or(1.0, |h| h.0);
+            for (j_off, &(bid, bsx, bsy, bex, bey, b_pair, b_ally, _)) in tracks[i + 1..].iter().enumerate() {
+                let j = i + 1 + j_off;
                 let b = &self.enemies[bid];
                 let Some(right) = &self.stage.enemy_specs[b.spec_idx].boom_aura else { continue };
-                if !b.alive || b.hp <= 0.0 || b.invisible
+                if !b_pair || !b.alive || b.hp <= 0.0 || b.invisible
                     || left.prefab_key != right.prefab_key || left.yin_yang == right.yin_yang
                 {
                     continue;
                 }
+                let max_u = a_max_u.min(b_ally.map_or(1.0, |h| h.0));
                 if let Some((u, _, _)) = segment_circle_entry(
-                    ax - bx, ay - by, a.col - b.col, a.row - b.row, 0.0, 0.0,
+                    asx - bsx, asy - bsy, aex - bex, aey - bey, 0.0, 0.0,
                     left.pair_radius.max(right.pair_radius),
                 ) {
-                    for (id, x, y) in [(aid, ax, ay), (bid, bx, by)] {
-                        let e = &mut self.enemies[id];
-                        e.col = x + u * (e.col - x);
-                        e.row = y + u * (e.row - y);
+                    if u <= max_u + 1e-9 {
+                        pair_hits.push((u.min(max_u), i, j));
+                    }
+                }
+            }
+        }
+
+        pair_hits.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(&y.1)).then_with(|| x.2.cmp(&y.2)));
+        let mut armed_u: Vec<Option<f64>> = vec![None; tracks.len()];
+        for (u, i, j) in pair_hits {
+            if armed_u[i].is_some_and(|t0| u > t0 + 1e-6) || armed_u[j].is_some_and(|t0| u > t0 + 1e-6) {
+                continue;
+            }
+            for idx in [i, j] {
+                if armed_u[idx].is_none() {
+                    let (id, sx, sy, ex, ey, _, _, _) = tracks[idx];
+                    if self.enemies[id].alive && self.enemies[id].hp > 0.0 {
+                        armed_u[idx] = Some(u);
+                        self.enemies[id].col = sx + u * (ex - sx);
+                        self.enemies[id].row = sy + u * (ey - sy);
                         self.arm_boom(id, true);
                     }
-                    break;
                 }
+            }
+        }
+
+        for (idx, &(id, _, _, _, _, _, ally_hit, deferred_end)) in tracks.iter().enumerate() {
+            if armed_u[idx].is_some() {
+                continue;
+            }
+            if !self.enemies[id].alive || self.enemies[id].hp <= 0.0 {
+                continue;
+            }
+            if let Some((_, hx, hy)) = ally_hit {
+                self.enemies[id].col = hx;
+                self.enemies[id].row = hy;
+                self.arm_boom(id, false);
+            } else if deferred_end {
+                self.finish_enemy_route_end(id);
             }
         }
     }
@@ -5365,15 +5460,15 @@ impl SimWorld {
         if self.pending_booms.is_empty() {
             return;
         }
-        for (due, eid, scales) in std::mem::take(&mut self.pending_booms) {
+        for (due, eid, scales, eff_atk) in std::mem::take(&mut self.pending_booms) {
             if due > self.t + 1e-6 {
-                self.pending_booms.push((due, eid, scales));
+                self.pending_booms.push((due, eid, scales, eff_atk));
                 continue;
             }
             let source = &self.enemies[eid];
             let spec = &self.stage.enemy_specs[source.spec_idx];
             let (col, row) = (source.col, source.row);
-            let (atk, radius) = (spec.atk, spec.death_boom_radius);
+            let radius = spec.death_boom_radius;
             let color = spec.boom_aura.as_ref().and_then(|a| a.yin_yang);
             if self.record_frames {
                 self.active_blasts.push((self.t + 0.9, SimFrameBlastOut {
@@ -5393,15 +5488,41 @@ impl SimWorld {
                     _ => scales[0],
                 };
                 self.apply_damage_to_ally(
-                    uid, atk * scale, DamageType::Arts, Some(eid), 0.0, 0.0, 0.0, ElemType::None, false,
+                    uid, eff_atk * scale, DamageType::Arts, Some(eid), 0.0, 0.0, 0.0, ElemType::None, false,
                 );
             }
         }
     }
 
-    fn try_block_along_segment(&mut self, eid: usize, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    fn try_block_along_segment(
+        &mut self,
+        eid: usize,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        boom_tr: Option<&mut (usize, f64, f64, f64, f64, bool, Option<(f64, f64, f64)>, bool)>,
+        tick_u_base: f64,
+        tick_u_span: f64,
+    ) -> bool {
         if let Some(aura) = &self.stage.enemy_specs[self.enemies[eid].spec_idx].boom_aura {
-            if self.try_boom_contact(eid, aura.trigger_radius, x1, y1) {
+            let trig_r = aura.trigger_radius;
+            if let Some((seg_u, hx_b, hy_b)) = self.find_boom_contact(eid, trig_r, x0, y0, x1, y1) {
+                if let Some(tr) = boom_tr {
+                    let tick_u = (tick_u_base + seg_u * tick_u_span).clamp(0.0, 1.0);
+                    tr.6 = Some((tick_u, hx_b, hy_b));
+                    if tick_u > 1e-9 {
+                        tr.3 = tr.1 + (hx_b - tr.1) / tick_u;
+                        tr.4 = tr.2 + (hy_b - tr.2) / tick_u;
+                    } else {
+                        tr.3 = tr.1;
+                        tr.4 = tr.2;
+                    }
+                } else {
+                    self.enemies[eid].col = hx_b;
+                    self.enemies[eid].row = hy_b;
+                    self.arm_boom(eid, false);
+                }
                 return true;
             }
         }
@@ -5554,19 +5675,28 @@ impl SimWorld {
         let live_copy = self.live_eids.clone();
         let dep_copy = self.deployed_uids.clone();
 
-        let mut boom_paths = Vec::new();
+        let mut boom_tracks: Vec<(usize, f64, f64, f64, f64, bool, Option<(f64, f64, f64)>, bool)> = Vec::new();
         for eid in live_copy {
-            let e = &self.enemies[eid];
-            let sp = &self.stage.enemy_specs[e.spec_idx];
-            if let Some(aura) = &sp.boom_aura {
-                if aura.pair_radius > 0.0 && aura.yin_yang.is_some() && sp.motion == MotionMode::Fly
-                    && !e.invisible && e.revive_invuln <= 0.0
-                {
-                    boom_paths.push((eid, e.col, e.row));
+            let boom_idx: Option<usize> = {
+                let e = &self.enemies[eid];
+                let sp = &self.stage.enemy_specs[e.spec_idx];
+                if let Some(aura) = &sp.boom_aura {
+                    if !e.invisible && e.revive_invuln <= 0.0 {
+                        let can_pair = aura.pair_radius > 0.0
+                            && aura.yin_yang.is_some()
+                            && sp.motion == MotionMode::Fly;
+                        boom_tracks.push((eid, e.col, e.row, e.col, e.row, can_pair, None, false));
+                        Some(boom_tracks.len() - 1)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 }
-            }
+            };
             // Tick timers
             let mut dot_dmg = 0.0;
+            let mut necrosis_tick = false;
             {
                 let e = &mut self.enemies[eid];
                 if e.silenced_left > 0.0 { e.silenced_left = (e.silenced_left - dt).max(0.0); }
@@ -5614,7 +5744,7 @@ impl SimWorld {
                 }
                 if e.necrosis_left > 0.0 && e.revive_invuln <= 0.0 {
                     e.necrosis_left = (e.necrosis_left - dt).max(0.0);
-                    e.hp -= 800.0 * dt;
+                    necrosis_tick = true;
                 }
                 if e.blink_cd > 0.0 { e.blink_cd = (e.blink_cd - dt).max(0.0); }
                 if e.stun_cd > 0.0 { e.stun_cd = (e.stun_cd - dt).max(0.0); }
@@ -5635,7 +5765,11 @@ impl SimWorld {
             }
             if dot_dmg > 0.0 {
                 let (_, _, e_res, _, _) = self.enemy_eff_stats(eid);
-                self.enemies[eid].hp -= calc_damage(dot_dmg, DamageType::Arts, 0.0, e_res);
+                let dd = calc_damage(dot_dmg, DamageType::Arts, 0.0, e_res);
+                self.apply_enemy_hp_loss(eid, dd, dt, true);
+            }
+            if necrosis_tick {
+                self.apply_enemy_hp_loss(eid, 800.0 * dt, dt, true);
             }
 
             // Reviving invulnerable phase (e.g. Patriot Phase 1->2 burning aura!)
@@ -5766,30 +5900,34 @@ impl SimWorld {
                 let n_sub = (((spd_sh * dt).max(0.01) / 0.12).ceil() as usize).max(1);
                 let sub_dt = dt / (n_sub as f64);
                 let mut fell_in_pit = false;
-                for _ in 0..n_sub {
-                    let e = &mut self.enemies[eid];
-                    let cur_spd = e.shift_vx.hypot(e.shift_vy);
-                    if cur_spd <= 1e-4 {
-                        e.unbalance_left = 0.0;
-                        break;
-                    }
-                    let (step_len, new_spd) = if e.shift_is_pull {
-                        if e.shift_rem_dist <= 1e-4 {
-                            e.shift_vx = 0.0;
-                            e.shift_vy = 0.0;
+                for sub_i in 0..n_sub {
+                    let (prev_c_s, prev_r_s, nx_s, ny_s, step_len, cur_spd, new_spd, is_pull) = {
+                        let e = &mut self.enemies[eid];
+                        let cur_spd = e.shift_vx.hypot(e.shift_vy);
+                        if cur_spd <= 1e-4 {
                             e.unbalance_left = 0.0;
                             break;
                         }
-                        let sl = (cur_spd * sub_dt).min(e.shift_rem_dist);
-                        e.shift_rem_dist = (e.shift_rem_dist - sl).max(0.0);
-                        (sl, cur_spd)
-                    } else {
-                        let ns = (cur_spd - SHIFT_FRICTION_ACCEL * sub_dt).max(0.0);
-                        (0.5 * (cur_spd + ns) * sub_dt, ns)
+                        let (step_len, new_spd) = if e.shift_is_pull {
+                            if e.shift_rem_dist <= 1e-4 {
+                                e.shift_vx = 0.0;
+                                e.shift_vy = 0.0;
+                                e.unbalance_left = 0.0;
+                                break;
+                            }
+                            let sl = (cur_spd * sub_dt).min(e.shift_rem_dist);
+                            e.shift_rem_dist = (e.shift_rem_dist - sl).max(0.0);
+                            (sl, cur_spd)
+                        } else {
+                            let ns = (cur_spd - SHIFT_FRICTION_ACCEL * sub_dt).max(0.0);
+                            (0.5 * (cur_spd + ns) * sub_dt, ns)
+                        };
+                        let nx_s = e.col + (e.shift_vx / cur_spd) * step_len;
+                        let ny_s = e.row + (e.shift_vy / cur_spd) * step_len;
+                        (e.col, e.row, nx_s, ny_s, step_len, cur_spd, new_spd, e.shift_is_pull)
                     };
-                    let nx_s = e.col + (e.shift_vx / cur_spd) * step_len;
-                    let ny_s = e.row + (e.shift_vy / cur_spd) * step_len;
                     if nx_s < -0.45 || nx_s > (cols as f64) - 0.55 || ny_s < -0.45 || ny_s > (rows as f64) - 0.55 {
+                        let e = &mut self.enemies[eid];
                         e.shift_vx = 0.0;
                         e.shift_vy = 0.0;
                         e.unbalance_left = 0.0;
@@ -5798,6 +5936,7 @@ impl SimWorld {
                     let nr_s = ny_s.round() as i32;
                     let nc_s = nx_s.round() as i32;
                     if self.stage.is_hole(nr_s, nc_s) {
+                        let e = &mut self.enemies[eid];
                         e.col = nx_s;
                         e.row = ny_s;
                         e.hp = 0.0;
@@ -5809,6 +5948,7 @@ impl SimWorld {
                         break;
                     }
                     if self.stage.is_shift_wall(nr_s, nc_s) {
+                        let e = &mut self.enemies[eid];
                         e.shift_vx = 0.0;
                         e.shift_vy = 0.0;
                         e.unbalance_left = 0.0;
@@ -5818,16 +5958,47 @@ impl SimWorld {
                         }
                         break;
                     }
-                    e.col = nx_s;
-                    e.row = ny_s;
-                    if e.move_true_dmg_left > 0.0 && e.move_true_dmg_per_tile > 0.0 && e.revive_invuln <= 0.0 {
-                        e.hp -= step_len * e.move_true_dmg_per_tile;
-                        if e.hp <= 0.0 {
-                            e.unbalance_left = 0.0;
+                    if let Some(bi) = boom_idx {
+                        if let Some(aura) = &self.stage.enemy_specs[self.enemies[eid].spec_idx].boom_aura {
+                            let trig_r = aura.trigger_radius;
+                            if let Some((seg_u, hx_s, hy_s)) = self.find_boom_contact(eid, trig_r, prev_c_s, prev_r_s, nx_s, ny_s) {
+                                let tick_u = ((sub_i as f64 + seg_u) / (n_sub as f64)).clamp(0.0, 1.0);
+                                let tr = &mut boom_tracks[bi];
+                                tr.6 = Some((tick_u, hx_s, hy_s));
+                                if tick_u > 1e-9 {
+                                    tr.3 = tr.1 + (hx_s - tr.1) / tick_u;
+                                    tr.4 = tr.2 + (hy_s - tr.2) / tick_u;
+                                } else {
+                                    tr.3 = tr.1;
+                                    tr.4 = tr.2;
+                                }
+                                let e = &mut self.enemies[eid];
+                                e.shift_vx = 0.0;
+                                e.shift_vy = 0.0;
+                                e.unbalance_left = 0.0;
+                                break;
+                            }
+                        }
+                    }
+                    let move_dmg = {
+                        let e = &mut self.enemies[eid];
+                        e.col = nx_s;
+                        e.row = ny_s;
+                        if e.move_true_dmg_left > 0.0 && e.move_true_dmg_per_tile > 0.0 && e.revive_invuln <= 0.0 {
+                            step_len * e.move_true_dmg_per_tile
+                        } else {
+                            0.0
+                        }
+                    };
+                    if move_dmg > 0.0 {
+                        self.apply_enemy_hp_loss(eid, move_dmg, step_len, true);
+                        if self.enemies[eid].hp <= 0.0 {
+                            self.enemies[eid].unbalance_left = 0.0;
                             break;
                         }
                     }
-                    if !e.shift_is_pull {
+                    if !is_pull {
+                        let e = &mut self.enemies[eid];
                         if new_spd <= 0.10 {
                             e.shift_vx = 0.0;
                             e.shift_vy = 0.0;
@@ -5837,6 +6008,12 @@ impl SimWorld {
                         let sc = new_spd / cur_spd;
                         e.shift_vx *= sc;
                         e.shift_vy *= sc;
+                    }
+                }
+                if let Some(bi) = boom_idx {
+                    if boom_tracks[bi].6.is_none() {
+                        boom_tracks[bi].3 = self.enemies[eid].col;
+                        boom_tracks[bi].4 = self.enemies[eid].row;
                     }
                 }
                 if !fell_in_pit {
@@ -5856,7 +6033,16 @@ impl SimWorld {
             }
 
             let (c0, r0) = (self.enemies[eid].col, self.enemies[eid].row);
-            if self.try_block_along_segment(eid, c0, r0, c0, r0) {
+            if self.try_block_along_segment(
+                eid,
+                c0,
+                r0,
+                c0,
+                r0,
+                boom_idx.map(|bi| &mut boom_tracks[bi]),
+                0.0,
+                0.0,
+            ) {
                 continue;
             }
 
@@ -5919,7 +6105,8 @@ impl SimWorld {
                 spd_mult *= 1.50;
             }
             let speed = ((eff_move_spd * 0.5).max(0.08) + charge_spd) * spd_mult;
-            let mut move_rem = speed * dt;
+            let move_total = speed * dt;
+            let mut move_rem = move_total;
             let rt_idx = self.enemies[eid].route_idx;
             let n_steps = self.routes()[rt_idx].steps.len();
 
@@ -5933,6 +6120,12 @@ impl SimWorld {
                     e.wait_left = nxt.wait_sec;
                     e.wait_until_play_time = nxt.wait_until_play_time;
                     e.invisible = nxt.wait_sec > 0.0 || nxt.wait_until_play_time > self.t;
+                    if let Some(bi) = boom_idx {
+                        boom_tracks[bi].1 = e.col;
+                        boom_tracks[bi].2 = e.row;
+                        boom_tracks[bi].3 = e.col;
+                        boom_tracks[bi].4 = e.row;
+                    }
                     break;
                 }
                 let prev_c = self.enemies[eid].col;
@@ -5946,24 +6139,50 @@ impl SimWorld {
                     (prev_c + (dx / seg_d) * move_rem, prev_r + (dy / seg_d) * move_rem, false, move_rem)
                 };
 
-                if self.try_block_along_segment(eid, prev_c, prev_r, cand_c, cand_r) {
+                let u_base = if move_total > 1e-9 { (move_total - move_rem) / move_total } else { 0.0 };
+                let u_span = if move_total > 1e-9 { consumed / move_total } else { 0.0 };
+                if self.try_block_along_segment(
+                    eid,
+                    prev_c,
+                    prev_r,
+                    cand_c,
+                    cand_r,
+                    boom_idx.map(|bi| &mut boom_tracks[bi]),
+                    u_base,
+                    u_span,
+                ) {
                     break;
                 }
 
-                let e = &mut self.enemies[eid];
-                e.col = cand_c;
-                e.row = cand_r;
-                if e.move_true_dmg_left > 0.0 && e.move_true_dmg_per_tile > 0.0 && e.revive_invuln <= 0.0 {
-                    e.hp -= consumed * e.move_true_dmg_per_tile;
+                let move_dmg = {
+                    let e = &mut self.enemies[eid];
+                    e.col = cand_c;
+                    e.row = cand_r;
+                    if e.move_true_dmg_left > 0.0 && e.move_true_dmg_per_tile > 0.0 && e.revive_invuln <= 0.0 {
+                        consumed * e.move_true_dmg_per_tile
+                    } else {
+                        0.0
+                    }
+                };
+                if move_dmg > 0.0 {
+                    self.apply_enemy_hp_loss(eid, move_dmg, consumed, true);
                 }
                 move_rem = (move_rem - consumed).max(0.0);
                 if reached_nxt {
+                    let e = &mut self.enemies[eid];
                     e.step_idx += 1;
                     if nxt.wait_sec > 0.0 || nxt.wait_until_play_time > self.t {
                         e.wait_left = nxt.wait_sec;
                         e.wait_until_play_time = nxt.wait_until_play_time;
                         break;
                     }
+                }
+            }
+
+            if let Some(bi) = boom_idx {
+                if boom_tracks[bi].6.is_none() {
+                    boom_tracks[bi].3 = self.enemies[eid].col;
+                    boom_tracks[bi].4 = self.enemies[eid].row;
                 }
             }
 
@@ -5976,42 +6195,16 @@ impl SimWorld {
                     && e.blocked_by_uid < 0
             };
             if reached_end {
-                let ends_at_goal = self.routes()[self.enemies[eid].route_idx].ends_at_defense_goal;
-                self.enemies[eid].alive = false;
-                let dev_auid = self.enemies[eid].devoured_ally_uid;
-                if dev_auid >= 0 {
-                    self.enemies[eid].devoured_ally_uid = -1;
-                    let du = dev_auid as usize;
-                    if du < self.allies.len() && self.allies[du].devoured_by_eid == eid as i32 {
-                        self.allies[du].devoured_by_eid = -1;
-                        self.dismiss_unit(du, false, "포식자 이탈 — 강제 퇴각(재배치 쿨다운 시작)");
-                    }
-                }
-                if ends_at_goal {
-                    self.enemies[eid].leaked = true;
-                    let sp = &self.stage.enemy_specs[self.enemies[eid].spec_idx];
-                    if !sp.not_count_in_total {
-                        self.leaked += 1;
-                    }
-                    let lp_loss = sp.life_point_reduce.max(0);
-                    if lp_loss > 0 {
-                        self.life_points = (self.life_points - lp_loss).max(0);
-                        if self.record_events && self.events.len() < 80 {
-                            let e = &self.enemies[eid];
-                            self.events.push(SimEventOut {
-                                time_sec: (self.t * 10.0).round() / 10.0,
-                                kind: "LEAK".to_string(),
-                                actor: sp.name.clone(),
-                                col: e.col.round() as i32,
-                                row: e.row.round() as i32,
-                                detail: format!("방어선 돌파 (남은 HP {}/{})", self.life_points, self.stage.max_lp),
-                            });
-                        }
-                    }
+                if let Some(bi) = boom_idx {
+                    boom_tracks[bi].7 = true;
+                } else {
+                    self.finish_enemy_route_end(eid);
                 }
             }
         }
-        self.pair_booms(&boom_paths);
+        if !boom_tracks.is_empty() {
+            self.resolve_boom_tracks(&boom_tracks);
+        }
     }
 
     fn tick_ally_attacks_and_heals(&mut self, dt: f64) {
@@ -6809,8 +7002,8 @@ impl SimWorld {
                         if a_spec.ally_elem_type == ElemType::Necrosis {
                             tgt.necrosis_left = tgt.necrosis_left.max(15.0);
                         } else if a_spec.ally_elem_type == ElemType::Burn {
-                            tgt.hp -= 7000.0;
                             tgt.burn_res_debuff_left = tgt.burn_res_debuff_left.max(10.0);
+                            self.apply_enemy_hp_loss(teid, 7000.0, 1.0, false);
                         }
                     }
                 }

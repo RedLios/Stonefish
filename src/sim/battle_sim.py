@@ -351,8 +351,9 @@ def _apply_runes_to_enemy_spec(spec: StageEnemyEntry, runes: StageRuneModifiers)
         updates["magic_resistance"] = min(100.0, max(0.0, float(updates["magic_resistance"])))
     if "attack_speed" in updates:
         updates["attack_speed"] = max(10.0, float(updates["attack_speed"]))
-    if runes.enemy_boom_mul != 1.0 and spec.death_boom_atk_scale > 0.0:
-        updates["death_boom_atk_scale"] = max(0.0, spec.death_boom_atk_scale * runes.enemy_boom_mul)
+    if runes.enemy_boom_mul != 1.0:
+        if spec.death_boom_atk_scale > 0.0:
+            updates["death_boom_atk_scale"] = max(0.0, spec.death_boom_atk_scale * runes.enemy_boom_mul)
         if aura := spec.boom_aura:
             updates["boom_aura"] = aura.model_copy(update={
                 "normal": tuple(v * runes.enemy_boom_mul for v in aura.normal),
@@ -384,14 +385,15 @@ def extract_battle_schedule(
     if level_json and rows > 0 and cols > 0:
         path_memo: dict[tuple[tuple[int, int], tuple[int, int], bool], list[tuple[int, int]]] = {}
         raw_routes = level_json.get("routes") or []
+        raw_extra_routes = level_json.get("extraRoutes") or []
         has_any_end_tile = any(cell.tile_key == "tile_end" for row in grid for cell in row)
 
-        for r_idx, rt in enumerate(raw_routes):
+        def _parse_raw_route(rt: Any) -> SimRoute | None:
             if not isinstance(rt, dict):
-                continue
+                return None
             mm = str(rt.get("motionMode") or "")
             if mm in ("E_NUM", ""):
-                continue
+                return None
             is_fly = mm in ("FLY", "E_FLY")
             allow_diag = bool(rt.get("allowDiagonalMove", True))
 
@@ -431,7 +433,8 @@ def extract_battle_schedule(
             disappeared = False
             pending_disappear_wait = 0.0
             pending_disappear_until = 0.0
-            for cp in rt.get("checkpoints") or []:
+            raw_cps = rt.get("checkpoints")
+            for cp in raw_cps if isinstance(raw_cps, list) else []:
                 if not isinstance(cp, dict):
                     continue
                 ctype = str(cp.get("type") or "")
@@ -518,12 +521,28 @@ def extract_battle_schedule(
 
             if len(steps) >= 2:
                 stps_t = tuple(steps)
-                routes[r_idx] = SimRoute(
+                return SimRoute(
                     motion_mode="FLY" if is_fly else "WALK",
                     steps=stps_t,
                     cum_dist_from_end=_compute_route_cum_dist(stps_t),
                     ends_at_defense_goal=ends_at_goal,
                 )
+            return None
+
+        for r_idx, rt in enumerate(raw_routes):
+            parsed_rt = _parse_raw_route(rt)
+            if parsed_rt is not None:
+                routes[r_idx] = parsed_rt
+
+        # Arknights `branches` index into `extraRoutes` (kept under disjoint keys in `routes` for Python/Rust parity).
+        extra_route_key_map: dict[int, int] = {}
+        extra_base = len(raw_routes)
+        for er_idx, ert in enumerate(raw_extra_routes):
+            parsed_ert = _parse_raw_route(ert)
+            if parsed_ert is not None:
+                mapped_key = extra_base + er_idx
+                routes[mapped_key] = parsed_ert
+                extra_route_key_map[er_idx] = mapped_key
 
         # Extract authentic SPAWN timeline across waves -> fragments -> actions
         # (Exact sequential fragment timing without artificial +2/+3s padding + real wave gating specs!)
@@ -631,10 +650,16 @@ def extract_battle_schedule(
                             continue
                         cnt_b = max(0, int(act_b.get("count") or 0))
                         iv_b = max(0.1, float(act_b.get("interval") or 1.0))
-                        ridx_b = int(act_b.get("routeIndex") or 0)
-                        if ridx_b not in routes and routes:
+                        raw_ridx_b = int(act_b.get("routeIndex") or 0)
+                        if raw_ridx_b in extra_route_key_map:
+                            ridx_b = extra_route_key_map[raw_ridx_b]
+                        elif not extra_route_key_map and raw_ridx_b in routes:
+                            ridx_b = raw_ridx_b
+                        elif routes:
                             want_mb = "FLY" if ent_b.motion == "FLY" else "WALK"
                             ridx_b = next((k for k, v in routes.items() if v.motion_mode == want_mb), next(iter(routes)))
+                        else:
+                            ridx_b = raw_ridx_b
                         for bi in range(cnt_b):
                             rt_b = b_t + a_pre_b + bi * iv_b
                             b_list.append(
@@ -1578,10 +1603,6 @@ def _build_ally_unit(
         -30.0 if tk in ("tile_deepwater", "tile_deepsea") else 0.0
     )
     tile_atk_m = 1.0
-    if tk in ("tile_yinyang_road", "tile_yinyang_wall"):
-        yy_s = float(tbb_cell.get("buff_yinyang[same].atk_scale", 0.0))
-        if yy_s > 0.5:
-            tile_atk_m = yy_s
     tile_camo = tk in CAMOUFLAGE_TILE_KEYS
 
     if hint.is_token:
@@ -4039,7 +4060,7 @@ def simulate_stage_battle(
     events: list[SimEvent] = []
     frames: list[SimFrameSnapshot] = []
     active_blasts: list[tuple[float, SimFrameBlast]] = []
-    pending_booms: list[tuple[float, _EnemyUnit, tuple[float, float, float]]] = []
+    pending_booms: list[tuple[float, _EnemyUnit, tuple[float, float, float], float]] = []
     peak_dp_wait = 0.0
 
     max_t = 7200.0
@@ -4921,55 +4942,114 @@ def simulate_stage_battle(
         eff_bat = max(0.35, bat_base / max(0.2, aspd_v / 100.0))
         return (eff_atk, eff_def, eff_res, eff_bat, spd_v)
 
+    def _apply_enemy_hp_loss(en: _EnemyUnit, dmg: float, *, hits: float = 1.0, is_dot: bool = False) -> None:
+        if dmg <= 0.0:
+            return
+        if en.spec.takes_one_damage_per_hit:
+            en.hp -= min(dmg, hits) if is_dot else hits
+        else:
+            en.hp -= dmg
+
     def _arm_boom(source: _EnemyUnit, strong: bool) -> None:
         aura = source.spec.boom_aura
+        eff_atk = _enemy_eff_stats(source)[0]
         source.hp = 0.0  # The standard death pass handles kill counts and DP.
         if aura and source.silenced_left <= 0.0:
-            pending_booms.append((t + aura.delay_sec, source, aura.strong if strong else aura.normal))
+            pending_booms.append((t + aura.delay_sec, source, aura.strong if strong else aura.normal, eff_atk))
 
-    def _try_boom_contact(source: _EnemyUnit, x1: float, y1: float) -> bool:
-        """Sweep the movement segment, including a drop-in on a stationary flyer."""
+    def _find_boom_contact(
+        source: _EnemyUnit,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+    ) -> tuple[float, float, float] | None:
+        """Sweep the movement segment for contact with a valid ally, returning `(u, hx, hy)`."""
         aura = source.spec.boom_aura
         if aura is None or source.invisible or source.hp <= 0.0:
-            return False
-        x0, y0 = source.col, source.row
+            return None
         first = math.inf
         for ally in deployed_allies:
-            if not ally.deployed or ally.hp <= 0 or ally.is_trap or ally.devoured_by_eid >= 0:
+            if (
+                not ally.deployed
+                or ally.hp <= 0
+                or ally.is_trap
+                or ally.is_skadi2_seaborn
+                or ally.devoured_by_eid >= 0
+                or ally.skill_invuln_left > 0.0
+            ):
                 continue
             hit = _segment_circle_entry(x0, y0, x1, y1, ally.hint.col, ally.hint.row, aura.trigger_radius)
             if hit:
                 first = min(first, hit[0])
         if first == math.inf:
-            return False
+            return None
         # Use the entry point, not the radial displacement used for blocking.
-        source.col = x0 + first * (x1 - x0)
-        source.row = y0 + first * (y1 - y0)
-        _arm_boom(source, strong=False)
-        return True
+        return (first, x0 + first * (x1 - x0), y0 + first * (y1 - y0))
 
-    def _pair_booms(paths: list[tuple[_EnemyUnit, float, float]]) -> None:
-        # Sweep relative motion after both flyers have moved. Comparing a new position
-        # with a peer's old one can detonate parallel flyers that never meet.
-        for i, (a, ax, ay) in enumerate(paths):
-            if not a.alive or a.hp <= 0 or a.invisible:
+    def _resolve_boom_tracks(
+        tracks: list[dict[str, Any]],
+        finish_route_end: Any,
+    ) -> None:
+        # Resolve opposite-color pair collisions and ally contacts over the same tick by earliest `u`.
+        pair_hits: list[tuple[float, int, int]] = []
+        for i, ta in enumerate(tracks):
+            a: _EnemyUnit = ta["enemy"]
+            if not ta["can_pair"] or not a.alive or a.hp <= 0.0 or a.invisible:
                 continue
-            for b, bx, by in paths[i + 1:]:
-                if not b.alive or b.hp <= 0 or b.invisible:
+            left = a.spec.boom_aura
+            a_max_u = ta["ally_hit"][0] if ta["ally_hit"] is not None else 1.0
+            for j in range(i + 1, len(tracks)):
+                tb = tracks[j]
+                b: _EnemyUnit = tb["enemy"]
+                if not tb["can_pair"] or not b.alive or b.hp <= 0.0 or b.invisible:
                     continue
-                left, right = a.spec.boom_aura, b.spec.boom_aura
+                right = b.spec.boom_aura
                 if left.prefab_key != right.prefab_key or left.yin_yang == right.yin_yang:
                     continue
+                max_u = min(a_max_u, tb["ally_hit"][0] if tb["ally_hit"] is not None else 1.0)
                 hit = _segment_circle_entry(
-                    ax - bx, ay - by, a.col - b.col, a.row - b.row, 0, 0,
+                    ta["sx"] - tb["sx"],
+                    ta["sy"] - tb["sy"],
+                    ta["ex"] - tb["ex"],
+                    ta["ey"] - tb["ey"],
+                    0.0,
+                    0.0,
                     max(left.pair_radius, right.pair_radius),
                 )
-                if hit:
-                    for unit, x, y in ((a, ax, ay), (b, bx, by)):
-                        unit.col = x + hit[0] * (unit.col - x)
-                        unit.row = y + hit[0] * (unit.row - y)
+                if hit and hit[0] <= max_u + 1e-9:
+                    pair_hits.append((min(hit[0], max_u), i, j))
+
+        pair_hits.sort(key=lambda item: (item[0], item[1], item[2]))
+        armed_u: list[float | None] = [None] * len(tracks)
+        for u, i, j in pair_hits:
+            if (armed_u[i] is not None and u > armed_u[i] + 1e-6) or (
+                armed_u[j] is not None and u > armed_u[j] + 1e-6
+            ):
+                continue
+            for idx in (i, j):
+                if armed_u[idx] is None:
+                    tr = tracks[idx]
+                    unit: _EnemyUnit = tr["enemy"]
+                    if unit.alive and unit.hp > 0.0:
+                        armed_u[idx] = u
+                        unit.col = tr["sx"] + u * (tr["ex"] - tr["sx"])
+                        unit.row = tr["sy"] + u * (tr["ey"] - tr["sy"])
                         _arm_boom(unit, strong=True)
-                    break
+
+        for idx, tr in enumerate(tracks):
+            if armed_u[idx] is not None:
+                continue
+            unit = tr["enemy"]
+            if not unit.alive or unit.hp <= 0.0:
+                continue
+            if tr["ally_hit"] is not None:
+                _, hx, hy = tr["ally_hit"]
+                unit.col = hx
+                unit.row = hy
+                _arm_boom(unit, strong=False)
+            elif tr["deferred_end"]:
+                finish_route_end(unit)
 
     routes_live: dict[int, SimRoute] = dict(schedule.routes)
 
@@ -5654,7 +5734,8 @@ def simulate_stage_battle(
                                     en_d.shred_left = max(en_d.shred_left, 10.0)
                                 _ea_d, e_def_d, e_res_d, _eb_d, _es_d = _enemy_eff_stats(en_d)
                                 hit_d = _calc_damage(u.base_atk * u.on_deploy_aoe_atk_scale, dep_dmg_t, e_def_d, e_res_d)
-                                en_d.hp -= hit_d * max(1, int(u.on_deploy_aoe_hits))
+                                aoe_hits_d = max(1, int(u.on_deploy_aoe_hits))
+                                _apply_enemy_hp_loss(en_d, hit_d * aoe_hits_d, hits=float(aoe_hits_d))
                                 if u.on_deploy_stun_sec > 0.0 and not en_d.spec.stun_immune:
                                     en_d.stun_left = max(en_d.stun_left, u.on_deploy_stun_sec)
                                 if u.shift_on_deploy and en_d.hp > 0.0:
@@ -5885,7 +5966,7 @@ def simulate_stage_battle(
                             if spec.spawn_aoe_atk_scale > 0.0:
                                 _ea_sp, ed_sp, er_sp, _eb_sp, _es_sp = _enemy_eff_stats(en_sp)
                                 dm_sp = _calc_damage(owner.base_atk * spec.spawn_aoe_atk_scale, spec.spawn_aoe_dmg_type, ed_sp, er_sp)
-                                en_sp.hp -= dm_sp * (1.0 + en_sp.fragile_pct)
+                                _apply_enemy_hp_loss(en_sp, dm_sp * (1.0 + en_sp.fragile_pct))
                             if spec.spawn_stun_sec > 0.0 and not en_sp.spec.stun_immune:
                                 en_sp.stun_left = max(en_sp.stun_left, spec.spawn_stun_sec)
                     active_blasts.append(
@@ -6031,7 +6112,7 @@ def simulate_stage_battle(
                             en_a.slow_left = max(en_a.slow_left, dt * 2.5)
                         if a.doll_aura_dps_ratio > 0.0:
                             _ea_dk, _ed_dk, e_res_dk, _eb_dk, _es_dk = _enemy_eff_stats(en_a)
-                            en_a.hp -= _calc_damage(a.base_atk * a.doll_aura_dps_ratio * dt, "ARTS", 0.0, e_res_dk)
+                            _apply_enemy_hp_loss(en_a, _calc_damage(a.base_atk * a.doll_aura_dps_ratio * dt, "ARTS", 0.0, e_res_dk), hits=dt, is_dot=True)
                     if a.ally_ep_aura_ratio > 0.0 and a.ally_elem_type:
                         # Ritualist passive elemental aura (e.g., Virtuosa T1 + S3 boosted Necrosis!)
                         ep_atk_v = a.active_atk if sk_on_a else a.base_atk
@@ -6046,7 +6127,7 @@ def simulate_stage_battle(
                             if a.ally_elem_type == "NECROSIS":
                                 en_a.necrosis_left = max(en_a.necrosis_left, 15.0)
                             elif a.ally_elem_type == "BURN":
-                                en_a.hp -= 7000.0
+                                _apply_enemy_hp_loss(en_a, 7000.0)
                                 en_a.burn_res_debuff_left = max(en_a.burn_res_debuff_left, 10.0)
 
         def _is_ally_untargetable_ranged(al: _AllyUnit) -> bool:
@@ -6170,7 +6251,7 @@ def simulate_stage_battle(
                     _ra, r_def, r_res, _rb, _rs = _enemy_eff_stats(attacker)
                     r_atk_base = al.base_atk * (1.0 + 2.0 * al.liberator_charge) if al.is_liberator else al.base_atk
                     r_dmg_t = "PHYSICAL" if al.talent_reflect_is_physical else "ARTS"
-                    attacker.hp -= _calc_damage(r_atk_base * al.talent_reflect_atk_scale, r_dmg_t, r_def, r_res)
+                    _apply_enemy_hp_loss(attacker, _calc_damage(r_atk_base * al.talent_reflect_atk_scale, r_dmg_t, r_def, r_res))
                 if sk_on_al and al.skill_reflect_atk_scale > 0.0:
                     _ra, r_def, r_res, _rb, _rs = _enemy_eff_stats(attacker)
                     if al.skill_reflect_uses_def:
@@ -6178,7 +6259,7 @@ def simulate_stage_battle(
                     else:
                         r_base_s = (al.second_cast_atk if (al.infinite_on and al.second_cast_atk > 0.0) else al.active_atk) + ally_insp_atk_buff.get(al.uid, 0.0)
                     r_dmg_t_s = "PHYSICAL" if al.skill_reflect_is_physical else "ARTS"
-                    attacker.hp -= _calc_damage(r_base_s * al.skill_reflect_atk_scale, r_dmg_t_s, r_def, r_res)
+                    _apply_enemy_hp_loss(attacker, _calc_damage(r_base_s * al.skill_reflect_atk_scale, r_dmg_t_s, r_def, r_res))
             # 3) Damage reduction (general + race-specific + active skill) & deterministic dodge (incl. Nightingale S3 Arts dodge)
             if dmg_type != "TRUE":
                 if al.dmg_reduction > 0.0:
@@ -6217,7 +6298,7 @@ def simulate_stage_battle(
                         0.0,
                         a_res,
                     )
-                    attacker.hp -= thorns_dmg
+                    _apply_enemy_hp_loss(attacker, thorns_dmg)
                 if al.barrier_hp >= dmg:
                     al.barrier_hp -= dmg
                     dmg = 0.0
@@ -6484,7 +6565,7 @@ def simulate_stage_battle(
                             if spec.spawn_aoe_atk_scale > 0.0:
                                 _ea_sp, ed_sp, er_sp, _eb_sp, _es_sp = _enemy_eff_stats(en_sp)
                                 dm_sp = _calc_damage(owner.base_atk * spec.spawn_aoe_atk_scale, spec.spawn_aoe_dmg_type, ed_sp, er_sp)
-                                en_sp.hp -= dm_sp * (1.0 + en_sp.fragile_pct)
+                                _apply_enemy_hp_loss(en_sp, dm_sp * (1.0 + en_sp.fragile_pct))
                             if spec.spawn_stun_sec > 0.0 and not en_sp.spec.stun_immune:
                                 en_sp.stun_left = max(en_sp.stun_left, spec.spawn_stun_sec)
                     active_blasts.append(
@@ -6692,7 +6773,7 @@ def simulate_stage_battle(
                         _za, z_def, z_res, _zb, _zs = _enemy_eff_stats(e)
                         z_hit = _calc_damage(z_dmg, a.active_damage_type, z_def, z_res)
                         z_frag = 1.0 + e.fragile_pct + (e.arts_fragile_pct if a.active_damage_type == "ARTS" else 0.0)
-                        e.hp -= z_hit * z_frag
+                        _apply_enemy_hp_loss(e, z_hit * z_frag, hits=dt, is_dot=True)
             elif (not sk_on_now) and a.passive_zone_dps_ratio > 0.0:
                 pz_dmg = a.base_atk * a.passive_zone_dps_ratio * dt
                 for e in live_enemies:
@@ -6702,7 +6783,7 @@ def simulate_stage_battle(
                         _za, z_def, z_res, _zb, _zs = _enemy_eff_stats(e)
                         z_hit = _calc_damage(pz_dmg, "ARTS", z_def, z_res)
                         z_frag = 1.0 + e.fragile_pct + e.arts_fragile_pct
-                        e.hp -= z_hit * z_frag
+                        _apply_enemy_hp_loss(e, z_hit * z_frag, hits=dt, is_dot=True)
 
             # Skill timer & authentic SP regeneration (including class-specific SP auras like Suzuran T1!)
             if a.infinite_on and a.infinite_dp_per_sec > 0.0:
@@ -7056,7 +7137,7 @@ def simulate_stage_battle(
                                         _ea_a, e_def_a, e_res_a, _eb_a, _es_a = _enemy_eff_stats(en_a)
                                         was_alive_a = en_a.hp > 0.0
                                         dmg_a = _calc_damage(imp_atk, "PHYSICAL", e_def_a, e_res_a) * (1.0 + en_a.fragile_pct)
-                                        en_a.hp -= dmg_a
+                                        _apply_enemy_hp_loss(en_a, dmg_a)
                                         if was_alive_a and en_a.hp <= 0.0:
                                             _award_ally_kill_stacks(a)
                                     if a.anchor_impact_stun_sec > 0.0 and not en_a.spec.stun_immune:
@@ -7158,7 +7239,7 @@ def simulate_stage_battle(
                                 _ea_s, e_def_s, e_res_s, _eb_s, _es_s = _enemy_eff_stats(en_s)
                                 dmg_t_s = a.active_damage_type if a.active_damage_type != "HEAL" else a.damage_type
                                 dmg_s = _calc_damage(a.active_atk, dmg_t_s, e_def_s, e_res_s)
-                                en_s.hp -= dmg_s
+                                _apply_enemy_hp_loss(en_s, dmg_s)
                                 if a.skill_stun_sec > 0.0 and a.shift_wall_stun_sec <= 0.0 and not en_s.spec.stun_immune:
                                     en_s.stun_left = max(en_s.stun_left, a.skill_stun_sec)
                                 if a.skill_sluggish_sec > 0.0:
@@ -7225,7 +7306,7 @@ def simulate_stage_battle(
                 en.barrier_hp = 0.0
             if en.sleep_left > 0.0 and dmg_eff > 0.0:
                 en.sleep_left = 0.0  # Damage wakes sleeping enemies (authentic Arknights!)
-            en.hp -= dmg_eff
+            _apply_enemy_hp_loss(en, dmg_eff)
 
         # 4.5) Tick battlefield gimmick devices (Ballista, Mine/Bomb, Gramophone, Blizzard, Electric) & pending branch spawns
         if pending_branch_spawns:
@@ -7424,14 +7505,63 @@ def simulate_stage_battle(
                                 al_b.stun_left = max(al_b.stun_left, 2.0)
 
         # 5) Enemy movement, CC/debuff ticks, regen, aura DPS, blocking & trap triggers
-        boom_paths = []
+        def _finish_enemy_route_end(en_end: _EnemyUnit) -> None:
+            nonlocal leaked, life_points
+            en_end.alive = False
+            if en_end.devoured_ally_uid >= 0:
+                dev_uid = en_end.devoured_ally_uid
+                en_end.devoured_ally_uid = -1
+                if dev_uid < len(allies) and allies[dev_uid].devoured_by_eid == en_end.eid:
+                    allies[dev_uid].devoured_by_eid = -1
+                    _dismiss_unit(
+                        allies[dev_uid],
+                        enemy_by_eid,
+                        voluntary=False,
+                        reason="포식자 이탈 — 강제 퇴각(재배치 쿨다운 시작)",
+                        cur_t=t,
+                    )
+            if en_end.route.ends_at_defense_goal:
+                en_end.leaked = True
+                if not en_end.spec.not_count_in_total:
+                    leaked += 1
+                lp_loss = max(0, int(en_end.spec.life_point_reduce))
+                if lp_loss > 0:
+                    life_points = max(0, life_points - lp_loss)
+                    events.append(
+                        SimEvent(
+                            round(t, 1),
+                            "LEAK",
+                            en_end.spec.name,
+                            (int(round(en_end.col)), int(round(en_end.row))),
+                            f"방어선 돌파 (남은 HP {life_points}/{max_lp})",
+                        )
+                    )
+
+        def _record_boom_ally_hit(tr: dict[str, Any], tick_u: float, hx: float, hy: float) -> None:
+            tr["ally_hit"] = (tick_u, hx, hy)
+            if tick_u > 1e-9:
+                tr["ex"] = tr["sx"] + (hx - tr["sx"]) / tick_u
+                tr["ey"] = tr["sy"] + (hy - tr["sy"]) / tick_u
+            else:
+                tr["ex"] = tr["sx"]
+                tr["ey"] = tr["sy"]
+
+        boom_tracks: list[dict[str, Any]] = []
         for e in live_enemies:
             aura = e.spec.boom_aura
-            if (
-                aura and aura.pair_radius > 0 and aura.yin_yang is not None
-                and e.spec.motion == "FLY" and not e.invisible and e.revive_invuln <= 0
-            ):
-                boom_paths.append((e, e.col, e.row))
+            boom_tr: dict[str, Any] | None = None
+            if aura is not None and not e.invisible and e.revive_invuln <= 0.0:
+                boom_tr = {
+                    "enemy": e,
+                    "sx": e.col,
+                    "sy": e.row,
+                    "ex": e.col,
+                    "ey": e.row,
+                    "can_pair": bool(aura.pair_radius > 0.0 and aura.yin_yang is not None and e.spec.motion == "FLY"),
+                    "ally_hit": None,
+                    "deferred_end": False,
+                }
+                boom_tracks.append(boom_tr)
             if e.silenced_left > 0.0:
                 e.silenced_left = max(0.0, e.silenced_left - dt)
             if e.slow_left > 0.0:
@@ -7472,13 +7602,13 @@ def simulate_stage_battle(
                 e.dot_left = max(0.0, e.dot_left - dt)
                 if e.dot_dps > 0.0:
                     _ea_dt, _ed_dt, e_res_dt, _eb_dt, _es_dt = _enemy_eff_stats(e)
-                    e.hp -= _calc_damage(e.dot_dps * dt, "ARTS", 0.0, e_res_dt)
+                    _apply_enemy_hp_loss(e, _calc_damage(e.dot_dps * dt, "ARTS", 0.0, e_res_dt), hits=dt, is_dot=True)
                 if e.dot_left <= 0.0:
                     e.dot_dps = 0.0
             if e.necrosis_left > 0.0 and e.revive_invuln <= 0.0:
                 e.necrosis_left = max(0.0, e.necrosis_left - dt)
                 # Authentic Arknights Necrosis burst on enemies: 800 Elemental DPS (bypasses DEF & RES!)
-                e.hp -= 800.0 * dt
+                _apply_enemy_hp_loss(e, 800.0 * dt, hits=dt, is_dot=True)
             if e.blink_cd > 0.0:
                 e.blink_cd = max(0.0, e.blink_cd - dt)
             if e.stun_cd > 0.0:
@@ -7650,11 +7780,21 @@ def simulate_stage_battle(
                             e.shift_wall_stun_sec = 0.0
                         break
 
-                    # 3) Commit passable 2D displacement + Weedy S3 distance-moved True Damage!
+                    # 3) Check BoomAura ally contact along slide substep, then commit displacement + Weedy S3 True Damage!
+                    if boom_tr is not None:
+                        sh_hit = _find_boom_contact(e, e.col, e.row, nx_s, ny_s)
+                        if sh_hit is not None:
+                            seg_u, hx_s, hy_s = sh_hit
+                            tick_u_s = min(1.0, max(0.0, (_sub + seg_u) / float(n_sub)))
+                            _record_boom_ally_hit(boom_tr, tick_u_s, hx_s, hy_s)
+                            e.shift_vx = 0.0
+                            e.shift_vy = 0.0
+                            e.unbalance_left = 0.0
+                            break
                     e.col = nx_s
                     e.row = ny_s
                     if e.move_true_dmg_left > 0.0 and e.move_true_dmg_per_tile > 0.0 and e.revive_invuln <= 0.0:
-                        e.hp -= step_len * e.move_true_dmg_per_tile
+                        _apply_enemy_hp_loss(e, step_len * e.move_true_dmg_per_tile, hits=step_len, is_dot=True)
                         if e.hp <= 0.0:
                             e.unbalance_left = 0.0
                             break
@@ -7670,6 +7810,9 @@ def simulate_stage_battle(
                         e.shift_vx *= scale_v
                         e.shift_vy *= scale_v
 
+                if boom_tr is not None and boom_tr["ally_hit"] is None:
+                    boom_tr["ex"] = e.col
+                    boom_tr["ey"] = e.row
                 if not fell_in_pit:
                     e.unbalance_left = max(0.0, e.unbalance_left - dt)
                     if e.unbalance_left <= 1e-6:
@@ -7689,10 +7832,22 @@ def simulate_stage_battle(
                 y0: float,
                 x1: float,
                 y1: float,
+                tick_u_base: float = 0.0,
+                tick_u_span: float = 0.0,
             ) -> bool:
                 """Intercept ground enemy at the first melee blocker hitbox touched along `(x0,y0)->(x1,y1)`."""
-                if en_obj.spec.boom_aura and _try_boom_contact(en_obj, x1, y1):
-                    return True
+                if en_obj.spec.boom_aura is not None:
+                    b_hit = _find_boom_contact(en_obj, x0, y0, x1, y1)
+                    if b_hit is not None:
+                        seg_u, hx_b, hy_b = b_hit
+                        if boom_tr is not None:
+                            tick_u_b = min(1.0, max(0.0, tick_u_base + seg_u * tick_u_span))
+                            _record_boom_ally_hit(boom_tr, tick_u_b, hx_b, hy_b)
+                        else:
+                            en_obj.col = hx_b
+                            en_obj.row = hy_b
+                            _arm_boom(en_obj, strong=False)
+                        return True
                 if en_obj.spec.motion == "FLY" or en_obj.invisible or en_obj.spec.block_cost <= 0:
                     return False
                 best_hit: tuple[float, float, float, _AllyUnit] | None = None
@@ -7854,7 +8009,8 @@ def simulate_stage_battle(
             if 0 <= erc_spd[0] < rows and 0 <= erc_spd[1] < cols and grid[erc_spd[0]][erc_spd[1]].tile_key == "tile_icestr":
                 spd_mult *= 1.50
             speed = (max(0.08, eff_move_spd * 0.5) + charge_spd) * spd_mult
-            move_rem = speed * dt
+            move_total = speed * dt
+            move_rem = move_total
             while move_rem > 1e-6 and e.step_idx < len(e.route.steps) - 1:
                 nxt = e.route.steps[e.step_idx + 1]
                 if nxt.teleport_jump:
@@ -7864,6 +8020,11 @@ def simulate_stage_battle(
                     e.wait_left = nxt.wait_sec
                     e.wait_until_play_time = nxt.wait_until_play_time
                     e.invisible = (nxt.wait_sec > 0.0) or (nxt.wait_until_play_time > t)
+                    if boom_tr is not None:
+                        boom_tr["sx"] = e.col
+                        boom_tr["sy"] = e.row
+                        boom_tr["ex"] = e.col
+                        boom_tr["ey"] = e.row
                     break
                 prev_c, prev_r = e.col, e.row
                 dx = nxt.col - prev_c
@@ -7879,15 +8040,17 @@ def simulate_stage_battle(
                     reached_nxt = False
                     consumed = move_rem
 
+                u_base = ((move_total - move_rem) / move_total) if move_total > 1e-9 else 0.0
+                u_span = (consumed / move_total) if move_total > 1e-9 else 0.0
                 # Check continuous hitbox blocking BEFORE committing movement past blocker!
-                if _try_block_along_segment(e, prev_c, prev_r, cand_c, cand_r):
+                if _try_block_along_segment(e, prev_c, prev_r, cand_c, cand_r, u_base, u_span):
                     move_rem = 0.0
                     break
 
                 e.col = cand_c
                 e.row = cand_r
                 if e.move_true_dmg_left > 0.0 and e.move_true_dmg_per_tile > 0.0 and e.revive_invuln <= 0.0:
-                    e.hp -= consumed * e.move_true_dmg_per_tile
+                    _apply_enemy_hp_loss(e, consumed * e.move_true_dmg_per_tile, hits=consumed, is_dot=True)
                 move_rem = max(0.0, move_rem - consumed)
                 if reached_nxt:
                     e.step_idx += 1
@@ -7896,40 +8059,19 @@ def simulate_stage_battle(
                         e.wait_until_play_time = nxt.wait_until_play_time
                         break
 
+            if boom_tr is not None and boom_tr["ally_hit"] is None:
+                boom_tr["ex"] = e.col
+                boom_tr["ey"] = e.row
+
             # Reached route end? Only deduct LP / LEAK if route actually terminates at a defense goal (`tile_end`)!
             if e.step_idx >= len(e.route.steps) - 1 and e.wait_left <= 0.0 and e.wait_until_play_time <= t and e.blocked_by_uid < 0:
-                e.alive = False
-                if e.devoured_ally_uid >= 0:
-                    dev_uid = e.devoured_ally_uid
-                    e.devoured_ally_uid = -1
-                    if dev_uid < len(allies) and allies[dev_uid].devoured_by_eid == e.eid:
-                        allies[dev_uid].devoured_by_eid = -1
-                        _dismiss_unit(
-                            allies[dev_uid],
-                            enemy_by_eid,
-                            voluntary=False,
-                            reason="포식자 이탈 — 강제 퇴각(재배치 쿨다운 시작)",
-                            cur_t=t,
-                        )
-                if e.route.ends_at_defense_goal:
-                    e.leaked = True
-                    if not e.spec.not_count_in_total:
-                        leaked += 1
-                    lp_loss = max(0, int(e.spec.life_point_reduce))
-                    if lp_loss > 0:
-                        life_points = max(0, life_points - lp_loss)
-                        events.append(
-                            SimEvent(
-                                round(t, 1),
-                                "LEAK",
-                                e.spec.name,
-                                (int(round(e.col)), int(round(e.row))),
-                                f"방어선 돌파 (남은 HP {life_points}/{max_lp})",
-                            )
-                        )
+                if boom_tr is not None:
+                    boom_tr["deferred_end"] = True
+                else:
+                    _finish_enemy_route_end(e)
 
-        if len(boom_paths) >= 2:
-            _pair_booms(boom_paths)
+        if boom_tracks:
+            _resolve_boom_tracks(boom_tracks, _finish_enemy_route_end)
 
         # 6) Ally attacks & healing (full 71-branch sub-profession traits, CC, shared debuffs & elemental damage!)
         def _apply_ally_cold_to_enemy(en_c: _EnemyUnit, dur: float) -> None:
@@ -8387,7 +8529,7 @@ def simulate_stage_battle(
                         if a.ally_elem_type == "NECROSIS":
                             tgt.necrosis_left = max(tgt.necrosis_left, 15.0)
                         elif a.ally_elem_type == "BURN":
-                            tgt.hp -= 7000.0
+                            _apply_enemy_hp_loss(tgt, 7000.0)
                             tgt.burn_res_debuff_left = max(tgt.burn_res_debuff_left, 10.0)
 
                 if a.dp_on_hit > 0.0:
@@ -8586,9 +8728,9 @@ def simulate_stage_battle(
         # Select victims at impact, even when the last enemy has already died.
         if pending_booms:
             waiting = []
-            for due, source, scales in pending_booms:
+            for due, source, scales, eff_atk in pending_booms:
                 if due > t + 1e-6:
-                    waiting.append((due, source, scales))
+                    waiting.append((due, source, scales, eff_atk))
                     continue
                 radius = source.spec.death_boom_radius
                 color = source.spec.boom_aura.yin_yang
@@ -8598,7 +8740,7 @@ def simulate_stage_battle(
                         continue
                     target = grid[row][col].yin_yang
                     index = 0 if color is None or target is None else (1 if color == target else 2)
-                    _apply_damage_to_ally(ally, source.spec.atk * scales[index], "ARTS", attacker=source, cur_t=t)
+                    _apply_damage_to_ally(ally, eff_atk * scales[index], "ARTS", attacker=source, cur_t=t)
                 active_blasts.append((t + 0.9, SimFrameBlast(source.col, source.row, radius, True, source.spec.name)))
             pending_booms = waiting
 

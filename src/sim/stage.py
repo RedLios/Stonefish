@@ -243,6 +243,7 @@ class StageEnemyEntry(BaseModel):
     death_boom_atk_scale: float = Field(default=0.0, ge=0.0)
     death_boom_radius: float = Field(default=1.45, ge=0.0)
     boom_aura: BoomAura | None = None
+    takes_one_damage_per_hit: bool = False
     charge_speed_bonus: float = Field(default=0.0, ge=0.0)
     charge_atk_scale: float = Field(default=1.0, ge=1.0)
     aura_dps: float = Field(default=0.0, ge=0.0)
@@ -1108,7 +1109,8 @@ def _resolve_stage_enemy_entry(
                 base_ed = _merge_enemy_data(base_ed, ed)
     merged = _merge_enemy_data(base_ed, ov_data)
     attrs = merged.get("attributes") or {}
-    hb_entry = hb_enemies.get(eid) or {}
+    prefab_key = str(_extract_mval(merged.get("prefabKey"), "") or "")
+    hb_entry = hb_enemies.get(eid) or (hb_enemies.get(prefab_key) if prefab_key else None) or {}
 
     e_name = str(_extract_mval(merged.get("name"), hb_entry.get("name") or eid) or eid)
     db_desc = clean_rich_text(str(_extract_mval(merged.get("description"), "") or ""))
@@ -1509,6 +1511,16 @@ def _resolve_stage_enemy_entry(
             strong=boom_scales("_2"),
         )
         has_sil_ability = not sil_imm
+    takes_one_damage_per_hit = (
+        0.0 < e_hp <= 100.0
+        and (
+            "일정 횟수의 대미지를 받을 시 파괴" in ability_text
+            or "受到一定次数的伤害后被摧毁" in ability_text
+            or "수차례 공격받으면 쓰러" in ability_text
+            or bool(re.search(r"\d+회\s*피격\s*시\s*쓰러", ability_text))
+            or bool(re.search(r"공격을\s*\d+회\s*받아야\s*쓰러", ability_text))
+        )
+    )
     charge_speed_bonus = float(bb_map.get("speedup.move_speed") or 0.0)
     charge_atk_scale = 1.0
     summon_enemy_id = ""
@@ -1859,6 +1871,7 @@ def _resolve_stage_enemy_entry(
         death_boom_atk_scale=round(death_boom_atk_scale, 3),
         death_boom_radius=round(death_boom_radius, 2),
         boom_aura=boom_aura,
+        takes_one_damage_per_hit=takes_one_damage_per_hit,
         charge_speed_bonus=round(charge_speed_bonus, 2),
         charge_atk_scale=round(charge_atk_scale, 2),
         aura_dps=round(aura_dps, 1),
