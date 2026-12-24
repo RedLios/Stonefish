@@ -67,6 +67,25 @@ def test_roundtrip(repo):
     assert back.placements == rec.placements
 
 
+def test_roundtrip_keeps_elite_zero(repo):
+    """An explicit `"elite": 0` requirement means E0, not "unspecified"; both parsers must keep it."""
+    from src.core.operator_names import TokenTrapNameIndex
+    from src.ml.copilot import parse_copilot_full
+
+    stage = repo.load_stage("1-7")
+    rec = parse_copilot(_load(), names=NAMES, stage_repo=repo)
+    squad = [rec.squad[0].model_copy(update={"phase": 0, "level": 30}), *rec.squad[1:]]
+    out = export_copilot(stage, squad, rec.placements, names=NAMES)
+    assert out["opers"][0]["requirements"] == {"elite": 0, "level": 30}
+
+    back = parse_copilot(out, names=NAMES, stage_repo=repo)
+    assert (back.squad[0].phase, back.squad[0].level) == (0, 30)
+    full = parse_copilot_full(
+        out, names=NAMES, token_index=TokenTrapNameIndex.load(), char_to_token_ids={}, stage_repo=repo
+    )
+    assert (full.squad[0].phase, full.squad[0].level) == (0, 30)
+
+
 def test_out_of_grid_raises(repo):
     data = _load()
     data["actions"] = [{"name": "杜林", "location": [50, 3], "direction": "Left"}]

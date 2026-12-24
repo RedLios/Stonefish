@@ -136,9 +136,10 @@ def parse_copilot(
             if not (0 <= skill <= 3):
                 skill = 1
             req = spec.get("requirements") if isinstance(spec.get("requirements"), dict) else {}
-            elite = _safe_int(req.get("elite"), 0)
+            # -1 = not given; an explicit 0 is E0, which the old `elite > 0` check turned into E2
+            elite = _safe_int(req.get("elite"), -1)
             level = _safe_int(req.get("level"), 0)
-            phase = min(2, max(0, elite)) if elite > 0 else DEFAULT_PHASE
+            phase = min(2, elite) if elite >= 0 else DEFAULT_PHASE
             lvl = min(90, max(1, level)) if level > 0 else DEFAULT_LEVEL
             members[char_id] = ClearSquadMember(
                 char_id=char_id,
@@ -483,9 +484,10 @@ def parse_copilot_full(
             skill_usage = _safe_int(su_raw, -1) if su_raw is not None else -1
             skill_times = max(1, _safe_int(spec.get("skill_times"), 1))
             req = spec.get("requirements") if isinstance(spec.get("requirements"), dict) else {}
-            elite = _safe_int(req.get("elite"), 0)
+            # -1 = not given; an explicit 0 is E0, which the old `elite > 0` check turned into E2
+            elite = _safe_int(req.get("elite"), -1)
             level = _safe_int(req.get("level"), 0)
-            phase = min(2, max(0, elite)) if elite > 0 else DEFAULT_PHASE
+            phase = min(2, elite) if elite >= 0 else DEFAULT_PHASE
             lvl = min(90, max(1, level)) if level > 0 else DEFAULT_LEVEL
             members[char_id] = FullSquadMember(
                 char_id=char_id,
