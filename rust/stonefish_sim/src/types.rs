@@ -308,6 +308,8 @@ pub struct TileCellSpec {
     pub col: i32,
     pub buildable: BuildableType,
     pub is_highland: bool,
+    #[serde(default)]
+    pub yin_yang: Option<u8>,
     pub is_fly_only: bool,
     pub is_wall: bool,
     pub is_hole: bool,
@@ -400,6 +402,17 @@ pub struct DeviceSpec {
     pub initial_cnt: i32,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct BoomAura {
+    pub prefab_key: String,
+    pub trigger_radius: f64,
+    pub pair_radius: f64,
+    pub yin_yang: Option<u8>,
+    pub normal: [f64; 3],
+    pub strong: [f64; 3],
+    pub delay_sec: f64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct EnemySpec {
     pub enemy_id: String,
@@ -456,6 +469,7 @@ pub struct EnemySpec {
     pub multi_target_count: i32,
     pub death_boom_atk_scale: f64,
     pub death_boom_radius: f64,
+    pub boom_aura: Option<Box<BoomAura>>,
     pub charge_speed_bonus: f64,
     pub charge_atk_scale: f64,
     pub aura_dps: f64,
@@ -597,6 +611,8 @@ impl EnemySpec {
             multi_target_count: ji(v, "multi_target_count", 1),
             death_boom_atk_scale: jf(v, "death_boom_atk_scale", 0.0),
             death_boom_radius: jf(v, "death_boom_radius", 1.45),
+            boom_aura: v.get("boom_aura").filter(|a| a.is_object())
+                .and_then(|a| serde_json::from_value(a.clone()).ok()),
             charge_speed_bonus: jf(v, "charge_speed_bonus", 0.0),
             charge_atk_scale: jf(v, "charge_atk_scale", 1.0),
             aura_dps: jf(v, "aura_dps", 0.0),

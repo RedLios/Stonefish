@@ -167,6 +167,20 @@ class EnemyAbilityItem(BaseModel):
     text_format: str = "NORMAL"  # TITLE | NORMAL | SILENCE
 
 
+class BoomAura(BaseModel):
+    """Contact-triggered Arts blast. Scales are absolute (neutral, same, opposite)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    prefab_key: str
+    trigger_radius: float = Field(gt=0.0)
+    pair_radius: float = Field(ge=0.0)
+    yin_yang: int | None
+    normal: tuple[float, float, float]
+    strong: tuple[float, float, float]
+    delay_sec: float = 0.5
+
+
 class StageEnemyEntry(BaseModel):
     """Resolved enemy statistics, official handbook gimmicks, and spawn count in a stage."""
 
@@ -228,6 +242,7 @@ class StageEnemyEntry(BaseModel):
     multi_target_count: int = Field(default=1, ge=1, le=5)
     death_boom_atk_scale: float = Field(default=0.0, ge=0.0)
     death_boom_radius: float = Field(default=1.45, ge=0.0)
+    boom_aura: BoomAura | None = None
     charge_speed_bonus: float = Field(default=0.0, ge=0.0)
     charge_atk_scale: float = Field(default=1.0, ge=1.0)
     aura_dps: float = Field(default=0.0, ge=0.0)
@@ -311,6 +326,13 @@ class StageEnemyEntry(BaseModel):
     abilities: list[EnemyAbilityItem] = Field(default_factory=list)
     gimmick_tags: list[str] = Field(default_factory=list)
 
+    @property
+    def unconditional_boom_scale(self) -> float:
+        # BoomAura only explodes on contact. An ordinary kill must also bypass the tag fallback.
+        if self.boom_aura is not None:
+            return 0.0
+        return self.death_boom_atk_scale or (2.2 if "사망효과" in self.gimmick_tags else 0.0)
+
 
 class StageEnemySummary(BaseModel):
     """Aggregated enemy wave, defense, and threat statistics for a stage."""
@@ -358,6 +380,14 @@ class StageTileCell(BaseModel):
     height_type: str = "LOWLAND"  # LOWLAND | HIGHLAND
     passable_mask: str = "ALL"  # ALL | FLY_ONLY | NONE
     blackboard: dict[str, float] = Field(default_factory=dict)
+
+    @property
+    def yin_yang(self) -> int | None:
+        if self.tile_key in ("tile_yinyang_road", "tile_yinyang_wall"):
+            value = self.blackboard.get("dynamic")
+            if value in (0, 1):
+                return int(value)
+        return None
 
 
 class StageRoutePreview(BaseModel):
@@ -1455,6 +1485,30 @@ def _resolve_stage_enemy_entry(
     multi_target_count = 1
     death_boom_atk_scale = max(float(bb_map.get("boom.atk_scale") or 0.0), float(bb_map.get("boomb.atk_scale") or 0.0))
     death_boom_radius = float(bb_map.get("boom.range_radius") or 1.45)
+    boom_aura = None
+    if bb_map.get("boomaura.range_radius", 0.0) > 0.0:
+        # Liang's projectile radius and delay are separate from the two contact radii.
+        # https://prts.wiki/w/梁
+        death_boom_radius = bb_map.get("boom.range_radius", 1.25)
+        color = bb_map.get("yinyang.dynamic")
+
+        def boom_scales(suffix: str) -> tuple[float, float, float]:
+            base = bb_map.get("boom.atk_scale" + suffix, 0.0)
+            return (
+                base,
+                bb_map.get("boomtosame.atk_scale" + suffix, base),
+                bb_map.get("boomtodiff.atk_scale" + suffix, base),
+            )
+
+        boom_aura = BoomAura(
+            prefab_key=str(_extract_mval(merged.get("prefabKey"), eid) or eid),
+            trigger_radius=bb_map["boomaura.range_radius"],
+            pair_radius=max(0.0, bb_map.get("boomaura[yinyang].range_radius", 0.0)),
+            yin_yang=int(color) if color in (0, 1) else None,
+            normal=boom_scales(""),
+            strong=boom_scales("_2"),
+        )
+        has_sil_ability = not sil_imm
     charge_speed_bonus = float(bb_map.get("speedup.move_speed") or 0.0)
     charge_atk_scale = 1.0
     summon_enemy_id = ""
@@ -1804,6 +1858,7 @@ def _resolve_stage_enemy_entry(
         multi_target_count=multi_target_count,
         death_boom_atk_scale=round(death_boom_atk_scale, 3),
         death_boom_radius=round(death_boom_radius, 2),
+        boom_aura=boom_aura,
         charge_speed_bonus=round(charge_speed_bonus, 2),
         charge_atk_scale=round(charge_atk_scale, 2),
         aura_dps=round(aura_dps, 1),

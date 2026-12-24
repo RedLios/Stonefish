@@ -1,5 +1,5 @@
 use crate::engine::GridMask;
-use crate::types::{DamageType, TileCellSpec, BLOCK_ENGAGE_RADIUS, BLOCK_STOP_OFFSET};
+use crate::types::{DamageType, TileCellSpec, BLOCK_STOP_OFFSET};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -61,8 +61,8 @@ pub fn segment_circle_entry(
     y1: f64,
     cx: f64,
     cy: f64,
+    radius: f64,
 ) -> Option<(f64, f64, f64)> {
-    let radius = BLOCK_ENGAGE_RADIUS;
     let stop_offset = BLOCK_STOP_OFFSET;
     let sx = x0 - cx;
     let sy = y0 - cy;
