@@ -97,6 +97,8 @@ def summarize_ally_unit_skill(u: _AllyUnit) -> str:
         parts.append(f"범위감속-{int(round(u.skill_range_slow_pct * 100))}%")
     if u.skill_zone_dps_ratio > 0.0:
         parts.append(f"장판 {int(round(u.skill_zone_dps_ratio * 100))}%/s")
+    if u.skill_enemy_dot_dps > 0.0 and u.skill_enemy_dot_dur > 0.0:
+        parts.append(f"도트 {u.skill_enemy_dot_dps:.0f}/s({u.skill_enemy_dot_dur:g}s)")
     if u.skill_end_self_stun_sec > 0.0:
         parts.append(f"종료후 자가기절 {u.skill_end_self_stun_sec:g}s")
     if u.is_infinite:
@@ -106,6 +108,65 @@ def summarize_ally_unit_skill(u: _AllyUnit) -> str:
     elif u.duration > 0.0:
         parts.append(f"{u.duration:g}s")
     return " · ".join(parts) if parts else "기본 강화"
+
+
+_EXPLICIT_DOT_BB_RE = re.compile(
+    r"(?:^|[.@])(?:poison_damage|dot_damage|bleed_atk_scale|burn\.atk_scale)$|\[dot\]\.(?:atk_scale|atk_ratio)$"
+)
+_ENEMY_DOT_PHRASE_RE = re.compile(r"(초당.{0,28}(?:마법|물리|트루)\s*대미지|중독|출혈)")
+
+
+def _has_explicit_dot_bb(bb: dict[str, object]) -> list[str]:
+    found: list[str] = []
+    for k, v in (bb or {}).items():
+        kl = str(k).lower()
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            continue
+        if fv > 0.0 and _EXPLICIT_DOT_BB_RE.search(kl):
+            found.append(str(k))
+    return found
+
+
+def audit_operator_talents(
+    lo: OperatorLoadout,
+    u: _AllyUnit,
+) -> list[SkillAuditIssue]:
+    """Audit operator talents against `_AllyUnit` to catch silent talent parsing omissions (e.g., poison/DoT)."""
+    op = lo.operator
+    issues: list[SkillAuditIssue] = []
+    for t in op.talents:
+        td = t.description or ""
+        tbb = t.blackboard or {}
+        explicit_keys = _has_explicit_dot_bb(tbb)
+        is_ctx_dot = (
+            bool(_ENEMY_DOT_PHRASE_RE.search(td))
+            and "<대역>" not in td
+            and "회복" not in td
+            and "자신의 HP" not in td
+            and any(k in td for k in ("공격 시", "공격이", "공격할 때마다", "중독", "출혈", "저지한 적"))
+        )
+        if (explicit_keys or is_ctx_dot) and (
+            u.talent_enemy_dot_dps <= 0.0
+            and u.passive_zone_dps_ratio <= 0.0
+            and u.doll_aura_dps_ratio <= 0.0
+        ):
+            issues.append(
+                SkillAuditIssue(
+                    severity="error",
+                    code="UNHANDLED_TALENT_DOT",
+                    char_id=op.char_id,
+                    operator_name=op.name,
+                    skill_slot=0,
+                    skill_id=t.name,
+                    message=(
+                        f"재능 '{t.name}'에 적 대상 DoT/중독/출혈이 있으나 파싱 누락 "
+                        f"(explicit_keys={explicit_keys}, bb={list(tbb.keys())[:5]})"
+                    ),
+                )
+            )
+    return issues
 
 
 def audit_loadout_skill(
@@ -210,10 +271,18 @@ def audit_loadout_skill(
             "행동 불가/무적 설명이 있으나 skill_invuln_startup 또는 skill_stops_attacking이 비어 있음",
         )
 
-    # 5) Active timed skill with near-zero parsed combat effect
-    no_effect = (
-        u.duration > 0.0
-        and abs(u.active_atk - u.base_atk) < 1.0
+    # 4.5) Unhandled enemy DoT / poison / bleed / burn in skill blackboard or description
+    explicit_dot_keys = _has_explicit_dot_bb(bb)
+    if explicit_dot_keys and u.skill_enemy_dot_dps <= 0.0 and u.skill_zone_dps_ratio <= 0.0:
+        _add(
+            "error",
+            "UNHANDLED_ENEMY_DOT",
+            f"스킬 블랙보드에 DoT 키({explicit_dot_keys})가 있으나 skill_enemy_dot_dps / skill_zone_dps_ratio가 모두 0",
+        )
+
+    # 5) Active timed or passive-infinite skill with near-zero parsed combat effect
+    no_effect_core = (
+        abs(u.active_atk - u.base_atk) < 1.0
         and abs(u.active_def - u.base_def) < 1.0
         and abs(u.active_bat - u.base_bat) < 0.01
         and u.active_targets == u.base_targets
@@ -221,6 +290,7 @@ def audit_loadout_skill(
         and u.dp_gen_amount == 0.0
         and not u.skill_stops_attacking
         and u.skill_zone_dps_ratio == 0.0
+        and u.skill_enemy_dot_dps == 0.0
         and u.skill_range_slow_pct == 0.0
         and u.skill_stun_sec == 0.0
         and u.skill_invuln_startup == 0.0
@@ -240,11 +310,17 @@ def audit_loadout_skill(
         and not u.is_kaltsit
         and not u.is_ling_owner
     )
-    if no_effect:
+    if u.duration > 0.0 and no_effect_core:
         _add(
             "info",
             "ZERO_PARSED_EFFECT",
             f"지속 스킬({u.duration:g}s)이지만 기본 상태와 파싱 차이가 없음 (bb={list(bb.keys())[:5]})",
+        )
+    elif u.is_infinite and u.sp_cost <= 0.0 and bb and no_effect_core:
+        _add(
+            "info",
+            "PASSIVE_ZERO_PARSED_EFFECT",
+            f"패시브 무한 스킬이지만 기본 상태와 파싱 차이가 없음 (bb={list(bb.keys())[:5]})",
         )
 
     return issues
@@ -264,6 +340,7 @@ def audit_all_loadouts(
         melee_rc,
     )
     all_issues: list[SkillAuditIssue] = []
+    seen_chars: set[str] = set()
     checked = 0
     for lo in loadouts:
         if lo.skill is None:
@@ -272,5 +349,8 @@ def audit_all_loadouts(
         rc = ranged_rc if lo.operator.position == "RANGED" else melee_rc
         hint = create_manual_placement_hint(stage, lo, rc[0], rc[1], 0)
         u = _build_ally_unit(0, hint, stage, None)
+        if lo.operator.char_id not in seen_chars:
+            seen_chars.add(lo.operator.char_id)
+            all_issues.extend(audit_operator_talents(lo, u))
         all_issues.extend(audit_loadout_skill(lo, u))
     return SkillAuditReport(total_checked=checked, issues=tuple(all_issues))

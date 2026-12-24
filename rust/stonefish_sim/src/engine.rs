@@ -387,6 +387,7 @@ pub struct EnemyState {
     pub fragile_left: f64,
     pub dot_dps: f64,
     pub dot_left: f64,
+    pub dot_sources: Vec<(usize, f64, f64)>,
     pub elem_gauge: f64,
     pub elem_type_active: ElemType,
     pub necrosis_left: f64,
@@ -2019,6 +2020,7 @@ impl SimWorld {
             fragile_left: 0.0,
             dot_dps: 0.0,
             dot_left: 0.0,
+            dot_sources: Vec::new(),
             elem_gauge: 0.0,
             elem_type_active: ElemType::None,
             necrosis_left: 0.0,
@@ -5695,7 +5697,7 @@ impl SimWorld {
                 }
             };
             // Tick timers
-            let mut dot_dmg = 0.0;
+            let mut dot_ticks: Vec<f64> = Vec::new();
             let mut necrosis_tick = false;
             {
                 let e = &mut self.enemies[eid];
@@ -5733,10 +5735,20 @@ impl SimWorld {
                 if e.burn_res_debuff_left > 0.0 {
                     e.burn_res_debuff_left = (e.burn_res_debuff_left - dt).max(0.0);
                 }
-                if e.dot_left > 0.0 && e.revive_invuln <= 0.0 {
+                if !e.dot_sources.is_empty() && e.revive_invuln <= 0.0 {
+                    for entry in &mut e.dot_sources {
+                        entry.2 = (entry.2 - dt).max(0.0);
+                        if entry.1 > 0.0 {
+                            dot_ticks.push(entry.1 * dt);
+                        }
+                    }
+                    e.dot_sources.retain(|entry| entry.2 > 0.0);
+                    e.dot_dps = e.dot_sources.iter().map(|entry| entry.1).sum();
+                    e.dot_left = e.dot_sources.iter().map(|entry| entry.2).fold(0.0_f64, f64::max);
+                } else if e.dot_left > 0.0 && e.revive_invuln <= 0.0 {
                     e.dot_left = (e.dot_left - dt).max(0.0);
                     if e.dot_dps > 0.0 {
-                        dot_dmg = e.dot_dps * dt;
+                        dot_ticks.push(e.dot_dps * dt);
                     }
                     if e.dot_left <= 0.0 {
                         e.dot_dps = 0.0;
@@ -5763,10 +5775,12 @@ impl SimWorld {
                     }
                 }
             }
-            if dot_dmg > 0.0 {
+            if !dot_ticks.is_empty() {
                 let (_, _, e_res, _, _) = self.enemy_eff_stats(eid);
-                let dd = calc_damage(dot_dmg, DamageType::Arts, 0.0, e_res);
-                self.apply_enemy_hp_loss(eid, dd, dt, true);
+                for dt_raw in dot_ticks {
+                    let dd = calc_damage(dt_raw, DamageType::Arts, 0.0, e_res);
+                    self.apply_enemy_hp_loss(eid, dd, dt, true);
+                }
             }
             if necrosis_tick {
                 self.apply_enemy_hp_loss(eid, 800.0 * dt, dt, true);
@@ -6930,8 +6944,15 @@ impl SimWorld {
                         tgt.fear_left = tgt.fear_left.max(a_spec.skill_fear_sec);
                     }
                     if a_spec.skill_enemy_dot_dps > 0.0 && a_spec.skill_enemy_dot_dur > 0.0 {
-                        tgt.dot_dps = tgt.dot_dps.max(a_spec.skill_enemy_dot_dps);
-                        tgt.dot_left = tgt.dot_left.max(a_spec.skill_enemy_dot_dur);
+                        let sk_key = (uid * 2) + 1;
+                        if let Some(slot) = tgt.dot_sources.iter_mut().find(|entry| entry.0 == sk_key) {
+                            slot.1 = slot.1.max(a_spec.skill_enemy_dot_dps);
+                            slot.2 = slot.2.max(a_spec.skill_enemy_dot_dur);
+                        } else {
+                            tgt.dot_sources.push((sk_key, a_spec.skill_enemy_dot_dps, a_spec.skill_enemy_dot_dur));
+                        }
+                        tgt.dot_dps = tgt.dot_sources.iter().map(|entry| entry.1).sum();
+                        tgt.dot_left = tgt.dot_sources.iter().map(|entry| entry.2).fold(0.0_f64, f64::max);
                     }
                     if a_spec.skill_fragile_pct > 0.0 {
                         tgt.fragile_pct = tgt.fragile_pct.max(a_spec.skill_fragile_pct);
@@ -6940,8 +6961,15 @@ impl SimWorld {
                 }
                 if a_spec.talent_enemy_dot_dps > 0.0 && a_spec.talent_enemy_dot_dur > 0.0 {
                     let tgt = &mut self.enemies[teid];
-                    tgt.dot_dps = tgt.dot_dps.max(a_spec.talent_enemy_dot_dps);
-                    tgt.dot_left = tgt.dot_left.max(a_spec.talent_enemy_dot_dur);
+                    let tal_key = uid * 2;
+                    if let Some(slot) = tgt.dot_sources.iter_mut().find(|entry| entry.0 == tal_key) {
+                        slot.1 = slot.1.max(a_spec.talent_enemy_dot_dps);
+                        slot.2 = slot.2.max(a_spec.talent_enemy_dot_dur);
+                    } else {
+                        tgt.dot_sources.push((tal_key, a_spec.talent_enemy_dot_dps, a_spec.talent_enemy_dot_dur));
+                    }
+                    tgt.dot_dps = tgt.dot_sources.iter().map(|entry| entry.1).sum();
+                    tgt.dot_left = tgt.dot_sources.iter().map(|entry| entry.2).fold(0.0_f64, f64::max);
                 }
                 if a_spec.talent_on_hit_slow_pct > 0.0 && a_spec.talent_on_hit_slow_dur > 0.0 {
                     let tgt = &mut self.enemies[teid];

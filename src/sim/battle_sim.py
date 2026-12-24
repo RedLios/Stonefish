@@ -1174,6 +1174,7 @@ class _EnemyUnit:
     fragile_left: float = 0.0
     dot_dps: float = 0.0
     dot_left: float = 0.0
+    dot_sources: dict[int, list[float]] = field(default_factory=dict)  # attacker_uid -> [dps, time_left]
     elem_gauge: float = 0.0
     elem_type_active: str = ""
     necrosis_left: float = 0.0  # 800 Elemental DPS + -50% enemy ATK for 15s!
@@ -1557,6 +1558,173 @@ def _lookup_module_part_overrides(
                         )
                     )
     return extra_talents, trait_bb_add, " ".join(trait_desc_add)
+
+
+_ENEMY_DOT_DESC_RE = re.compile(r"(초당.{0,28}(?:마법|물리|트루)\s*대미지|중독|출혈)")
+
+
+def _extract_enemy_dot_from_bb(
+    desc: str,
+    bb: dict[str, Any],
+    base_atk: float,
+    *,
+    is_skill: bool = False,
+) -> tuple[float, float]:
+    """Extract `(dot_dps, dot_dur)` for enemy-directed DoTs across all Arknights blackboard key conventions."""
+    if not bb:
+        return (0.0, 0.0)
+    low_bb: dict[str, float] = {}
+    for k, v in bb.items():
+        try:
+            low_bb[str(k).lower()] = float(v)
+        except (TypeError, ValueError):
+            pass
+
+    dot_dps = 0.0
+    dot_dur = 0.0
+
+    def _pick_dur(prefix: str = "", default: float = 3.0) -> float:
+        cands: list[str] = []
+        if prefix:
+            cands.extend([f"{prefix}.duration", f"{prefix}@duration"])
+        cands.extend(
+            [
+                "dot_duration",
+                "debuff_duration",
+                "attack@duration",
+                "bleed_duration",
+                "burn_duration",
+                "duration",
+                "projectile_delay_time",
+                "max_duration",
+                "hit_duration",
+                "attack@sluggish",
+            ]
+        )
+        for ck in cands:
+            val = low_bb.get(ck, 0.0)
+            if val >= 1.0:
+                return min(30.0, val)
+        return default
+
+    dot_iv = max(
+        0.5,
+        float(
+            next(
+                (
+                    v
+                    for k, v in low_bb.items()
+                    if (k == "interval" or k.endswith(".interval") or k.endswith("@interval")) and v > 0.0
+                ),
+                1.0,
+            )
+        ),
+    )
+    m_stk = max(
+        1.0,
+        float(
+            low_bb.get("max_stack_cnt")
+            or low_bb.get("attack@max_stack_cnt")
+            or low_bb.get("max_cnt")
+            or 1.0
+        ),
+    )
+    exp_stk = min(3.5, max(1.0, m_stk * 0.7)) if m_stk >= 2.0 else 1.0
+
+    # 1) Explicit DoT / Poison / Bleed / Burn keys (unambiguous enemy DoT regardless of phrasing)
+    for bk, bv in low_bb.items():
+        if bv <= 0.0:
+            continue
+        if bk == "poison_damage" or bk.endswith(".poison_damage") or bk.endswith("@poison_damage"):
+            pref = bk.rsplit(".", 1)[0] if "." in bk else (bk.rsplit("@", 1)[0] if "@" in bk else "")
+            dot_dps = max(dot_dps, bv / dot_iv)
+            dot_dur = max(dot_dur, _pick_dur(pref, 3.0))
+        elif bk == "dot_damage" or bk.endswith(".dot_damage") or bk.endswith("@dot_damage"):
+            pref = bk.rsplit(".", 1)[0] if "." in bk else (bk.rsplit("@", 1)[0] if "@" in bk else "")
+            dot_dps = max(dot_dps, bv / dot_iv)
+            dot_dur = max(dot_dur, _pick_dur(pref, 6.0))
+        elif bk == "bleed_atk_scale" or bk.endswith(".bleed_atk_scale"):
+            dot_dps = max(dot_dps, base_atk * bv / dot_iv)
+            dot_dur = max(dot_dur, _pick_dur("", 3.0))
+        elif bk == "burn.atk_scale" or bk.endswith(".burn.atk_scale") or bk.endswith("@burn.atk_scale"):
+            dot_dps = max(dot_dps, base_atk * bv / dot_iv)
+            dot_dur = max(dot_dur, _pick_dur("", 3.0))
+        elif "[dot]." in bk and (bk.endswith(".atk_scale") or bk.endswith(".atk_ratio")):
+            pref = bk.rsplit(".", 1)[0]
+            dot_dps = max(dot_dps, base_atk * bv / dot_iv)
+            dot_dur = max(dot_dur, _pick_dur(pref, 4.0))
+
+    if dot_dps > 0.0:
+        return (dot_dps, dot_dur)
+
+    # 2) Contextual enemy-DoT keys backed by description cues (excludes Dollkeeper substitute & self-HP drain)
+    if not desc or "<대역>" in desc or not _ENEMY_DOT_DESC_RE.search(desc):
+        return (0.0, 0.0)
+    if ("자신의 HP" in desc or "초당 HP가" in desc) and not any(
+        k in desc for k in ("적에게 초당", "목표에게 초당", "목표에 초당", "중독", "출혈")
+    ):
+        return (0.0, 0.0)
+    is_attack_or_debuff = any(
+        k in desc
+        for k in (
+            "공격 시",
+            "공격이",
+            "공격할 때마다",
+            "공격받은",
+            "명중",
+            "중독",
+            "출혈",
+            "바둑돌",
+            "저지한 적",
+            "포자 범위",
+            "연금 유닛",
+            "지정해",
+        )
+    )
+    if not is_attack_or_debuff:
+        return (0.0, 0.0)
+
+    for fk in ("damage[normal]", "magic_value", "attack@value", "damage"):
+        fv = low_bb.get(fk, 0.0)
+        if fv >= 10.0:
+            dur = _pick_dur("", 0.0)
+            if dur >= 1.0:
+                dot_dps = max(dot_dps, fv * exp_stk / dot_iv)
+                dot_dur = max(dot_dur, dur)
+                break
+    if dot_dps > 0.0:
+        return (dot_dps, dot_dur)
+
+    if low_bb.get("atk_ratio", 0.0) > 0.0:
+        dur = _pick_dur("", 0.0)
+        if dur >= 2.0:
+            dot_dps = max(dot_dps, base_atk * low_bb["atk_ratio"] * exp_stk / dot_iv)
+            dot_dur = max(dot_dur, dur)
+    elif low_bb.get("damage_addition", 0.0) > 0.0:
+        cap_r = max(low_bb["damage_addition"], low_bb.get("attack@max_cnt", 0.0), low_bb.get("max_cnt", 0.0))
+        dot_dps = max(dot_dps, base_atk * min(cap_r, low_bb["damage_addition"] * 3.0))
+        dot_dur = max(dot_dur, _pick_dur("", 5.0))
+    else:
+        for bk, bv in low_bb.items():
+            if bv <= 0.0 or bv > 3.0:
+                continue
+            if "[enemy].atk_scale" in bk:
+                dot_dps = max(dot_dps, base_atk * bv / dot_iv)
+                dot_dur = max(dot_dur, _pick_dur("", 2.0))
+            elif (not is_skill) and bk in ("atk_scale", "attack@atk_scale"):
+                dur = _pick_dur("", 0.0)
+                if dur >= 2.0:
+                    dot_dps = max(dot_dps, base_atk * bv * exp_stk / dot_iv)
+                    dot_dur = max(dot_dur, dur)
+            elif is_skill and bk in ("atk_scale", "attack@atk_scale") and any(
+                k in desc for k in ("포자 범위", "연금 유닛", "바둑돌", "회전 수리검", "지정해")
+            ):
+                dur = _pick_dur("", 0.0)
+                if dur >= 1.0:
+                    dot_dps = max(dot_dps, base_atk * bv / dot_iv)
+                    dot_dur = max(dot_dur, dur)
+
+    return (dot_dps, dot_dur)
 
 
 def _build_ally_unit(
@@ -2462,16 +2630,14 @@ def _build_ally_unit(
     for tal_dot in active_talents:
         td_d = tal_dot.description or ""
         tbb_d = tal_dot.blackboard or {}
+        t_dps, t_dur = _extract_enemy_dot_from_bb(td_d, tbb_d, b_atk, is_skill=False)
+        if t_dps > 0.0 and t_dur > 0.0:
+            tal_enemy_dot_dps = max(tal_enemy_dot_dps, t_dps)
+            tal_enemy_dot_dur = max(tal_enemy_dot_dur, t_dur)
         if "공격 시" in td_d:
             d_dur = float(tbb_d.get("debuff_duration") or tbb_d.get("duration") or 0.0)
             m_stk = max(1.0, float(tbb_d.get("max_stack_cnt") or tbb_d.get("max_cnt") or 1.0))
             exp_stk = min(3.5, max(1.0, m_stk * 0.7)) if m_stk >= 2.0 else 1.0
-            if d_dur >= 2.0 and float(tbb_d.get("atk_ratio", 0.0)) > 0.0 and (
-                "초당" in td_d or float(tbb_d.get("interval", 0.0)) > 0.0
-            ):
-                dot_iv = max(0.5, float(tbb_d.get("interval", 1.0)))
-                tal_enemy_dot_dps = max(tal_enemy_dot_dps, b_atk * float(tbb_d["atk_ratio"]) * exp_stk / dot_iv)
-                tal_enemy_dot_dur = max(tal_enemy_dot_dur, min(30.0, d_dur))
             if d_dur >= 1.0 and float(tbb_d.get("move_speed", 0.0)) < 0.0:
                 tal_hit_slow_p = max(tal_hit_slow_p, min(0.65, abs(float(tbb_d["move_speed"])) * exp_stk))
                 tal_hit_slow_d = max(tal_hit_slow_d, min(30.0, d_dur))
@@ -2728,17 +2894,17 @@ def _build_ally_unit(
             if not ally_elem_type:
                 ally_elem_type = "BURN" if "소각" in sdesc else "NECROSIS"
 
-        # Skill enemy DoT / bleed / burn (Texas Alt S1, Ifrit S2, Ines S1)
-        for bk, bv in sbb.items():
-            if bk.endswith(".dot_damage") and bv > 0.0:
-                sk_enemy_dot_dps = max(sk_enemy_dot_dps, float(bv))
-                sk_enemy_dot_dur = max(sk_enemy_dot_dur, float(sbb.get(bk.replace(".dot_damage", ".duration"), 6.0)))
-        if float(sbb.get("bleed_atk_scale", 0.0)) > 0.0:
-            sk_enemy_dot_dps = max(sk_enemy_dot_dps, b_atk * float(sbb["bleed_atk_scale"]))
-            sk_enemy_dot_dur = max(sk_enemy_dot_dur, float(sbb.get("bleed_duration", 3.0)))
-        if float(sbb.get("burn.atk_scale", 0.0)) > 0.0:
-            sk_enemy_dot_dps = max(sk_enemy_dot_dps, b_atk * float(sbb["burn.atk_scale"]))
-            sk_enemy_dot_dur = max(sk_enemy_dot_dur, float(sbb.get("duration", 3.0)))
+        # Skill enemy DoT / poison / bleed / burn (Ethan S1, Texas Alt S1, Ifrit S2, Ines S1, Liesel S2, Podenco S2, etc.)
+        s_dps, s_dur = _extract_enemy_dot_from_bb(sdesc, sbb, b_atk, is_skill=True)
+        if s_dps > 0.0 and s_dur > 0.0:
+            sk_enemy_dot_dps = max(sk_enemy_dot_dps, s_dps)
+            sk_enemy_dot_dur = max(sk_enemy_dot_dur, s_dur)
+        # Active-skill continuous Arts zone DPS when atk_scale wasn't already folded into active_atk (Harmonie S2, Kirara S2, Umiri S2)
+        if sk_zone_ratio <= 0.0 and sk_enemy_dot_dps <= 0.0 and abs(a_atk - b_atk) < 1.0 and "초당" in sdesc and "마법 대미지" in sdesc:
+            if float(sbb.get("damage_value", 0.0)) >= 10.0:
+                sk_zone_ratio = max(sk_zone_ratio, float(sbb["damage_value"]) / max(1.0, a_atk))
+            elif float(sbb.get("attack@atk_scale", 0.0)) > 0.0 and "공격 범위 내" in sdesc:
+                sk_zone_ratio = max(sk_zone_ratio, float(sbb["attack@atk_scale"]))
 
         # Generic multi-hit ("3연 공격"), spinning shield scale (`shield_atk_scale`), and skill lifesteal (`heal_ratio`)
         m_nhit = re.search(r"([2-5])연\s*공격", sdesc)
@@ -7598,7 +7764,24 @@ def simulate_stage_battle(
                     e.arts_fragile_pct = 0.0
             if e.burn_res_debuff_left > 0.0:
                 e.burn_res_debuff_left = max(0.0, e.burn_res_debuff_left - dt)
-            if e.dot_left > 0.0 and e.revive_invuln <= 0.0:
+            if e.dot_sources and e.revive_invuln <= 0.0:
+                _ea_dt, _ed_dt, e_res_dt, _eb_dt, _es_dt = _enemy_eff_stats(e)
+                expired_srcs: list[int] = []
+                for src_uid, d_pair in e.dot_sources.items():
+                    d_pair[1] = max(0.0, d_pair[1] - dt)
+                    if d_pair[0] > 0.0:
+                        _apply_enemy_hp_loss(e, _calc_damage(d_pair[0] * dt, "ARTS", 0.0, e_res_dt), hits=dt, is_dot=True)
+                    if d_pair[1] <= 0.0:
+                        expired_srcs.append(src_uid)
+                for src_uid in expired_srcs:
+                    e.dot_sources.pop(src_uid, None)
+                if e.dot_sources:
+                    e.dot_dps = sum(v[0] for v in e.dot_sources.values())
+                    e.dot_left = max(v[1] for v in e.dot_sources.values())
+                else:
+                    e.dot_dps = 0.0
+                    e.dot_left = 0.0
+            elif e.dot_left > 0.0 and e.revive_invuln <= 0.0:
                 e.dot_left = max(0.0, e.dot_left - dt)
                 if e.dot_dps > 0.0:
                     _ea_dt, _ed_dt, e_res_dt, _eb_dt, _es_dt = _enemy_eff_stats(e)
@@ -8475,14 +8658,28 @@ def simulate_stage_battle(
                     if a.skill_fear_sec > 0.0 and not tgt.spec.feared_immune:
                         tgt.fear_left = max(tgt.fear_left, a.skill_fear_sec)
                     if a.skill_enemy_dot_dps > 0.0 and a.skill_enemy_dot_dur > 0.0:
-                        tgt.dot_dps = max(tgt.dot_dps, a.skill_enemy_dot_dps)
-                        tgt.dot_left = max(tgt.dot_left, a.skill_enemy_dot_dur)
+                        sk_key = (a.uid * 2) + 1
+                        prev_sd = tgt.dot_sources.get(sk_key)
+                        if prev_sd is None:
+                            tgt.dot_sources[sk_key] = [a.skill_enemy_dot_dps, a.skill_enemy_dot_dur]
+                        else:
+                            prev_sd[0] = max(prev_sd[0], a.skill_enemy_dot_dps)
+                            prev_sd[1] = max(prev_sd[1], a.skill_enemy_dot_dur)
+                        tgt.dot_dps = sum(v[0] for v in tgt.dot_sources.values())
+                        tgt.dot_left = max(v[1] for v in tgt.dot_sources.values())
                     if a.skill_fragile_pct > 0.0:
                         tgt.fragile_pct = max(tgt.fragile_pct, a.skill_fragile_pct)
                         tgt.fragile_left = max(tgt.fragile_left, 4.0)
                 if a.talent_enemy_dot_dps > 0.0 and a.talent_enemy_dot_dur > 0.0:
-                    tgt.dot_dps = max(tgt.dot_dps, a.talent_enemy_dot_dps)
-                    tgt.dot_left = max(tgt.dot_left, a.talent_enemy_dot_dur)
+                    tal_key = a.uid * 2
+                    prev_td = tgt.dot_sources.get(tal_key)
+                    if prev_td is None:
+                        tgt.dot_sources[tal_key] = [a.talent_enemy_dot_dps, a.talent_enemy_dot_dur]
+                    else:
+                        prev_td[0] = max(prev_td[0], a.talent_enemy_dot_dps)
+                        prev_td[1] = max(prev_td[1], a.talent_enemy_dot_dur)
+                    tgt.dot_dps = sum(v[0] for v in tgt.dot_sources.values())
+                    tgt.dot_left = max(v[1] for v in tgt.dot_sources.values())
                 if a.talent_on_hit_slow_pct > 0.0 and a.talent_on_hit_slow_dur > 0.0:
                     tgt.slow_pct = max(tgt.slow_pct, a.talent_on_hit_slow_pct)
                     tgt.slow_left = max(tgt.slow_left, a.talent_on_hit_slow_dur)

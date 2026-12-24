@@ -70,3 +70,10 @@ def test_fixed_enemy_parser_regressions() -> None:
     for eid in ("enemy_10163_mnctur", "enemy_1204_msfhu", "enemy_6022_m2cnt"):
         if eid in edb:
             assert _e(eid).deals_true_damage is False, eid
+
+    # 8) Hit-count HP & BoomAura enemies (e.g., Liang `enemy_2122_dybgzd`)
+    if "enemy_2122_dybgzd" in edb:
+        liang = _e("enemy_2122_dybgzd")
+        assert liang.takes_one_damage_per_hit is True
+        assert liang.boom_aura is not None
+        assert liang.unconditional_boom_scale == 0.0

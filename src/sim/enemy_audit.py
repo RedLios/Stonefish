@@ -46,6 +46,7 @@ def audit_enemy_entry(
     entry: StageEnemyEntry,
     *,
     raw_damage_types: list[str] | tuple[str, ...] | None = None,
+    raw_blackboard: dict[str, float] | None = None,
 ) -> list[EnemyAuditIssue]:
     """Audit one resolved `StageEnemyEntry` for known structural enemy parser bugs."""
     issues: list[EnemyAuditIssue] = []
@@ -130,6 +131,33 @@ def audit_enemy_entry(
                 "부활 설명 없는 일반 적이 has_phase_revive=True로 파싱됨",
             )
 
+    # 6) Hit-count HP enemy (`maxHp <= 100` + explicit hit-count text) missing `takes_one_damage_per_hit`
+    if (
+        0.0 < entry.max_hp <= 100.0
+        and not entry.takes_one_damage_per_hit
+        and (
+            "일정 횟수의 대미지를 받을 시 파괴" in ab_txt
+            or "受到一定次数的伤害后被摧毁" in ab_txt
+            or "수차례 공격받으면 쓰러" in ab_txt
+            or bool(re.search(r"\d+회\s*피격\s*시\s*쓰러", ab_txt))
+            or bool(re.search(r"공격을\s*\d+회\s*받아야\s*쓰러", ab_txt))
+        )
+    ):
+        _add(
+            "error",
+            "UNHANDLED_HIT_COUNT_HP",
+            f"횟수제 HP 적(max_hp={entry.max_hp:g})인데 takes_one_damage_per_hit=False로 파싱됨",
+        )
+
+    # 7) Contact-triggered BoomAura enemy must parse `boom_aura` and bypass unconditional death boom
+    if raw_blackboard and float(raw_blackboard.get("boomaura.range_radius", 0.0)) > 0.0:
+        if entry.boom_aura is None or entry.unconditional_boom_scale != 0.0:
+            _add(
+                "error",
+                "UNHANDLED_BOOM_AURA",
+                f"BoomAura 블랙보드가 있으나 boom_aura={entry.boom_aura is not None}, unconditional_boom_scale={entry.unconditional_boom_scale}",
+            )
+
     return issues
 
 
@@ -151,5 +179,13 @@ def audit_all_enemies(repo: StageRepository | None = None) -> EnemyAuditReport:
         checked += 1
         entry = _resolve_stage_enemy_entry(eid, 1, 0, None, edb, hb_en, hb_races)
         raw_dmgs = hb_en.get(eid, {}).get("damageType") or []
-        issues.extend(audit_enemy_entry(entry, raw_damage_types=raw_dmgs))
+        raw_bb: dict[str, float] = {}
+        ed0 = levels[0].get("enemyData") if isinstance(levels[0], dict) else None
+        for b in ((ed0 or {}).get("talentBlackboard") or []):
+            if isinstance(b, dict) and b.get("key") is not None:
+                try:
+                    raw_bb[str(b["key"]).lower()] = float(b.get("value") or 0.0)
+                except (TypeError, ValueError):
+                    pass
+        issues.extend(audit_enemy_entry(entry, raw_damage_types=raw_dmgs, raw_blackboard=raw_bb))
     return EnemyAuditReport(total_checked=checked, issues=tuple(issues))

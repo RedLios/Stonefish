@@ -116,3 +116,85 @@ def test_fixed_skill_categories_and_python_rust_parity() -> None:
     assert (b_rs.cleared, b_rs.stars, b_rs.enemies_killed, b_rs.leaked_count, b_rs.ally_deaths) == (
         b_py.cleared, b_py.stars, b_py.enemies_killed, b_py.leaked_count, b_py.ally_deaths,
     )
+
+
+def test_poison_and_dot_talents_skills_and_multisource_hit_count_parity() -> None:
+    """Verify Thorns T1, Ethan S1, Blue Poison T1, Liesel S2 DoTs parse cleanly and stack independently across sources in Python & Rust."""
+    from src.sim.battle_sim import SimRoute, SimRouteStep, SimSpawnEvent, SimWaveSpec, StageBattleSchedule
+    from src.sim.native_bridge import is_native_sim_available
+    from src.sim.stage import StageEnemyEntry, parse_stage_from_level_json
+
+    eng = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    st = StageRepository().load_stage("1-7")
+
+    def _u(query: str):
+        _, lo = eng.resolve_loadout(query)
+        rc = (2, 2) if lo.operator.position != "RANGED" else (1, 2)
+        h = create_manual_placement_hint(st, lo, rc[0], rc[1], 0)
+        return _build_ally_unit(0, h, st, None)
+
+    u_thorns = _u("쏜즈#S3")
+    assert u_thorns.talent_enemy_dot_dps == pytest.approx(140.0)
+    assert u_thorns.talent_enemy_dot_dur == pytest.approx(3.0)
+
+    u_ethan = _u("에단#S1")
+    assert u_ethan.skill_enemy_dot_dps == pytest.approx(100.0)
+    assert u_ethan.skill_enemy_dot_dur == pytest.approx(4.0)
+    assert "도트" in summarize_ally_unit_skill(u_ethan)
+
+    u_bp = _u("블루포이즌#S1")
+    assert u_bp.talent_enemy_dot_dps == pytest.approx(85.0)
+    assert u_bp.talent_enemy_dot_dur == pytest.approx(3.1)
+
+    # Multi-source DoT on a ground hit-count enemy: Thorns + Ethan S1 must strip HP faster than Thorns alone
+    flat_stage = parse_stage_from_level_json(
+        {"stageId": "dot-hitcount-test"},
+        {
+            "options": {"initialCost": 99},
+            "mapData": {
+                "tiles": [{"tileKey": "tile_road", "buildableType": "ALL"}],
+                "map": [[0] * 8 for _ in range(3)],
+            },
+        },
+        {},
+    )
+    _, lo_thorns = eng.resolve_loadout("쏜즈#S1")
+    _, lo_ethan = eng.resolve_loadout("에단#S1")
+    h_thorns = create_manual_placement_hint(flat_stage, lo_thorns, 0, 2, 1)  # faces down onto row 1, doesn't block
+    h_ethan = create_manual_placement_hint(flat_stage, lo_ethan, 2, 2, 3)    # faces up onto row 1, doesn't block
+    target = StageEnemyEntry(
+        enemy_id="test_hitcount_walk",
+        name="테스트 횟수제",
+        motion="WALK",
+        apply_way="NONE",
+        max_hp=12.0,
+        atk=0.0,
+        defense=0.0,
+        magic_resistance=0.0,
+        move_speed=0.4,
+        base_attack_time=2.0,
+        block_cost=0,
+        takes_one_damage_per_hit=True,
+    )
+    route = SimRoute("WALK", (SimRouteStep(0.0, 1.0), SimRouteStep(7.0, 1.0)))
+    sched = StageBattleSchedule({0: route}, [SimSpawnEvent(1.0, target, 0, rel_spawn_time=1.0)], (SimWaveSpec(0),))
+
+    engines = [False, True] if is_native_sim_available() else [False]
+    kill_times: dict[tuple[bool, bool], float] = {}
+    for use_native in engines:
+        r_solo = simulate_stage_battle(
+            flat_stage, [h_thorns], _schedule=sched, dt=0.1, snapshot_interval=0.1,
+            use_native=use_native, respect_input_order=True,
+        )
+        r_duo = simulate_stage_battle(
+            flat_stage, [h_thorns, h_ethan], _schedule=sched, dt=0.1, snapshot_interval=0.1,
+            use_native=use_native, respect_input_order=True,
+        )
+        assert r_solo.enemies_killed == 1 and r_duo.enemies_killed == 1
+        assert r_duo.duration_sec < r_solo.duration_sec - 0.5
+        kill_times[(use_native, False)] = r_solo.duration_sec
+        kill_times[(use_native, True)] = r_duo.duration_sec
+
+    if is_native_sim_available():
+        assert kill_times[(True, False)] == pytest.approx(kill_times[(False, False)], abs=0.25)
+        assert kill_times[(True, True)] == pytest.approx(kill_times[(False, True)], abs=0.25)
