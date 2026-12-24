@@ -13,6 +13,7 @@ from src.sim.map_patterns import (
     PATCH_4X3_SHAPE,
     PATCH_DIM,
     MapPatternCodebook,
+    build_pattern_codebook_from_cached_maps,
     canonicalize_patch_4x3_d4,
     canonicalize_patch_d4,
     extract_map_patches,
@@ -100,7 +101,8 @@ def test_extract_map_patches_4x3_extracts_both_orientations_and_rot90_equivalenc
 def test_multiscale_codebook_build_save_load_and_reconstruct(tmp_path: Path):
     """Codebook builds both 3x3 and 4x3 motifs, persists v2 artifacts cleanly, and reconstructs both scales."""
     repo = StageRepository()
-    cb = get_or_build_pattern_codebook(repo, force_rebuild=True)
+    # save=False: the round trip below uses tmp_path, so the committed artifacts stay untouched
+    cb = build_pattern_codebook_from_cached_maps(repo, save=False)
 
     assert cb.has_4x3 is True
     assert cb.k_3x3 >= 8
