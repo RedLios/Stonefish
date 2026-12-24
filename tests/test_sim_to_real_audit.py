@@ -55,6 +55,8 @@ def _ledger_records(tmp_path: Path) -> Path:
         {**rec, "record_id": "ok"},
         {**rec, "record_id": "unknown_char", "squad": [{"char_id": "char_999_nobody", "skill_slot": 1}]},
         {**rec, "record_id": "no_deploy", "actions": [{"kind": "skill", "unit_id": rec["squad"][0]["char_id"]}]},
+        # row 0 of 1-7 is tile_forbidden; the kernel accepts it (#9), so the ledger has to flag it
+        {**rec, "record_id": "forbidden", "actions": [{**rec["actions"][0], "row": 0, "col": 0}]},
     ]
     p = tmp_path / "records.jsonl"
     p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
@@ -71,14 +73,16 @@ def test_outcome_ledger_accounts_for_every_record(tmp_path: Path, use_native: bo
     rep = run_sim_to_real_audit(_ledger_records(tmp_path), max_per_stage=0, use_native=use_native, outcomes_path=out)
 
     rows = {r["record_id"]: r for r in map(json.loads, out.read_text(encoding="utf-8").splitlines())}
-    assert set(rows) == {"ok", "unknown_char", "no_deploy"}
+    assert set(rows) == {"ok", "unknown_char", "no_deploy", "forbidden"}
     assert all(r["replay_class"] in REPLAY_CLASSES for r in rows.values())
     assert rows["unknown_char"]["replay_class"] == "invalid_input"
     assert rows["no_deploy"]["replay_class"] == "invalid_input"
-    assert sum(rep["replay_classes"].values()) == 3
+    assert sum(rep["replay_classes"].values()) == 4
     if use_native:
         assert rows["ok"]["engine"] == "rust"
         assert rows["ok"]["replay_class"] != "native_incompatible"
+        assert rows["ok"]["has_invalid_tile"] is False
+        assert rows["forbidden"]["has_invalid_tile"] is True
     else:
         # full-action timelines only run on the native kernel; they must be reported, not dropped
         assert rows["ok"]["engine"] == "python"

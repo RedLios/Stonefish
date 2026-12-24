@@ -413,14 +413,20 @@ def run_sim_to_real_audit(
                 ]
                 seen_cids_fa: set[str] = set()
                 has_dup = False
+                has_invalid_tile = False
                 placed_cids = []
                 placed_lkeys = []
                 for a in op_deploys:
                     cid = str(a.get("unit_id") or "")
+                    lo = _resolve_loadout(eng, cid, slot_by_cid.get(cid, 1))
+                    # Checked on every deploy, redeploys included: the kernel itself does not check tile type (#9).
+                    if lo is not None:
+                        r, c = int(a.get("row", -1)), int(a.get("col", -1))
+                        if not (0 <= r < rows and 0 <= c < cols) or not can_place_loadout_on_cell(lo, stage.tile_grid[r][c])[0]:
+                            has_invalid_tile = True
                     if cid in seen_cids_fa:
                         has_dup = True
                         continue
-                    lo = _resolve_loadout(eng, cid, slot_by_cid.get(cid, 1))
                     if lo is None:
                         continue
                     seen_cids_fa.add(cid)
@@ -445,7 +451,7 @@ def run_sim_to_real_audit(
                 meta = {
                     "record_id": str(rec.get("record_id") or rec.get("notes") or "")[:40],
                     "has_dup": has_dup,
-                    "has_invalid_tile": False,
+                    "has_invalid_tile": has_invalid_tile,
                     "squad_size": len(squad),
                     "placed_count": len(placed_cids),
                     "placed_cids": placed_cids,
