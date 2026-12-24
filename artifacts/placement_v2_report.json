@@ -1,0 +1,128 @@
+{
+  "purpose": "Placement transformer v2: hidden-stack upgrade with preserved I/O layers, sim-grounded training, and portfolio reranking",
+  "architecture": {
+    "class": "PlacementPolicyValueTransformer",
+    "params": 297667,
+    "state_dict_keys": 175,
+    "legacy_state_dict_keys_preserved": 92,
+    "new_hidden_modules": [
+      "grid_encoder (SpatialGridConvEncoder over scattered 20-d tile features + mask/coords)",
+      "lane_embed / lane_norm / lane_out (ground+fly route anchor tokens mixed back into tiles)",
+      "rel_bias_mlp_v2 + map_layers_v2[0] (10-d pair bias, SwiGLU gated FFN)",
+      "squad_map_attn / map_squad_attn / squad_refine_ffn (bidirectional squad-map conditioning)",
+      "board_grid_encoder (dynamic board occupancy/coverage 2D CNN at each placement step)",
+      "joint_query_proj / joint_tile_proj / joint_embed (joint unit x tile compatibility stats)",
+      "cand_squad_attn (candidate tile attends squad tokens)",
+      "policy_mlp_v2 (6D candidate fusion branch added before unchanged policy_out)",
+      "value_map_extra / value_layout_extra (value context refinement before unchanged value_head)"
+    ],
+    "io_modules_unchanged": [
+      "tile_in",
+      "op_in",
+      "board_proj",
+      "action_proj",
+      "dir_embed",
+      "policy_out",
+      "value_head"
+    ],
+    "initialization": "all new residual output projections are zero-initialized, so loading a legacy 92-key checkpoint reproduces its initial predictions exactly"
+  },
+  "training": {
+    "init_checkpoint": "origin/feat/upstream-decision-upgrade:records/placement_transformer.pt",
+    "objective": "sim_grounded",
+    "epochs": 8,
+    "lr": 0.0005,
+    "batch_size": 32,
+    "value_lr_multiplier": 1.0,
+    "losses": {
+      "policy_3star_ce_score_weighted_motif_mirrored": true,
+      "weak_ce_on_cleared_1_2star": 0.2,
+      "unlikelihood_on_simulator_failed_layouts": 0.25,
+      "value_bce_3star_plus_2_mse_sim_score": 0.55,
+      "within_stage_pairwise_decision_rank": 0.2,
+      "residual_l2_expert": 0.008
+    },
+    "selfplay_data": {
+      "generator": "collect_predefined_selfplay_examples with the fine-tuned v2 model",
+      "train_stages": [
+        "guide_01",
+        "main_01-02",
+        "tr_01",
+        "tr_02",
+        "tr_03",
+        "tr_04",
+        "tr_05",
+        "tr_06",
+        "tr_07",
+        "tr_13",
+        "tr_15",
+        "tr_16",
+        "tr_s_2"
+      ],
+      "round1_examples_generated": 43,
+      "round1_unique_added": 20,
+      "round2_examples_generated": 57,
+      "round2_unique_added": 32,
+      "seeds": [123, 456],
+      "appended_to_dataset": "records/placement_dataset.jsonl (261 lines total)"
+    },
+    "dataset_split": {
+      "test_stages_untouched": ["tr_14", "tr_s_1", "tr_12"],
+      "test_examples": 56,
+      "test_expert_steps": 118,
+      "val_stages_used_for_selection": ["tr_10", "tr_11"],
+      "val_examples": 22,
+      "final_train_examples": 205,
+      "final_train_excludes_test_stages": true,
+      "final_train_includes_val_stages_after_selection": true,
+      "trained_stage_ids_after_warm_start": 572,
+      "effective_residual_weight_on_unseen_stages": 0.75
+    }
+  },
+  "holdout_test_metrics": {
+    "definition": "56 layouts / 3 stage-disjoint test stages (tr_14, tr_s_1, tr_12); teacher-forced metrics under model.eval() + no_grad",
+    "baseline_origin_decision": {
+      "policy_top1": 0.3644,
+      "policy_top1_motif": 0.3305,
+      "policy_ce": 1.7262,
+      "policy_ce_motif": 1.9303,
+      "value_auc": 0.6797,
+      "value_pearson": 0.3183,
+      "value_mae": 47.8255,
+      "value_pairwise_acc": 0.6144,
+      "value_pairwise_n": 402,
+      "mean_clear_prob": 0.3762,
+      "mean_pred_score": 62.5145
+    },
+    "v2_final": {
+      "policy_top1": 0.3983,
+      "policy_top1_motif": 0.2966,
+      "policy_ce": 1.6882,
+      "policy_ce_motif": 1.9051,
+      "value_auc": 0.6042,
+      "value_pearson": 0.1545,
+      "value_mae": 45.4306,
+      "value_pairwise_acc": 0.6866,
+      "value_pairwise_n": 402,
+      "mean_clear_prob": 0.4935,
+      "mean_pred_score": 64.2285
+    }
+  },
+  "beam_simulation_test_stages": {
+    "definition": "predefined fixed-squad stages tr_14, tr_s_1, tr_12; Python simulator fallback (no native Rust extension), dt=0.2, respect_input_order=True; all returned beams simulated",
+    "baseline_origin_decision_beam1": {"n": 3, "cleared": 2, "star3": 2, "avg_stars": 2.0, "leaks": 1, "ally_deaths": 3, "avg_score": 84.2},
+    "baseline_origin_decision_beam4": {"n": 12, "cleared": 9, "star3": 9, "avg_stars": 2.25, "leaks": 3, "ally_deaths": 8, "avg_score": 90.9, "top1_3star": 2, "top1_n": 3},
+    "v2_final_beam1": {"n": 3, "cleared": 2, "star3": 2, "avg_stars": 2.0, "leaks": 1, "ally_deaths": 3, "avg_score": 82.1},
+    "v2_final_beam4": {"n": 12, "cleared": 10, "star3": 10, "avg_stars": 2.5, "leaks": 2, "ally_deaths": 6, "avg_score": 97.1, "top1_3star": 3, "top1_n": 3},
+    "v2_final_portfolio4": {"n": 15, "cleared": 11, "star3": 11, "avg_stars": 2.2, "leaks": 4, "ally_deaths": 12, "avg_score": 88.5, "top1_3star": 3, "top1_n": 3, "note": "wider candidate count than beam4; top-1 unchanged vs beam4 on test, extra candidates include failures"}
+  },
+  "caveats": [
+    "Holdout test is only 56 layouts over 3 stages with 118 expert steps; differences are small and not significance-tested.",
+    "Teacher-forced policy top-1/CE, value MAE, and the decision-relevant pairwise value-ranking accuracy improved; value AUC and Pearson did not (small-sample calibration tradeoff).",
+    "Beam-1 simulation on test stages is a tie; beam-4 simulation improves 9->10 cleared/3-star and average score 90.9->97.1 across the 12 returned candidates (3 stages).",
+    "Portfolio decode adds candidate diversity and preserved 3/3 top-1 3-star on test stages, but did not improve top-1 over beam4 and lowered average across its wider candidate set.",
+    "Final checkpoint trained on train+val stages after selecting lr/epochs on val; val metrics are therefore in-sample for the final checkpoint and are not quoted as held-out.",
+    "Fresh self-play examples come from the 13 training tutorial stages and use the Python simulator fallback (native Rust extension was unavailable in this environment).",
+    "Physics/cold-start parity is preserved: legacy checkpoint loads all 92 matching keys and new residual projections start at zero."
+  ]
+}

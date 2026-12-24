@@ -209,6 +209,11 @@ class PlacementTrainingSummary:
     value_mae: float
     model_path: str
     elapsed_sec: float = 0.0
+    objective: str = "legacy"
+    policy_loss: float = 0.0
+    value_loss: float = 0.0
+    unlikelihood_loss: float = 0.0
+    rank_loss: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -788,8 +793,96 @@ class RelPos2DTransformerLayer(nn.Module):
         return x
 
 
+class SwiGLUFFN(nn.Module):
+    """Gated SwiGLU feed-forward block used by the v2 hidden stack."""
+
+    def __init__(self, d_model: int, hidden_dim: int | None = None, dropout: float = 0.10):
+        super().__init__()
+        hidden = int(hidden_dim or max(16, d_model * 2))
+        self.w12 = nn.Linear(d_model, hidden * 2)
+        self.w3 = nn.Linear(hidden, d_model)
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        a, b = self.w12(x).chunk(2, dim=-1)
+        return self.drop(self.w3(F.silu(a) * b))
+
+
+class RelPos2DTransformerLayerV2(nn.Module):
+    """Pre-LN 2D relative-position map layer with gated SwiGLU FFN (hidden v2 stack)."""
+
+    def __init__(self, d_model: int, n_heads: int, dropout: float = 0.10, ffn_hidden: int | None = None):
+        super().__init__()
+        assert d_model % n_heads == 0
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+        self.scale = 1.0 / math.sqrt(self.head_dim)
+        self.norm1 = nn.LayerNorm(d_model)
+        self.qkv = nn.Linear(d_model, d_model * 3)
+        self.proj = nn.Linear(d_model, d_model)
+        self.attn_drop = nn.Dropout(dropout)
+        self.resid_drop = nn.Dropout(dropout)
+        self.norm2 = nn.LayerNorm(d_model)
+        self.ffn = SwiGLUFFN(d_model, ffn_hidden or d_model * 2, dropout=dropout)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        rel_bias: torch.Tensor,
+        key_padding_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        bsz, n_tok, dim = x.shape
+        h = self.norm1(x)
+        qkv = self.qkv(h).view(bsz, n_tok, 3, self.n_heads, self.head_dim)
+        q, k, v = qkv.unbind(dim=2)
+        q = q.transpose(1, 2)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
+        scores = torch.matmul(q, k.transpose(-2, -1)) * self.scale + rel_bias
+        if key_padding_mask is not None:
+            scores = scores.masked_fill(key_padding_mask[:, None, None, :], -1e9)
+        attn = self.attn_drop(torch.softmax(scores, dim=-1))
+        out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(bsz, n_tok, dim)
+        x = x + self.resid_drop(self.proj(out))
+        x = x + self.ffn(self.norm2(x))
+        return x
+
+
+class SpatialGridConvEncoder(nn.Module):
+    """Residual 2D CNN over scattered full-map channels (ported spatial_joint grid prior)."""
+
+    def __init__(self, in_ch: int, d_model: int, hidden: int = 32) -> None:
+        super().__init__()
+        groups = 8 if hidden % 8 == 0 else (4 if hidden % 4 == 0 else 2)
+        self.stem = nn.Conv2d(in_ch, hidden, kernel_size=3, padding=1, bias=False)
+        self.gn0 = nn.GroupNorm(groups, hidden)
+        self.dw1 = nn.Conv2d(hidden, hidden, kernel_size=3, padding=1, groups=hidden, bias=False)
+        self.pw1 = nn.Conv2d(hidden, hidden, kernel_size=1, bias=False)
+        self.gn1 = nn.GroupNorm(groups, hidden)
+        # Dilated 3x3 gives a 7x7 receptive field spanning spawn -> choke -> high ground -> goal.
+        self.dw2 = nn.Conv2d(hidden, hidden, kernel_size=3, padding=2, dilation=2, groups=hidden, bias=False)
+        self.pw2 = nn.Conv2d(hidden, hidden, kernel_size=1, bias=False)
+        self.gn2 = nn.GroupNorm(groups, hidden)
+        self.out = nn.Conv2d(hidden, d_model, kernel_size=1, bias=True)
+
+    def forward(self, grid: torch.Tensor) -> torch.Tensor:
+        h = F.silu(self.gn0(self.stem(grid)))
+        h = h + F.silu(self.gn1(self.pw1(self.dw1(h))))
+        h = h + F.silu(self.gn2(self.pw2(self.dw2(h))))
+        return self.out(h)
+
+
 class PlacementPolicyValueTransformer(nn.Module):
-    """Lightweight Physics-Anchored Placement Policy & Value Transformer (~95K params, CPU-friendly)."""
+    """Physics-Anchored Placement Policy & Value Transformer with v2 hidden stack.
+
+    Input/output modules (`tile_in`, `op_in`, `board_proj`, `action_proj`, `dir_embed`,
+    `policy_out`, `value_head`) keep the exact legacy names and shapes. New hidden-only
+    modules implement the spatial grid CNN, lane tokens, richer map layers, squad<->map
+    conditioning, joint unit x tile compatibility, and value-context refinement. Their
+    output projections are zero-initialized, so loading a legacy checkpoint reproduces
+    its initial predictions exactly while training can grow the new capacity.
+    """
 
     def __init__(
         self,
@@ -874,6 +967,88 @@ class PlacementPolicyValueTransformer(nn.Module):
             nn.Linear(d_model * 2, 2),  # [clear_3star_logit, norm_score_logit]
         )
 
+        # ------------------------------------------------------------------
+        # v2 hidden-only modules (legacy I/O keys above stay byte-compatible).
+        # Output projections are zero-initialized as residual adapters so a
+        # legacy checkpoint starts from exactly the same function.
+        # ------------------------------------------------------------------
+        self.grid_encoder = SpatialGridConvEncoder(TILE_FEAT_DIM + 3, d_model, hidden=32)
+        nn.init.zeros_(self.grid_encoder.out.weight)
+        nn.init.zeros_(self.grid_encoder.out.bias)
+
+        # Lane / route tokens derived from ground/fly hit channels (14, 15).
+        self.lane_embed = nn.Embedding(2, d_model)
+        self.lane_norm = nn.LayerNorm(d_model)
+        self.lane_out = nn.Linear(d_model, d_model)
+        nn.init.zeros_(self.lane_out.weight)
+        nn.init.zeros_(self.lane_out.bias)
+
+        # Extra map layer with richer 10-dim pair bias (geometry + route similarity).
+        self.rel_bias_mlp_v2 = nn.Sequential(
+            nn.Linear(10, d_model // 2),
+            nn.GELU(),
+            nn.Linear(d_model // 2, n_heads),
+        )
+        self.map_layers_v2 = nn.ModuleList(
+            [RelPos2DTransformerLayerV2(d_model, n_heads, dropout=dropout, ffn_hidden=d_model * 2) for _ in range(1)]
+        )
+        for layer in self.map_layers_v2:
+            nn.init.zeros_(layer.proj.weight)
+            nn.init.zeros_(layer.proj.bias)
+            nn.init.zeros_(layer.ffn.w3.weight)
+            nn.init.zeros_(layer.ffn.w3.bias)
+
+        # Squad <-> map cross conditioning (all projections zero-initialized).
+        self.squad_map_attn = nn.MultiheadAttention(d_model, n_heads, dropout=dropout, batch_first=True)
+        self.map_squad_attn = nn.MultiheadAttention(d_model, n_heads, dropout=dropout, batch_first=True)
+        nn.init.zeros_(self.squad_map_attn.out_proj.weight)
+        nn.init.zeros_(self.squad_map_attn.out_proj.bias)
+        nn.init.zeros_(self.map_squad_attn.out_proj.weight)
+        nn.init.zeros_(self.map_squad_attn.out_proj.bias)
+        self.squad_refine_norm = nn.LayerNorm(d_model)
+        self.squad_refine_ffn = SwiGLUFFN(d_model, d_model * 2, dropout=dropout)
+        nn.init.zeros_(self.squad_refine_ffn.w3.weight)
+        nn.init.zeros_(self.squad_refine_ffn.w3.bias)
+
+        # Dynamic board grid encoder (occupancy/coverage over the 2D map at a placement step).
+        self.board_grid_encoder = SpatialGridConvEncoder(BOARD_STATE_DIM + 3, d_model, hidden=24)
+        nn.init.zeros_(self.board_grid_encoder.out.weight)
+        nn.init.zeros_(self.board_grid_encoder.out.bias)
+
+        # Joint (squad unit x tile) compatibility + candidate-to-squad attention.
+        self.joint_query_proj = nn.Linear(d_model, d_model)
+        self.joint_tile_proj = nn.Linear(d_model, d_model)
+        self.joint_embed = nn.Linear(5, d_model)
+        self.cand_squad_attn = nn.MultiheadAttention(d_model, n_heads, dropout=dropout, batch_first=True)
+        nn.init.zeros_(self.cand_squad_attn.out_proj.weight)
+        nn.init.zeros_(self.cand_squad_attn.out_proj.bias)
+
+        # Policy v2 branch (fused 6D: legacy 4D + candidate squad context + joint compat).
+        self.policy_mlp_v2 = nn.Sequential(
+            nn.Linear(d_model * 6, d_model * 2),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(d_model * 2, d_model),
+        )
+        nn.init.zeros_(self.policy_mlp_v2[3].weight)
+        nn.init.zeros_(self.policy_mlp_v2[3].bias)
+
+        # Value context refinements (zero-init residual deltas, same 3D value_head input).
+        self.value_map_extra = nn.Sequential(
+            nn.Linear(d_model * 2, d_model),
+            nn.GELU(),
+            nn.Linear(d_model, d_model),
+        )
+        nn.init.zeros_(self.value_map_extra[2].weight)
+        nn.init.zeros_(self.value_map_extra[2].bias)
+        self.value_layout_extra = nn.Sequential(
+            nn.Linear(d_model * 5, d_model * 2),
+            nn.GELU(),
+            nn.Linear(d_model * 2, d_model * 2),
+        )
+        nn.init.zeros_(self.value_layout_extra[2].weight)
+        nn.init.zeros_(self.value_layout_extra[2].bias)
+
     def _compute_rel_bias(self, tile_coords: torch.Tensor) -> torch.Tensor:
         """Compute `(B, H, N, N)` 2D relative geometric attention bias."""
         # tile_coords: (B, N, 2) float or int
@@ -898,6 +1073,134 @@ class PlacementPolicyValueTransformer(nn.Module):
         bias = self.rel_bias_mlp(pair)  # (B, N, N, H)
         return bias.permute(0, 3, 1, 2).contiguous()  # (B, H, N, N)
 
+    def _compute_rel_bias_v2(
+        self,
+        tile_coords: torch.Tensor,
+        tile_feats: torch.Tensor,
+    ) -> torch.Tensor:
+        """Rich 10-dim pair bias: legacy 2D geometry + route-hit similarity + proximity."""
+        c = tile_coords.float()
+        dr = c[:, :, None, 0] - c[:, None, :, 0]
+        dc = c[:, :, None, 1] - c[:, None, :, 1]
+        manh = dr.abs() + dc.abs()
+        euclid = torch.sqrt(dr.pow(2) + dc.pow(2) + 1e-6)
+        is_adj = (manh <= 1.01).float() * (manh >= 0.5).float()
+        same_axis = ((dr.abs() < 0.1) | (dc.abs() < 0.1)).float()
+        same_point = (manh <= 0.5).float()
+        near = (manh <= 2.01).float() * (manh >= 0.5).float()
+        gh = tile_feats[:, :, 14]
+        fh = tile_feats[:, :, 15]
+        gh_sim = gh[:, :, None] * gh[:, None, :]
+        fh_sim = fh[:, :, None] * fh[:, None, :]
+        pair = torch.stack(
+            [
+                dr / 10.0,
+                dc / 10.0,
+                manh / 16.0,
+                is_adj,
+                same_axis,
+                euclid / 12.0,
+                same_point,
+                near,
+                gh_sim,
+                fh_sim,
+            ],
+            dim=-1,
+        )
+        bias = self.rel_bias_mlp_v2(pair)
+        return bias.permute(0, 3, 1, 2).contiguous()
+
+    @staticmethod
+    def _build_grid(
+        vec: torch.Tensor,  # (B, N, C)
+        tile_coords: torch.Tensor,  # (B, N, 2)
+        tile_mask: torch.Tensor | None = None,  # (B, N) bool True=pad
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Scatter tile vectors onto an `(B, C+3, H, W)` grid with valid-mask + coord channels."""
+        bsz, n_tok, n_ch = vec.shape
+        dev = vec.device
+        if tile_mask is None:
+            valid = torch.ones((bsz, n_tok), dtype=torch.bool, device=dev)
+        else:
+            valid = ~tile_mask.bool()
+        rr_raw = tile_coords[..., 0].long()
+        cc_raw = tile_coords[..., 1].long()
+        if valid.any():
+            h = int(rr_raw[valid].max().item()) + 1
+            w = int(cc_raw[valid].max().item()) + 1
+        else:
+            h, w = 1, 1
+        h = max(1, min(h, 64))
+        w = max(1, min(w, 64))
+        rr = rr_raw.clamp(0, h - 1)
+        cc = cc_raw.clamp(0, w - 1)
+        b_idx = torch.arange(bsz, device=dev)[:, None].expand(bsz, n_tok)
+        flat_idx = b_idx * (h * w) + rr * w + cc  # (B, N)
+        src = (vec * valid.unsqueeze(-1).to(vec.dtype)).transpose(1, 2)  # (B, C, N)
+        grid = vec.new_zeros((bsz, n_ch, h * w))
+        grid.scatter_add_(2, flat_idx.unsqueeze(1).expand(-1, n_ch, -1), src)
+        vm = vec.new_zeros((bsz, 1, h * w))
+        vm.scatter_add_(2, flat_idx.unsqueeze(1), valid.to(vec.dtype).unsqueeze(1))
+        vm = (vm > 0.5).to(vec.dtype)
+        grid = grid.view(bsz, n_ch, h, w)
+        vm = vm.view(bsz, 1, h, w)
+        rows = torch.arange(h, device=dev, dtype=vec.dtype) / max(1.0, float(h - 1))
+        cols = torch.arange(w, device=dev, dtype=vec.dtype) / max(1.0, float(w - 1))
+        coord_r = rows.view(1, 1, h, 1).expand(bsz, 1, h, w)
+        coord_c = cols.view(1, 1, 1, w).expand(bsz, 1, h, w)
+        grid = torch.cat([grid, vm, coord_r, coord_c], dim=1)
+        return grid, vm, rr, cc
+
+    @staticmethod
+    def _pool_grid(grid_feat: torch.Tensor, vm: torch.Tensor) -> torch.Tensor:
+        """Masked mean+max pool of `(B, D, H, W)` grid features -> `(B, D)`."""
+        denom = vm.sum(dim=(2, 3)).clamp(min=1.0)
+        mean = (grid_feat * vm).sum(dim=(2, 3)) / denom.squeeze(1)
+        any_v = vm.sum(dim=(2, 3)).squeeze(1) > 0.5
+        max_raw = grid_feat.masked_fill(vm < 0.5, -1e4).amax(dim=(2, 3))
+        max_v = torch.where(any_v.unsqueeze(-1), max_raw, torch.zeros_like(max_raw))
+        return 0.5 * (mean + max_v)
+
+    def encode_map_with_aux(
+        self,
+        tile_feats: torch.Tensor,  # (B, N, TILE_FEAT_DIM)
+        tile_coords_norm: torch.Tensor,  # (B, N, 2)
+        tile_coords: torch.Tensor,  # (B, N, 2)
+        tile_mask: torch.Tensor | None = None,  # (B, N) bool True=pad
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """Legacy map encoder + v2 spatial grid, lane tokens, extra layer (hidden only)."""
+        x = self.tile_in(torch.cat([tile_feats, tile_coords_norm], dim=-1))
+        rel_bias = self._compute_rel_bias(tile_coords)
+        for layer in self.map_layers:
+            x = layer(x, rel_bias, key_padding_mask=tile_mask)
+        h = self.map_out_norm(x)
+
+        # 2D grid CNN over scattered static tile features (zero-init output => no change initially).
+        grid_in, vm, rr, cc = self._build_grid(tile_feats, tile_coords, tile_mask)
+        grid_feat = self.grid_encoder(grid_in)
+        b_idx = torch.arange(grid_feat.shape[0], device=grid_feat.device)[:, None]
+        tile_grid = grid_feat[b_idx, :, rr, cc]  # (B, N, D)
+        grid_global = self._pool_grid(grid_feat, vm)  # (B, D)
+        h = h + tile_grid
+
+        # Lane/route anchor tokens from ground/fly hit channels, mixed back into every tile.
+        lane_w = tile_feats[:, :, 14:16].clamp_min(0.0)
+        lane_w = lane_w / (lane_w.sum(dim=1, keepdim=True) + 1e-6)
+        lane_tokens = torch.einsum("bnl,bnd->bld", lane_w, h) + self.lane_embed.weight.unsqueeze(0)
+        lane_tokens = self.lane_norm(lane_tokens)
+        lane_scores = torch.einsum("bnd,bld->bnl", h, lane_tokens) / math.sqrt(float(self.d_model))
+        lane_attn = torch.softmax(lane_scores, dim=-1)
+        lane_ctx = torch.einsum("bnl,bld->bnd", lane_attn, lane_tokens)
+        h = h + self.lane_out(lane_ctx)
+
+        # Extra map layer with richer relative bias (zero-init outputs => no change initially).
+        if self.map_layers_v2:
+            rel_bias_v2 = self._compute_rel_bias_v2(tile_coords, tile_feats)
+            for layer in self.map_layers_v2:
+                h = layer(h, rel_bias_v2, key_padding_mask=tile_mask)
+        aux = {"grid_global": grid_global, "lane_tokens": lane_tokens.mean(dim=1)}
+        return h, aux
+
     def encode_map(
         self,
         tile_feats: torch.Tensor,  # (B, N, TILE_FEAT_DIM)
@@ -905,11 +1208,8 @@ class PlacementPolicyValueTransformer(nn.Module):
         tile_coords: torch.Tensor,  # (B, N, 2)
         tile_mask: torch.Tensor | None = None,  # (B, N) bool True=pad
     ) -> torch.Tensor:
-        x = self.tile_in(torch.cat([tile_feats, tile_coords_norm], dim=-1))
-        rel_bias = self._compute_rel_bias(tile_coords)
-        for layer in self.map_layers:
-            x = layer(x, rel_bias, key_padding_mask=tile_mask)
-        return self.map_out_norm(x)
+        h, _ = self.encode_map_with_aux(tile_feats, tile_coords_norm, tile_coords, tile_mask)
+        return h
 
     def encode_squad(
         self,
@@ -918,6 +1218,29 @@ class PlacementPolicyValueTransformer(nn.Module):
     ) -> torch.Tensor:
         h = self.op_in(op_feats)
         return self.squad_encoder(h, src_key_padding_mask=op_mask)
+
+    def fuse_squad_map(
+        self,
+        h_tile: torch.Tensor,
+        h_squad: torch.Tensor,
+        op_mask: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Bidirectional squad<->map cross conditioning (zero-init residual outputs)."""
+        squeeze = h_tile.dim() == 2
+        ht = h_tile.unsqueeze(0) if squeeze else h_tile
+        hs = h_squad.unsqueeze(0) if squeeze else h_squad
+        if op_mask is not None and op_mask.dim() == 1:
+            op_mask = op_mask.unsqueeze(0)
+        # Map tokens attend squad tokens (tile becomes aware of squad composition/roles).
+        map_out, _ = self.map_squad_attn(ht, hs, hs, key_padding_mask=op_mask, need_weights=False)
+        ht = ht + map_out
+        # Squad tokens attend map tokens (operator becomes aware of map geometry/routes).
+        sq_out, _ = self.squad_map_attn(hs, ht, ht, key_padding_mask=None, need_weights=False)
+        hs = hs + sq_out
+        hs = hs + self.squad_refine_ffn(self.squad_refine_norm(hs))
+        if squeeze:
+            return ht.squeeze(0), hs.squeeze(0)
+        return ht, hs
 
     def score_step_candidates(
         self,
@@ -928,8 +1251,14 @@ class PlacementPolicyValueTransformer(nn.Module):
         cand_dirs: torch.Tensor,  # (C,) long
         cand_action_feats: torch.Tensor,  # (C, ACTION_FEAT_DIM)
         cand_physics_priors: torch.Tensor,  # (C,)
+        *,
+        tile_coords: torch.Tensor | None = None,  # (N, 2) int
+        h_squad_all: torch.Tensor | None = None,  # (K, D)
+        op_idx: int | None = None,
+        grid_global: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute `(logits[C], delta[C])` for all legal `(tile, dir)` actions of operator `k`."""
+        d_model = self.d_model
         h_dyn = self.tile_dyn_norm(h_tile + self.board_proj(board_state))  # (N, D)
         q = h_op_k.view(1, 1, -1)
         kv = h_dyn.unsqueeze(0)
@@ -942,7 +1271,40 @@ class PlacementPolicyValueTransformer(nn.Module):
         act_emb = self.action_proj(cand_action_feats)  # (C, D)
 
         fused = torch.cat([h_c, q_exp, h_c * q_exp, act_emb], dim=-1)  # (C, 4D)
-        raw_delta = self.policy_out(self.policy_mlp(fused)).squeeze(-1)  # (C,)
+        legacy_h = self.policy_mlp(fused)  # (C, D)
+
+        # v2 hidden branch: dynamic board grid + candidate-squad attention + joint unit x tile.
+        h_dyn_v2 = h_dyn
+        if tile_coords is not None:
+            grid_vec = board_state.unsqueeze(0)  # (1, N, 6)
+            grid_in, vm, rr, cc = self._build_grid(grid_vec, tile_coords.unsqueeze(0))
+            board_grid = self.board_grid_encoder(grid_in)  # (1, D, H, W)
+            tile_board = board_grid[0, :, rr[0], cc[0]].transpose(0, 1)  # (N, D)
+            h_dyn_v2 = h_dyn + tile_board
+
+        h_c2 = h_dyn_v2[cand_tile_indices] + self.dir_embed(cand_dirs)  # (C, D)
+        cand_squad_ctx = h_c2.new_zeros((n_cand, d_model))
+        joint_emb = h_c2.new_zeros((n_cand, d_model))
+        if h_squad_all is not None and h_squad_all.numel() > 0:
+            cs_out, _ = self.cand_squad_attn(
+                h_c2.unsqueeze(0), h_squad_all.unsqueeze(0), h_squad_all.unsqueeze(0), need_weights=False
+            )
+            cand_squad_ctx = cs_out.squeeze(0)  # (C, D)
+            qj = self.joint_query_proj(h_squad_all)  # (K, D)
+            kj = self.joint_tile_proj(h_dyn_v2)  # (N, D)
+            joint = torch.matmul(qj, kj.transpose(0, 1)) / math.sqrt(float(d_model))  # (K, N)
+            j_mean = joint.mean(dim=0)
+            j_max = joint.max(dim=0).values
+            j_min = joint.min(dim=0).values
+            j_std = joint.std(dim=0, unbiased=False) if joint.shape[0] > 1 else torch.zeros_like(j_mean)
+            j_k = joint[int(op_idx)] if op_idx is not None and int(op_idx) < joint.shape[0] else j_mean
+            idx = cand_tile_indices
+            joint_f = torch.stack([j_k[idx], j_max[idx], j_mean[idx], j_min[idx], j_std[idx]], dim=-1)
+            joint_emb = self.joint_embed(joint_f)  # (C, D)
+
+        fused_v2 = torch.cat([h_c2, q_exp, h_c2 * q_exp, act_emb, cand_squad_ctx, joint_emb], dim=-1)
+        v2_h = self.policy_mlp_v2(fused_v2)  # (C, D); zero-initialized output at step 0
+        raw_delta = self.policy_out(legacy_h + v2_h).squeeze(-1)  # (C,)
         delta = torch.tanh(raw_delta) * MAX_RESIDUAL_DELTA
         logits = cand_physics_priors + delta
         return logits, delta
@@ -955,8 +1317,12 @@ class PlacementPolicyValueTransformer(nn.Module):
         placed_tile_indices: torch.Tensor,  # (K_p,) long
         placed_dirs: torch.Tensor,  # (K_p,) long
         placed_op_indices: torch.Tensor | None = None,  # (K_p,) long
+        *,
+        tile_coords: torch.Tensor | None = None,
+        grid_global: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Predict `(clear_3star_logit, norm_score_01)` for a completed placement layout."""
+        d_model = self.d_model
         h_dyn = self.tile_dyn_norm(h_tile + self.board_proj(final_board_state)).unsqueeze(0)  # (1, N, D)
         map_pool, _ = self.value_map_attn(self.value_map_query, h_dyn, h_dyn, need_weights=False)
         map_vec = map_pool.squeeze(0).squeeze(0)  # (D,)
@@ -970,7 +1336,22 @@ class PlacementPolicyValueTransformer(nn.Module):
             pl_mean = torch.zeros_like(map_vec)
             pl_max = torch.zeros_like(map_vec)
 
-        out = self.value_head(torch.cat([map_vec, pl_mean, pl_max], dim=-1))
+        gg = grid_global if grid_global is not None else map_vec.new_zeros(d_model)
+        board_global = map_vec.new_zeros(d_model)
+        if tile_coords is not None:
+            grid_vec = final_board_state.unsqueeze(0)
+            grid_in, vm, _, _ = self._build_grid(grid_vec, tile_coords.unsqueeze(0))
+            board_grid = self.board_grid_encoder(grid_in)
+            board_global = self._pool_grid(board_grid, vm).squeeze(0)
+        map_vec2 = map_vec + self.value_map_extra(torch.cat([gg, board_global], dim=-1))
+        layout_delta = self.value_layout_extra(
+            torch.cat([pl_mean, pl_max, map_vec2, gg, board_global], dim=-1)
+        )
+        d_mean, d_max = layout_delta.chunk(2, dim=-1)
+        pl_mean2 = pl_mean + d_mean
+        pl_max2 = pl_max + d_max
+
+        out = self.value_head(torch.cat([map_vec2, pl_mean2, pl_max2], dim=-1))
         clear_logit = out[0]
         norm_score = torch.sigmoid(out[1])
         return clear_logit, norm_score
@@ -1018,7 +1399,16 @@ class PlacementModelManager:
             return False
         try:
             ckpt = torch.load(self.model_path, map_location=self.device, weights_only=True)
-            self.model.load_state_dict(ckpt["state_dict"])
+            state_dict = ckpt["state_dict"]
+            # Backward-compatible loader: legacy 92-key checkpoints load every matching
+            # (I/O + retained hidden) tensor and keep the new v2 residual adapters at zero.
+            model_sd = self.model.state_dict()
+            compatible = {
+                k: v
+                for k, v in state_dict.items()
+                if k in model_sd and tuple(model_sd[k].shape) == tuple(v.shape)
+            }
+            self.model.load_state_dict(compatible, strict=False)
             self.trained_examples = int(ckpt.get("trained_examples", 0))
             self.expert_examples = int(ckpt.get("expert_examples", 0))
             self.trained_stage_ids = set(ckpt.get("trained_stage_ids", []))
@@ -1034,6 +1424,7 @@ class PlacementModelManager:
         torch.save(
             {
                 "state_dict": self.model.state_dict(),
+                "model_arch": "placement_v2",
                 "trained_examples": self.trained_examples,
                 "expert_examples": self.expert_examples,
                 "trained_stage_ids": sorted(self.trained_stage_ids),
@@ -1058,19 +1449,28 @@ class PlacementModelManager:
         self,
         map_ctx: StagePlacementMapContext,
         ordered_members: Sequence[RecommendedSquadMember],
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor], torch.Tensor]:
         self.model.eval()
         tf = torch.from_numpy(map_ctx.tile_features[None, :, :]).to(self.device)
         tcn = torch.from_numpy(map_ctx.tile_coords_norm[None, :, :]).to(self.device)
         tc = torch.from_numpy(map_ctx.tile_coords[None, :, :]).to(self.device)
-        h_tile = self.model.encode_map(tf, tcn, tc).squeeze(0)  # (N, D)
+        h_tile_base, aux = self.model.encode_map_with_aux(tf, tcn, tc)
+        h_tile_base = h_tile_base.squeeze(0)  # (N, D)
 
         op_mat = np.stack(
             [extract_operator_feature_vector(m.loadout, m.role_tag, phase=m.phase) for m in ordered_members],
             axis=0,
         )
-        h_squad = self.model.encode_squad(torch.from_numpy(op_mat[None, :, :]).to(self.device)).squeeze(0)  # (K, D)
-        return h_tile, h_squad
+        h_squad_base = self.model.encode_squad(
+            torch.from_numpy(op_mat[None, :, :]).to(self.device)
+        ).squeeze(0)  # (K, D)
+        h_tile, h_squad = self.model.fuse_squad_map(h_tile_base, h_squad_base)
+        map_aux = {
+            k: (v.squeeze(0) if v.dim() >= 2 and v.shape[0] == 1 else v)
+            for k, v in aux.items()
+        }
+        tile_coords_t = torch.from_numpy(map_ctx.tile_coords).to(device=self.device, dtype=torch.long)
+        return h_tile, h_squad, map_aux, tile_coords_t
 
     def _fallback_bench_hint(
         self,
@@ -1144,7 +1544,7 @@ class PlacementModelManager:
 
         map_ctx = extract_stage_map_context(stage, danger_map=danger_map)
         ordered = sorted(members, key=lambda m: placement_member_priority(m.role_tag))
-        h_tile, h_squad = self._encode_stage_and_squad(map_ctx, ordered)
+        h_tile, h_squad, map_aux, tile_coords_t = self._encode_stage_and_squad(map_ctx, ordered)
 
         n_tiles = len(map_ctx.tactical_tiles)
         eff_beam = max(1, int(beam_width))
@@ -1286,7 +1686,17 @@ class PlacementModelManager:
                     pr_t = torch.tensor([c.physics_score for c in cands], dtype=torch.float32, device=self.device)
                     bs_t = torch.from_numpy(b.board_state).to(self.device)
                     _, delta_t = self.model.score_step_candidates(
-                        h_tile, h_op_k, bs_t, t_idx_t, dir_t, af_t, pr_t
+                        h_tile,
+                        h_op_k,
+                        bs_t,
+                        t_idx_t,
+                        dir_t,
+                        af_t,
+                        pr_t,
+                        tile_coords=tile_coords_t,
+                        h_squad_all=h_squad,
+                        op_idx=k_idx,
+                        grid_global=map_aux.get("grid_global"),
                     )
                     priors_f64 = np.asarray([c.physics_score for c in cands], dtype=np.float64)
                     step_scores = priors_f64 + delta_t.double().cpu().numpy() * float(eff_res_weight)
@@ -1416,7 +1826,16 @@ class PlacementModelManager:
             pt_t = torch.tensor(b.placed_tile_indices, dtype=torch.long, device=self.device)
             pd_t = torch.tensor(b.placed_dirs, dtype=torch.long, device=self.device)
             po_t = torch.tensor(b.placed_op_indices, dtype=torch.long, device=self.device)
-            clear_logit, norm_sc = self.model.predict_layout_value(h_tile, h_squad, bs_t, pt_t, pd_t, po_t)
+            clear_logit, norm_sc = self.model.predict_layout_value(
+                h_tile,
+                h_squad,
+                bs_t,
+                pt_t,
+                pd_t,
+                po_t,
+                tile_coords=tile_coords_t,
+                grid_global=map_aux.get("grid_global"),
+            )
             c_prob = float(torch.sigmoid(clear_logit).item())
             pred_sc = float(norm_sc.item()) * 130.0
             # Blend policy score with value prediction on trained stages (or once corpus is broad); otherwise trust policy
@@ -1435,6 +1854,303 @@ class PlacementModelManager:
             )
         results.sort(key=lambda x: x.combined_rank_score, reverse=True)
         return results
+
+    @torch.no_grad()
+    def score_layout_detailed(
+        self,
+        stage: StageProfile,
+        placements: Sequence[TilePlacementHint],
+        *,
+        members: Sequence[RecommendedSquadMember] | None = None,
+        danger_map: StageDangerMap | None = None,
+        map_ctx: StagePlacementMapContext | None = None,
+        pre_placed_hints: Sequence[TilePlacementHint] | None = None,
+        residual_weight: float = 1.0,
+        temperature: float = 1.0,
+        policy_weight: float = 1.0,
+        pred_score_weight: float = 0.03,
+        clear_prob_weight: float = 1.2,
+    ) -> ScoredPlacementBeam | None:
+        """Canonical policy log-prob + value score for an arbitrary layout (outside-model reranker)."""
+        ops = [h for h in placements if not h.is_token]
+        if not ops:
+            return None
+        mctx = map_ctx if map_ctx is not None else extract_stage_map_context(stage, danger_map=danger_map)
+        ordered_members = (
+            sorted(members, key=lambda m: placement_member_priority(m.role_tag)) if members is not None else None
+        )
+        mem_by_key: dict[tuple[str, int], RecommendedSquadMember] = {}
+        if ordered_members is not None:
+            mem_by_key = {
+                (m.loadout.operator.char_id, int(m.loadout.skill_slot)): m for m in ordered_members
+            }
+            order_index = {
+                (m.loadout.operator.char_id, int(m.loadout.skill_slot)): idx
+                for idx, m in enumerate(ordered_members)
+            }
+            ops = sorted(
+                ops,
+                key=lambda h: order_index.get(
+                    (h.loadout.operator.char_id, int(h.loadout.skill_slot)), 10**6
+                ),
+            )
+        else:
+            ops = sorted(ops, key=lambda h: placement_member_priority(h.role_tag))
+
+        self.model.eval()
+        tf = torch.from_numpy(mctx.tile_features[None, :, :]).to(self.device)
+        tcn = torch.from_numpy(mctx.tile_coords_norm[None, :, :]).to(self.device)
+        tc = torch.from_numpy(mctx.tile_coords[None, :, :]).to(self.device)
+        h_tile_base, aux = self.model.encode_map_with_aux(tf, tcn, tc)
+        h_tile_base = h_tile_base.squeeze(0)
+        grid_global = aux["grid_global"].squeeze(0)
+        tile_coords_t = torch.from_numpy(mctx.tile_coords).to(device=self.device, dtype=torch.long)
+
+        op_feats_list: list[np.ndarray] = []
+        for h in ops:
+            mem = mem_by_key.get((h.loadout.operator.char_id, int(h.loadout.skill_slot)))
+            phase = int(mem.phase) if mem is not None else 2
+            role = h.role_tag or (mem.role_tag if mem is not None else "근거리/딜러")
+            op_feats_list.append(extract_operator_feature_vector(h.loadout, role, phase=phase))
+        op_mat = np.stack(op_feats_list, axis=0)
+        h_squad_base = self.model.encode_squad(
+            torch.from_numpy(op_mat[None, :, :]).to(self.device)
+        ).squeeze(0)
+        h_tile, h_squad = self.model.fuse_squad_map(h_tile_base, h_squad_base)
+
+        n_tiles = len(mctx.tactical_tiles)
+        used_tiles: set[tuple[int, int]] = set()
+        melee_placed: set[tuple[int, int]] = set()
+        ranged_placed: set[tuple[int, int]] = set()
+        melee_engage: set[tuple[int, int]] = set()
+        all_placed: set[tuple[int, int]] = set()
+        board_state = np.zeros((n_tiles, BOARD_STATE_DIM), dtype=np.float32)
+        for ph in (pre_placed_hints or ()):
+            if ph.is_token:
+                continue
+            rc_p = (ph.row, ph.col)
+            used_tiles.add(rc_p)
+            all_placed.add(rc_p)
+            is_rng_p = ph.loadout.features.get("is_ranged", 0.0) >= 0.5
+            is_hl_p = (ph.role_tag == "힐러") or (ph.loadout.features.get("active_is_heal", 0.0) >= 0.5)
+            if not is_rng_p:
+                melee_placed.add(rc_p)
+                up_p = mctx.upstream_of_tile.get(rc_p)
+                if up_p:
+                    melee_engage.update(up_p)
+                else:
+                    melee_engage.add(rc_p)
+            else:
+                ranged_placed.add(rc_p)
+            t_idx_p = mctx.tile_to_idx.get(rc_p)
+            if t_idx_p is not None:
+                update_board_state_inplace(
+                    board_state,
+                    mctx,
+                    tile_idx=t_idx_p,
+                    row=ph.row,
+                    col=ph.col,
+                    is_ranged=is_rng_p,
+                    is_heal=is_hl_p,
+                    base_cells=ph.base_range_cells,
+                )
+
+        eff_res_w = self.effective_residual_weight(stage.stage_id, residual_weight)
+        pat_prior_tbl = None
+        stage_motif_idx = None
+        if eff_res_w > 0.0:
+            try:
+                from src.ml.pattern_placement_prior import (
+                    get_default_pattern_placement_prior,
+                    index_stage_motif_slots,
+                )
+                from src.sim.map_patterns import MapPatternCodebook
+
+                pat_prior_tbl = get_default_pattern_placement_prior()
+                if pat_prior_tbl is not None and pat_prior_tbl.is_populated:
+                    cb = MapPatternCodebook.load()
+                    if cb is not None:
+                        stage_motif_idx = index_stage_motif_slots(cb, stage)
+                else:
+                    pat_prior_tbl = None
+            except Exception:
+                pat_prior_tbl = None
+                stage_motif_idx = None
+
+        policy_score = 0.0
+        placed_tidx: list[int] = []
+        placed_dirs: list[int] = []
+        placed_oidx: list[int] = []
+        for k_idx, h in enumerate(ops):
+            mem = mem_by_key.get((h.loadout.operator.char_id, int(h.loadout.skill_slot)))
+            phase = int(mem.phase) if mem is not None else 2
+            role = h.role_tag or (mem.role_tag if mem is not None else "근거리/딜러")
+            is_ranged = h.loadout.features.get("is_ranged", 0.0) >= 0.5
+            is_heal = (role == "힐러") or (h.loadout.features.get("active_is_heal", 0.0) >= 0.5)
+            cands, _, _ = enumerate_operator_candidates(
+                mctx,
+                h.loadout,
+                role,
+                phase,
+                used_tiles=used_tiles,
+                melee_placed=melee_placed,
+                ranged_placed=ranged_placed,
+                melee_engage_tiles=melee_engage,
+                all_placed=all_placed,
+            )
+            target_idx = -1
+            for ci, c in enumerate(cands):
+                if c.row == h.row and c.col == h.col and c.direction == (int(h.direction) % 4):
+                    target_idx = ci
+                    break
+            if target_idx < 0:
+                return None
+            cand = cands[target_idx]
+            t_idx_t = torch.tensor([c.tile_idx for c in cands], dtype=torch.long, device=self.device)
+            dir_t = torch.tensor([c.direction for c in cands], dtype=torch.long, device=self.device)
+            af_t = torch.from_numpy(np.stack([c.action_feats for c in cands], axis=0)).to(self.device)
+            pr_t = torch.tensor([c.physics_score for c in cands], dtype=torch.float32, device=self.device)
+            bs_t = torch.from_numpy(board_state).to(self.device)
+            _, delta_t = self.model.score_step_candidates(
+                h_tile,
+                h_squad[k_idx],
+                bs_t,
+                t_idx_t,
+                dir_t,
+                af_t,
+                pr_t,
+                tile_coords=tile_coords_t,
+                h_squad_all=h_squad,
+                op_idx=k_idx,
+                grid_global=grid_global,
+            )
+            scores = np.asarray([c.physics_score for c in cands], dtype=np.float64) + (
+                delta_t.double().cpu().numpy() * float(eff_res_w)
+            )
+            if pat_prior_tbl is not None and stage_motif_idx is not None:
+                motif_bonus = pat_prior_tbl.score_candidates_for_placement(h.loadout, stage_motif_idx, cands)
+                scores = scores + motif_bonus * (2.2 * float(eff_res_w))
+            scaled = scores / max(0.05, float(temperature))
+            m_sc = float(np.max(scaled))
+            lse = m_sc + math.log(float(np.sum(np.exp(scaled - m_sc))) + 1e-12)
+            policy_score += float(scaled[target_idx]) - lse
+
+            used_tiles.add((cand.row, cand.col))
+            all_placed.add((cand.row, cand.col))
+            if not is_ranged:
+                melee_placed.add((cand.row, cand.col))
+                up_set = mctx.upstream_of_tile.get((cand.row, cand.col))
+                if up_set:
+                    melee_engage.update(up_set)
+                else:
+                    melee_engage.add((cand.row, cand.col))
+            else:
+                ranged_placed.add((cand.row, cand.col))
+            update_board_state_inplace(
+                board_state,
+                mctx,
+                tile_idx=cand.tile_idx,
+                row=cand.row,
+                col=cand.col,
+                is_ranged=is_ranged,
+                is_heal=is_heal,
+                base_cells=cand.base_cells,
+            )
+            placed_tidx.append(cand.tile_idx)
+            placed_dirs.append(cand.direction % 4)
+            placed_oidx.append(k_idx)
+
+        clear_logit, norm_sc = self.model.predict_layout_value(
+            h_tile,
+            h_squad,
+            torch.from_numpy(board_state).to(self.device),
+            torch.tensor(placed_tidx, dtype=torch.long, device=self.device),
+            torch.tensor(placed_dirs, dtype=torch.long, device=self.device),
+            torch.tensor(placed_oidx, dtype=torch.long, device=self.device),
+            tile_coords=tile_coords_t,
+            grid_global=grid_global,
+        )
+        c_prob = float(torch.sigmoid(clear_logit).item())
+        pred_sc = float(norm_sc.item()) * 130.0
+        rank_sc = policy_weight * policy_score + pred_score_weight * pred_sc + clear_prob_weight * c_prob
+        return ScoredPlacementBeam(
+            hints=list(ops),
+            policy_score=round(policy_score, 4),
+            predicted_clear_prob=round(c_prob, 4),
+            predicted_sim_score=round(pred_sc, 2),
+            combined_rank_score=round(rank_sc, 4),
+        )
+
+    @torch.no_grad()
+    def generate_portfolio_operator_placements(
+        self,
+        stage: StageProfile,
+        members: Sequence[RecommendedSquadMember],
+        *,
+        danger_map: StageDangerMap | None = None,
+        beam_width: int = 4,
+        arms: Sequence[tuple[float, int]] | None = None,
+        pre_placed_hints: Sequence[TilePlacementHint] | None = None,
+        max_candidates: int = 8,
+        policy_weight: float = 1.0,
+        pred_score_weight: float = 0.03,
+        clear_prob_weight: float = 1.2,
+    ) -> list[ScoredPlacementBeam]:
+        """Outside-model portfolio decode: multiple residual-scale arms + canonical value/policy rerank."""
+        if not members or not stage.tile_grid or not stage.tile_grid[0]:
+            return []
+        bw = max(1, int(beam_width))
+        if arms is None:
+            half = max(1, bw // 2) if bw > 1 else 1
+            arms = ((1.0, bw), (0.75, half), (1.30, half))
+        candidate_hints: list[list[TilePlacementHint]] = []
+        seen_sigs: set[tuple[tuple[str, int, int, int, int], ...]] = set()
+        for rw, arm_w in arms:
+            beams = self.generate_beam_operator_placements(
+                stage,
+                members,
+                danger_map=danger_map,
+                beam_width=max(1, int(arm_w)),
+                residual_weight=float(rw),
+                pre_placed_hints=pre_placed_hints,
+            )
+            for b in beams:
+                sig = tuple(
+                    (
+                        h.loadout.operator.char_id,
+                        int(h.loadout.skill_slot),
+                        int(h.row),
+                        int(h.col),
+                        int(h.direction) % 4,
+                    )
+                    for h in b.hints
+                    if not h.is_token
+                )
+                if not sig or sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                candidate_hints.append(b.hints)
+                if len(candidate_hints) >= max_candidates:
+                    break
+            if len(candidate_hints) >= max_candidates:
+                break
+        ranked: list[ScoredPlacementBeam] = []
+        for hints in candidate_hints:
+            scored = self.score_layout_detailed(
+                stage,
+                hints,
+                members=members,
+                danger_map=danger_map,
+                pre_placed_hints=pre_placed_hints,
+                residual_weight=1.0,
+                policy_weight=policy_weight,
+                pred_score_weight=pred_score_weight,
+                clear_prob_weight=clear_prob_weight,
+            )
+            if scored is not None:
+                ranked.append(scored)
+        ranked.sort(key=lambda x: x.combined_rank_score, reverse=True)
+        return ranked
 
     @torch.no_grad()
     def sample_operator_placements(
@@ -1458,7 +2174,7 @@ class PlacementModelManager:
 
         map_ctx = extract_stage_map_context(stage, danger_map=danger_map)
         ordered = sorted(members, key=lambda m: placement_member_priority(m.role_tag))
-        h_tile, h_squad = self._encode_stage_and_squad(map_ctx, ordered)
+        h_tile, h_squad, map_aux, tile_coords_t = self._encode_stage_and_squad(map_ctx, ordered)
         n_tiles = len(map_ctx.tactical_tiles)
         rng = np.random.default_rng(seed)
 
@@ -1542,7 +2258,17 @@ class PlacementModelManager:
                     pr_t = torch.tensor([c.physics_score for c in cands], dtype=torch.float32, device=self.device)
                     bs_t = torch.from_numpy(bs).to(self.device)
                     _, delta_t = self.model.score_step_candidates(
-                        h_tile, h_squad[k_idx], bs_t, t_idx_t, dir_t, af_t, pr_t
+                        h_tile,
+                        h_squad[k_idx],
+                        bs_t,
+                        t_idx_t,
+                        dir_t,
+                        af_t,
+                        pr_t,
+                        tile_coords=tile_coords_t,
+                        h_squad_all=h_squad,
+                        op_idx=k_idx,
+                        grid_global=map_aux.get("grid_global"),
                     )
                     scores = np.asarray([c.physics_score for c in cands], dtype=np.float64) + (
                         delta_t.double().cpu().numpy() * float(residual_weight)
@@ -1625,13 +2351,19 @@ class PlacementModelManager:
         tf = torch.from_numpy(mctx.tile_features[None, :, :]).to(self.device)
         tcn = torch.from_numpy(mctx.tile_coords_norm[None, :, :]).to(self.device)
         tc = torch.from_numpy(mctx.tile_coords[None, :, :]).to(self.device)
-        h_tile = self.model.encode_map(tf, tcn, tc).squeeze(0)
+        h_tile_base, aux = self.model.encode_map_with_aux(tf, tcn, tc)
+        h_tile_base = h_tile_base.squeeze(0)
 
         op_mat = np.stack(
             [extract_operator_feature_vector(h.loadout, h.role_tag or "근거리/딜러", phase=2) for h in ops],
             axis=0,
         )
-        h_squad = self.model.encode_squad(torch.from_numpy(op_mat[None, :, :]).to(self.device)).squeeze(0)
+        h_squad_base = self.model.encode_squad(
+            torch.from_numpy(op_mat[None, :, :]).to(self.device)
+        ).squeeze(0)
+        h_tile, h_squad = self.model.fuse_squad_map(h_tile_base, h_squad_base)
+        grid_global = aux["grid_global"].squeeze(0)
+        tile_coords_t = torch.from_numpy(mctx.tile_coords).to(device=self.device, dtype=torch.long)
 
         bs = np.zeros((len(mctx.tactical_tiles), BOARD_STATE_DIM), dtype=np.float32)
         p_tidx: list[int] = []
@@ -1664,6 +2396,8 @@ class PlacementModelManager:
             torch.tensor(p_tidx, dtype=torch.long, device=self.device),
             torch.tensor(p_dirs, dtype=torch.long, device=self.device),
             torch.tensor(p_oidx, dtype=torch.long, device=self.device),
+            tile_coords=tile_coords_t,
+            grid_global=grid_global,
         )
         return round(float(torch.sigmoid(clear_logit).item()), 4), round(float(norm_sc.item()) * 130.0, 2)
 
@@ -1680,9 +2414,22 @@ class PlacementModelManager:
         batch_size: int = 32,
         reset_before_train: bool = True,
         save_checkpoint: bool = True,
+        objective: str = "sim_grounded",
+        unlikelihood_weight: float = 0.25,
+        weak_ce_weight: float = 0.20,
+        motif_weight: float = 2.2,
+        rank_weight: float = 0.20,
+        value_lr_multiplier: float = 1.0,
     ) -> PlacementTrainingSummary:
-        """Train Policy (teacher-forced CE on expert clears) & Value Head (BCE + MSE on all layouts)."""
+        """Train policy + value head with legacy imitation or the sim-grounded objective.
+
+        `sim_grounded` uses mixed 3★/weak/failed layouts: score-weighted 3★ CE with
+        motif-mirrored logits, weak CE on 1-2★ clears, unlikelihood on simulator-rejected
+        layouts, mixed-label value BCE+MSE, and within-stage pairwise value ranking.
+        """
         t0 = time.perf_counter()
+        if objective not in ("legacy", "sim_grounded"):
+            raise ValueError(f"Unknown placement training objective: {objective!r}")
 
         @dataclass
         class _PreparedStep:
@@ -1692,11 +2439,13 @@ class PlacementModelManager:
             cand_dirs: np.ndarray
             cand_action_feats: np.ndarray
             cand_physics_priors: np.ndarray
+            motif_bonus: np.ndarray
             target_cand_idx: int
 
         @dataclass
         class _PreparedExample:
             map_ctx: StagePlacementMapContext
+            stage_id: str
             op_feats: np.ndarray  # (K, OP_FEAT_DIM)
             steps: list[_PreparedStep]
             final_board_state: np.ndarray
@@ -1704,12 +2453,35 @@ class PlacementModelManager:
             placed_dirs: np.ndarray
             placed_op_indices: np.ndarray
             is_expert: bool
+            is_cleared: bool
+            is_failure: bool
+            stars: int
+            total_score: float
             clear_label: float
             norm_score_target: float
             policy_weight: float
 
         map_ctx_cache: dict[str, StagePlacementMapContext] = {}
         prepared: list[_PreparedExample] = []
+
+        pat_prior_tbl = None
+        pat_codebook = None
+        stage_motif_idx_cache: dict[str, Any] = {}
+        if objective == "sim_grounded":
+            try:
+                from src.ml.pattern_placement_prior import (
+                    get_default_pattern_placement_prior,
+                    index_stage_motif_slots,
+                )
+                from src.sim.map_patterns import MapPatternCodebook
+
+                cand_tbl = get_default_pattern_placement_prior()
+                if cand_tbl is not None and cand_tbl.is_populated:
+                    pat_prior_tbl = cand_tbl
+                    pat_codebook = MapPatternCodebook.load()
+            except Exception:
+                pat_prior_tbl = None
+                pat_codebook = None
 
         for ex in examples:
             st = stage_lookup.get(ex.stage_id) or stage_lookup.get(ex.stage_code.lower())
@@ -1753,12 +2525,13 @@ class PlacementModelManager:
             placed_oidx: list[int] = []
 
             is_expert = bool(ex.cleared and ex.stars >= 3)
+            is_cleared = bool(ex.cleared)
 
             for k_idx, (u, lo) in enumerate(resolved_units):
                 is_ranged = lo.features["is_ranged"] >= 0.5
                 is_heal = u.role_tag == "힐러"
 
-                if is_expert and not u.pre_deployed:
+                if not u.pre_deployed:
                     cands, _, _ = enumerate_operator_candidates(
                         mctx,
                         lo,
@@ -1778,6 +2551,18 @@ class PlacementModelManager:
                             matched_cand = c
                             break
                     if target_idx >= 0 and len(cands) >= 2:
+                        motif_bonus = np.zeros(len(cands), dtype=np.float32)
+                        if pat_prior_tbl is not None and pat_codebook is not None:
+                            try:
+                                smi = stage_motif_idx_cache.get(st.stage_id)
+                                if smi is None:
+                                    smi = index_stage_motif_slots(pat_codebook, st)
+                                    stage_motif_idx_cache[st.stage_id] = smi
+                                motif_bonus = pat_prior_tbl.score_candidates_for_placement(
+                                    lo, smi, cands
+                                ).astype(np.float32)
+                            except Exception:
+                                motif_bonus = np.zeros(len(cands), dtype=np.float32)
                         steps.append(
                             _PreparedStep(
                                 op_idx=k_idx,
@@ -1786,6 +2571,7 @@ class PlacementModelManager:
                                 cand_dirs=np.asarray([c.direction for c in cands], dtype=np.int64),
                                 cand_action_feats=np.stack([c.action_feats for c in cands], axis=0),
                                 cand_physics_priors=np.asarray([c.physics_score for c in cands], dtype=np.float32),
+                                motif_bonus=motif_bonus,
                                 target_cand_idx=target_idx,
                             )
                         )
@@ -1830,6 +2616,7 @@ class PlacementModelManager:
             prepared.append(
                 _PreparedExample(
                     map_ctx=mctx,
+                    stage_id=st.stage_id,
                     op_feats=op_feats,
                     steps=steps,
                     final_board_state=board_state.copy(),
@@ -1837,6 +2624,10 @@ class PlacementModelManager:
                     placed_dirs=np.asarray(placed_dirs, dtype=np.int64),
                     placed_op_indices=np.asarray(placed_oidx, dtype=np.int64),
                     is_expert=is_expert and bool(steps),
+                    is_cleared=is_cleared,
+                    is_failure=not is_cleared,
+                    stars=int(ex.stars),
+                    total_score=float(ex.total_score),
                     clear_label=1.0 if (ex.cleared and ex.stars >= 3) else 0.0,
                     norm_score_target=norm_sc,
                     policy_weight=pol_w,
@@ -1859,16 +2650,30 @@ class PlacementModelManager:
         if reset_before_train:
             self.model = PlacementPolicyValueTransformer().to(self.device)
 
-        optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=weight_decay)
+        if float(value_lr_multiplier) != 1.0:
+            val_params = []
+            other_params = []
+            for name, param in self.model.named_parameters():
+                if not param.requires_grad:
+                    continue
+                (val_params if name.startswith("value_") else other_params).append(param)
+            param_groups = [
+                {"params": other_params, "lr": lr},
+                {"params": val_params, "lr": lr * max(0.0, float(value_lr_multiplier))},
+            ]
+            optimizer = torch.optim.AdamW(param_groups, lr=lr, weight_decay=weight_decay)
+        else:
+            optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=weight_decay)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(5, epochs), eta_min=lr * 0.1)
 
         # Pre-convert tensors once to keep CPU training fast
-        cached_map_tensors: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+        cached_map_tensors: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         for sid, mctx in map_ctx_cache.items():
             cached_map_tensors[sid] = (
                 torch.from_numpy(mctx.tile_features[None, :, :]).to(self.device),
                 torch.from_numpy(mctx.tile_coords_norm[None, :, :]).to(self.device),
                 torch.from_numpy(mctx.tile_coords[None, :, :]).to(self.device),
+                torch.from_numpy(mctx.tile_coords).to(device=self.device, dtype=torch.long),
             )
 
         initial_loss = 0.0
@@ -1876,12 +2681,21 @@ class PlacementModelManager:
         n_epochs = max(1, int(epochs))
         eff_bs = max(1, int(batch_size)) if batch_size and batch_size > 0 else len(prepared)
         rng_np = np.random.default_rng(42)
+        pol_loss_total = 0.0
+        val_loss_total = 0.0
+        ul_loss_total = 0.0
+        rank_loss_total = 0.0
+        loss_items = 0
 
         self.model.train()
         for ep in range(n_epochs):
             perm = rng_np.permutation(len(prepared)) if len(prepared) > eff_bs else np.arange(len(prepared))
             ep_loss_sum = 0.0
             ep_items = 0
+            ep_pol = 0.0
+            ep_val = 0.0
+            ep_ul = 0.0
+            ep_rank = 0.0
 
             for start in range(0, len(prepared), eff_bs):
                 batch_indices = perm[start : start + eff_bs]
@@ -1889,43 +2703,112 @@ class PlacementModelManager:
                 optimizer.zero_grad()
 
                 # Encode only unique stage maps used by this minibatch
-                encoded_maps: dict[str, torch.Tensor] = {}
+                encoded_maps: dict[str, tuple[torch.Tensor, dict[str, torch.Tensor]]] = {}
                 for pex in batch_items:
                     sid = pex.map_ctx.stage.stage_id
                     if sid not in encoded_maps:
-                        tf, tcn, tc = cached_map_tensors[sid]
-                        encoded_maps[sid] = self.model.encode_map(tf, tcn, tc).squeeze(0)
+                        tf, tcn, tc, _ = cached_map_tensors[sid]
+                        h_base, aux_raw = self.model.encode_map_with_aux(tf, tcn, tc)
+                        aux = {
+                            k: (v.squeeze(0) if v.dim() >= 2 and v.shape[0] == 1 else v)
+                            for k, v in aux_raw.items()
+                        }
+                        encoded_maps[sid] = (h_base.squeeze(0), aux)
 
                 batch_loss = torch.tensor(0.0, device=self.device)
+                batch_pol = 0.0
+                batch_val = 0.0
+                batch_ul = 0.0
+                batch_rank = 0.0
+                rank_preds: list[tuple[str, int, float, torch.Tensor]] = []
+
                 for pex in batch_items:
-                    h_tile = encoded_maps[pex.map_ctx.stage.stage_id]
-                    h_squad = self.model.encode_squad(
+                    h_tile_base, map_aux = encoded_maps[pex.map_ctx.stage.stage_id]
+                    h_squad_base = self.model.encode_squad(
                         torch.from_numpy(pex.op_feats[None, :, :]).to(self.device)
                     ).squeeze(0)
+                    h_tile, h_squad = self.model.fuse_squad_map(h_tile_base, h_squad_base)
+                    coords_t = cached_map_tensors[pex.map_ctx.stage.stage_id][3]
+                    grid_global = map_aux.get("grid_global")
 
-                    # 1) Policy Teacher-Forced Cross-Entropy Loss on expert 3★ steps
-                    if pex.is_expert and pex.steps:
-                        ex_pol_loss = torch.tensor(0.0, device=self.device)
-                        ex_reg_loss = torch.tensor(0.0, device=self.device)
-                        for stp in pex.steps:
-                            logits, delta = self.model.score_step_candidates(
-                                h_tile,
-                                h_squad[stp.op_idx],
-                                torch.from_numpy(stp.board_state).to(self.device),
-                                torch.from_numpy(stp.cand_tile_indices).to(self.device),
-                                torch.from_numpy(stp.cand_dirs).to(self.device),
-                                torch.from_numpy(stp.cand_action_feats).to(self.device),
-                                torch.from_numpy(stp.cand_physics_priors).to(self.device),
-                            )
-                            tgt = torch.tensor(stp.target_cand_idx, dtype=torch.long, device=self.device)
-                            ex_pol_loss = ex_pol_loss + F.cross_entropy(logits.unsqueeze(0), tgt.unsqueeze(0))
-                            ex_reg_loss = ex_reg_loss + delta.pow(2).mean()
-                        batch_loss = batch_loss + (
-                            (ex_pol_loss / len(pex.steps)) * pex.policy_weight
-                            + 0.008 * (ex_reg_loss / len(pex.steps))
-                        )
+                    # 1) Policy losses: expert CE / weak CE / failed-layout unlikelihood.
+                    if pex.steps and (
+                        (objective == "legacy" and pex.is_expert)
+                        or (objective == "sim_grounded" and (pex.is_expert or pex.is_cleared or pex.is_failure))
+                    ):
+                        step_count = float(len(pex.steps))
+                        if pex.is_expert:
+                            ce_sum = torch.tensor(0.0, device=self.device)
+                            reg_sum = torch.tensor(0.0, device=self.device)
+                            for stp in pex.steps:
+                                logits, delta = self.model.score_step_candidates(
+                                    h_tile,
+                                    h_squad[stp.op_idx],
+                                    torch.from_numpy(stp.board_state).to(self.device),
+                                    torch.from_numpy(stp.cand_tile_indices).to(self.device),
+                                    torch.from_numpy(stp.cand_dirs).to(self.device),
+                                    torch.from_numpy(stp.cand_action_feats).to(self.device),
+                                    torch.from_numpy(stp.cand_physics_priors).to(self.device),
+                                    tile_coords=coords_t,
+                                    h_squad_all=h_squad,
+                                    op_idx=stp.op_idx,
+                                    grid_global=grid_global,
+                                )
+                                if objective == "sim_grounded":
+                                    logits = logits + motif_weight * torch.from_numpy(stp.motif_bonus).to(self.device)
+                                tgt = torch.tensor(stp.target_cand_idx, dtype=torch.long, device=self.device)
+                                ce_sum = ce_sum + F.cross_entropy(logits.unsqueeze(0), tgt.unsqueeze(0))
+                                reg_sum = reg_sum + delta.pow(2).mean()
+                            pol_term = (ce_sum / step_count) * pex.policy_weight + 0.008 * (reg_sum / step_count)
+                            batch_loss = batch_loss + pol_term
+                            batch_pol += float(pol_term.detach().item())
+                        elif objective == "sim_grounded" and pex.is_cleared:
+                            weak_sum = torch.tensor(0.0, device=self.device)
+                            for stp in pex.steps:
+                                logits, _ = self.model.score_step_candidates(
+                                    h_tile,
+                                    h_squad[stp.op_idx],
+                                    torch.from_numpy(stp.board_state).to(self.device),
+                                    torch.from_numpy(stp.cand_tile_indices).to(self.device),
+                                    torch.from_numpy(stp.cand_dirs).to(self.device),
+                                    torch.from_numpy(stp.cand_action_feats).to(self.device),
+                                    torch.from_numpy(stp.cand_physics_priors).to(self.device),
+                                    tile_coords=coords_t,
+                                    h_squad_all=h_squad,
+                                    op_idx=stp.op_idx,
+                                    grid_global=grid_global,
+                                )
+                                logits = logits + motif_weight * torch.from_numpy(stp.motif_bonus).to(self.device)
+                                tgt = torch.tensor(stp.target_cand_idx, dtype=torch.long, device=self.device)
+                                weak_sum = weak_sum + F.cross_entropy(logits.unsqueeze(0), tgt.unsqueeze(0))
+                            pol_term = (weak_sum / step_count) * weak_ce_weight
+                            batch_loss = batch_loss + pol_term
+                            batch_pol += float(pol_term.detach().item())
+                        elif objective == "sim_grounded" and pex.is_failure:
+                            ul_sum = torch.tensor(0.0, device=self.device)
+                            for stp in pex.steps:
+                                logits, _ = self.model.score_step_candidates(
+                                    h_tile,
+                                    h_squad[stp.op_idx],
+                                    torch.from_numpy(stp.board_state).to(self.device),
+                                    torch.from_numpy(stp.cand_tile_indices).to(self.device),
+                                    torch.from_numpy(stp.cand_dirs).to(self.device),
+                                    torch.from_numpy(stp.cand_action_feats).to(self.device),
+                                    torch.from_numpy(stp.cand_physics_priors).to(self.device),
+                                    tile_coords=coords_t,
+                                    h_squad_all=h_squad,
+                                    op_idx=stp.op_idx,
+                                    grid_global=grid_global,
+                                )
+                                logits = logits + motif_weight * torch.from_numpy(stp.motif_bonus).to(self.device)
+                                log_probs = F.log_softmax(logits, dim=-1)
+                                p_t = torch.exp(log_probs[stp.target_cand_idx])
+                                ul_sum = ul_sum + (-torch.log((1.0 - p_t).clamp_min(1e-6)))
+                            ul_term = (ul_sum / step_count) * unlikelihood_weight
+                            batch_loss = batch_loss + ul_term
+                            batch_ul += float(ul_term.detach().item())
 
-                    # 2) Surrogate Value Head Loss (3★ BCE + normalized score MSE)
+                    # 2) Surrogate Value Head Loss (3★ BCE + normalized score MSE; all labels).
                     clear_logit, norm_sc = self.model.predict_layout_value(
                         h_tile,
                         h_squad,
@@ -1933,11 +2816,37 @@ class PlacementModelManager:
                         torch.from_numpy(pex.placed_tile_indices).to(self.device),
                         torch.from_numpy(pex.placed_dirs).to(self.device),
                         torch.from_numpy(pex.placed_op_indices).to(self.device),
+                        tile_coords=coords_t,
+                        grid_global=grid_global,
                     )
                     c_tgt = torch.tensor(pex.clear_label, dtype=torch.float32, device=self.device)
                     s_tgt = torch.tensor(pex.norm_score_target, dtype=torch.float32, device=self.device)
                     val_loss = F.binary_cross_entropy_with_logits(clear_logit, c_tgt) + 2.0 * F.mse_loss(norm_sc, s_tgt)
                     batch_loss = batch_loss + 0.55 * val_loss
+                    batch_val += float(val_loss.detach().item())
+                    rank_pred = 1.2 * torch.sigmoid(clear_logit) + 0.03 * (norm_sc * 130.0)
+                    rank_preds.append((pex.stage_id, pex.stars, pex.total_score, rank_pred))
+
+                # 3) Within-stage pairwise logistic ranking on the decision blend (sim_grounded).
+                if objective == "sim_grounded" and rank_weight > 0.0 and len(rank_preds) >= 2:
+                    pair_terms: list[torch.Tensor] = []
+                    for i in range(len(rank_preds)):
+                        st_i, stars_i, score_i, pred_i = rank_preds[i]
+                        for j in range(i + 1, len(rank_preds)):
+                            st_j, stars_j, score_j, pred_j = rank_preds[j]
+                            if st_i != st_j:
+                                continue
+                            better_i = (stars_i > stars_j) or (stars_i == stars_j and score_i > score_j + 0.25)
+                            better_j = (stars_j > stars_i) or (stars_j == stars_i and score_j > score_i + 0.25)
+                            if better_i == better_j:
+                                continue
+                            margin = (pred_i - pred_j) if better_i else (pred_j - pred_i)
+                            pair_terms.append(F.softplus(-margin))
+                    if pair_terms:
+                        pair_loss = torch.stack(pair_terms).mean()
+                        rank_term = rank_weight * pair_loss * float(len(batch_items))
+                        batch_loss = batch_loss + rank_term
+                        batch_rank += float(rank_term.detach().item())
 
                 mean_b_loss = batch_loss / float(len(batch_items))
                 mean_b_loss.backward()
@@ -1946,12 +2855,21 @@ class PlacementModelManager:
 
                 ep_loss_sum += float(mean_b_loss.item()) * len(batch_items)
                 ep_items += len(batch_items)
+                ep_pol += batch_pol
+                ep_val += batch_val
+                ep_ul += batch_ul
+                ep_rank += batch_rank
 
             scheduler.step()
             loss_val = ep_loss_sum / max(1, ep_items)
             if ep == 0:
                 initial_loss = loss_val
             final_loss = loss_val
+            pol_loss_total = ep_pol
+            val_loss_total = ep_val
+            ul_loss_total = ep_ul
+            rank_loss_total = ep_rank
+            loss_items = max(1, ep_items)
 
         # Evaluate training metrics
         self.model.eval()
@@ -1959,15 +2877,22 @@ class PlacementModelManager:
         total_eval_steps = 0
         abs_score_errs: list[float] = []
         with torch.no_grad():
-            eval_maps = {
-                sid: self.model.encode_map(tf, tcn, tc).squeeze(0)
-                for sid, (tf, tcn, tc) in cached_map_tensors.items()
-            }
+            eval_maps: dict[str, tuple[torch.Tensor, dict[str, torch.Tensor]]] = {}
+            for sid, (tf, tcn, tc, _) in cached_map_tensors.items():
+                h_base, aux_raw = self.model.encode_map_with_aux(tf, tcn, tc)
+                aux = {
+                    k: (v.squeeze(0) if v.dim() >= 2 and v.shape[0] == 1 else v)
+                    for k, v in aux_raw.items()
+                }
+                eval_maps[sid] = (h_base.squeeze(0), aux)
             for pex in prepared:
-                h_tile = eval_maps[pex.map_ctx.stage.stage_id]
-                h_squad = self.model.encode_squad(
+                h_tile_base, map_aux = eval_maps[pex.map_ctx.stage.stage_id]
+                h_squad_base = self.model.encode_squad(
                     torch.from_numpy(pex.op_feats[None, :, :]).to(self.device)
                 ).squeeze(0)
+                h_tile, h_squad = self.model.fuse_squad_map(h_tile_base, h_squad_base)
+                coords_t = cached_map_tensors[pex.map_ctx.stage.stage_id][3]
+                grid_global = map_aux.get("grid_global")
                 if pex.is_expert:
                     for stp in pex.steps:
                         logits, _ = self.model.score_step_candidates(
@@ -1978,6 +2903,10 @@ class PlacementModelManager:
                             torch.from_numpy(stp.cand_dirs).to(self.device),
                             torch.from_numpy(stp.cand_action_feats).to(self.device),
                             torch.from_numpy(stp.cand_physics_priors).to(self.device),
+                            tile_coords=coords_t,
+                            h_squad_all=h_squad,
+                            op_idx=stp.op_idx,
+                            grid_global=grid_global,
                         )
                         pred_i = int(torch.argmax(logits).item())
                         if pred_i == stp.target_cand_idx:
@@ -1990,6 +2919,8 @@ class PlacementModelManager:
                     torch.from_numpy(pex.placed_tile_indices).to(self.device),
                     torch.from_numpy(pex.placed_dirs).to(self.device),
                     torch.from_numpy(pex.placed_op_indices).to(self.device),
+                    tile_coords=coords_t,
+                    grid_global=grid_global,
                 )
                 abs_score_errs.append(abs(float(norm_sc.item()) * 130.0 - pex.norm_score_target * 130.0))
 
@@ -1997,9 +2928,14 @@ class PlacementModelManager:
         val_mae = float(np.mean(abs_score_errs)) if abs_score_errs else 0.0
         n_expert = sum(1 for p in prepared if p.is_expert)
 
+        new_stage_ids = {p.map_ctx.stage.stage_id for p in prepared}
+        if not reset_before_train and self.trained_stage_ids:
+            # Warm-start fine-tuning must not shrink the prior checkpoint's broad
+            # stage coverage (it controls Bayesian OOD residual damping).
+            new_stage_ids = set(self.trained_stage_ids) | new_stage_ids
         self.trained_examples = len(prepared)
         self.expert_examples = n_expert
-        self.trained_stage_ids = {p.map_ctx.stage.stage_id for p in prepared}
+        self.trained_stage_ids = new_stage_ids
         self.last_loss = round(final_loss, 4)
         self.last_top1_acc = round(top1_acc, 4)
         if save_checkpoint:
@@ -2015,6 +2951,11 @@ class PlacementModelManager:
             value_mae=round(val_mae, 2),
             model_path=str(self.model_path),
             elapsed_sec=round(time.perf_counter() - t0, 3),
+            objective=objective,
+            policy_loss=round(pol_loss_total / max(1, loss_items), 4),
+            value_loss=round(val_loss_total / max(1, loss_items), 4),
+            unlikelihood_loss=round(ul_loss_total / max(1, loss_items), 4),
+            rank_loss=round(rank_loss_total / max(1, loss_items), 4),
         )
 
 
