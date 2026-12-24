@@ -1041,6 +1041,21 @@ def _parse_place_arg(token: str, order: int) -> ClearPlacement:
     return ClearPlacement(char_id=cid, row=row, col=col, direction=direction, order=order)
 
 
+def _cmd_zoot_ingest(args: argparse.Namespace) -> int:
+    import json
+
+    from src.ml.zoot_ingest import ingest_zoot_store
+
+    summary = ingest_zoot_store(
+        args.store,
+        out_path=args.output,
+        exclusions_path=args.exclusions,
+        verify_tiles=not args.no_verify_tiles,
+    )
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_copilot_export(args: argparse.Namespace) -> int:
     import json
 
@@ -2119,6 +2134,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cpe.add_argument("-o", "--output", default=None, help="저장할 JSON 경로 (생략 시 표준 출력)")
     p_cpe.set_defaults(func=_cmd_copilot_export)
+
+    p_zi = sub.add_parser("zoot-ingest", help="로컬 zoot-plus-store 체크아웃을 전체 동작 재현용 JSONL로 변환 (출처·제외 사유 기록)")
+    p_zi.add_argument("store", help="zoot-plus-store 로컬 체크아웃 경로")
+    p_zi.add_argument("-o", "--output", default="records/zoot_full_actions.jsonl", help="출력 JSONL 경로")
+    p_zi.add_argument("--exclusions", default="records/zoot_exclusions.jsonl", help="제외된 파일과 사유 JSONL 경로")
+    p_zi.add_argument("--no-verify-tiles", action="store_true", help="레벨 JSON을 받지 않고 타일 범위 검증 생략")
+    p_zi.set_defaults(func=_cmd_zoot_ingest)
 
     p_bn = sub.add_parser("build-names", help="CN/KR 캐릭터 테이블에서 오퍼레이터 이름 맵(artifacts/operator_names.json) 생성")
     p_bn.add_argument("-o", "--output", default=None, help="저장 경로 (기본 artifacts/operator_names.json)")
