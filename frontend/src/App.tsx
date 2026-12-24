@@ -9,9 +9,11 @@ import { RecordsView } from "./views/RecordsView";
 import { RoguelikeView } from "./views/RoguelikeView";
 import { RosterView } from "./views/RosterView";
 import { SynergyLabView } from "./views/SynergyLabView";
+import { CustomStageLabView } from "./views/CustomStageLabView";
 
 type TabId =
   | "map"
+  | "custom"
   | "synergy"
   | "operator"
   | "roguelike"
@@ -21,6 +23,7 @@ type TabId =
 
 const VALID_TABS: readonly TabId[] = [
   "map",
+  "custom",
   "synergy",
   "operator",
   "roguelike",
@@ -31,6 +34,7 @@ const VALID_TABS: readonly TabId[] = [
 
 const NAV_ITEMS: { id: TabId; title: string; desc: string }[] = [
   { id: "map", title: "맵 뷰어 / 시뮬레이터", desc: "편성 추천 · 3D 배치 · 모의전투" },
+  { id: "custom", title: "커스텀 스테이지", desc: "벤치마크 맵 제작 · 격리 시뮬" },
   { id: "synergy", title: "시너지 편성 랩", desc: "핵심 오퍼 기준 조합 추천" },
   { id: "operator", title: "오퍼 · 전투 · 육성", desc: "대체 오퍼 · 1:1 · DPS 비교" },
   { id: "roguelike", title: "통합전략", desc: "록라 분대 · 유물 · 모집 추천" },
@@ -395,6 +399,7 @@ export const App: React.FC = () => {
               advancedMode={advancedMode}
             />
           )}
+          {tab === "custom" && <CustomStageLabView />}
           {tab === "synergy" && (
             <SynergyLabView onSendToMap={handleSendSynergyToMap} advancedMode={advancedMode} />
           )}

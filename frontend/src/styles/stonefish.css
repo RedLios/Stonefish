@@ -1076,3 +1076,302 @@ body,
   height: 18px;
   background: rgba(255, 255, 255, 0.14);
 }
+
+/* =========================================================================
+   Custom Stage Builder & Benchmark Lab (Isolated Tab)
+   ========================================================================= */
+
+.csb-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: #0a0b0f;
+}
+
+.csb-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 7px 12px;
+  background: linear-gradient(90deg, #13161e 0%, #0e1016 70%, #15140d 100%);
+  border-bottom: 1px solid rgba(250, 204, 21, 0.28);
+  flex-shrink: 0;
+}
+
+.csb-isolated-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.10);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  border-left: 3px solid #38bdf8;
+}
+
+.csb-workspace {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr) 356px;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.csb-workspace.left-collapsed {
+  grid-template-columns: 36px minmax(0, 1fr) 356px;
+}
+
+.csb-center {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 42%, #131722 0%, #090b10 100%);
+  border-right: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.csb-canvas-stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 18px;
+  user-select: none;
+}
+
+.csb-grid-wrap {
+  position: relative;
+  display: inline-block;
+  border: 2px solid rgba(250, 204, 21, 0.35);
+  box-shadow: 0 12px 38px rgba(0, 0, 0, 0.6);
+  background: #0d1016;
+}
+
+.csb-grid {
+  display: grid;
+  gap: 2px;
+  background: #0a0d12;
+  padding: 2px;
+}
+
+.csb-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: crosshair;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  transition: transform 60ms ease, border-color 80ms ease;
+  overflow: hidden;
+}
+
+.csb-cell:hover {
+  border-color: #facc15;
+  z-index: 4;
+}
+
+.csb-cell-short {
+  font-family: var(--font-tech);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+}
+
+.csb-cell-coord {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  color: rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+}
+
+.csb-cell-badge {
+  position: absolute;
+  bottom: 2px;
+  right: 3px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 800;
+  padding: 0 3px;
+  background: rgba(8, 10, 14, 0.72);
+  pointer-events: none;
+}
+
+/* Bottom Tile Palette Bar */
+.csb-bottom-palette {
+  flex-shrink: 0;
+  background: #0d0f15;
+  border-top: 1px solid rgba(250, 204, 21, 0.32);
+  padding: 7px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.csb-palette-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.csb-palette-cats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.csb-cat-btn {
+  padding: 3px 8px;
+  font-family: var(--font-tech);
+  font-size: 11px;
+  font-weight: 700;
+  background: #151821;
+  color: var(--text-muted);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+}
+
+.csb-cat-btn.active {
+  background: rgba(250, 204, 21, 0.16);
+  color: var(--gold-light);
+  border-color: var(--gold-primary);
+}
+
+.csb-palette-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.csb-tile-btn {
+  flex: 0 0 auto;
+  min-width: 78px;
+  padding: 5px 7px;
+  background: #141720;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-body);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  text-align: left;
+  transition: border-color 90ms ease, background 90ms ease;
+}
+
+.csb-tile-btn:hover {
+  border-color: rgba(250, 204, 21, 0.65);
+  background: #1c202c;
+}
+
+.csb-tile-btn.active {
+  border-color: #facc15;
+  box-shadow: inset 0 0 0 1px #facc15;
+  background: rgba(250, 204, 21, 0.14);
+}
+
+.csb-tile-swatch {
+  width: 100%;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.csb-tile-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.csb-card {
+  padding: 8px 9px;
+  background: #141720;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-left: 3px solid rgba(250, 204, 21, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.csb-card.active {
+  border-color: rgba(250, 204, 21, 0.65);
+  border-left-color: #facc15;
+  background: rgba(250, 204, 21, 0.08);
+}
+
+.csb-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-body);
+}
+
+.csb-tag.gold {
+  color: #fde047;
+  border-color: rgba(250, 204, 21, 0.45);
+  background: rgba(250, 204, 21, 0.12);
+}
+
+.csb-tag.cyan {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.csb-tag.purple {
+  color: #e9d5ff;
+  border-color: rgba(192, 132, 252, 0.45);
+  background: rgba(168, 85, 247, 0.16);
+}
+
+.csb-tag.danger {
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.5);
+  background: rgba(244, 63, 94, 0.14);
+}
+
+.csb-tag.success {
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.12);
+}
+
+@media (max-width: 1280px) {
+  .csb-workspace {
+    grid-template-columns: 196px minmax(0, 1fr) 316px;
+  }
+}

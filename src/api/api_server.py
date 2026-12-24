@@ -73,6 +73,14 @@ from src.roguelike.roguelike import (
 )
 from src.roguelike.roguelike_copilot import DraftSquadMember, RoguelikeDraftCopilot
 from src.core.roster import RosterEntry, UserRoster, UserRosterStore, resolve_operator_spec
+from src.sim.custom_stage import (
+    CUSTOM_TILE_CATALOG,
+    CustomStageStore,
+    build_enemy_catalog_index,
+    get_custom_stage_presets,
+    normalize_custom_level_json,
+    search_enemy_catalog,
+)
 from src.sim.stage import StageProfile, StageRepository
 from src.operators.surface import SurfaceEngine
 from src.ml.synergy_transformer import SynergyModelManager
@@ -98,6 +106,7 @@ class StonefishApiService:
         record_store: ClearRecordStore | None = None,
         stage_repo: StageRepository | None = None,
         loadout_engine: LoadoutSimilarityEngine | None = None,
+        custom_stage_store: CustomStageStore | None = None,
     ) -> None:
         self.artifacts_dir = Path(artifacts_dir)
         self.avatar_dir = Path(avatar_dir)
@@ -107,6 +116,8 @@ class StonefishApiService:
         self._stage_repo = stage_repo or StageRepository()
         self._record_store = record_store or ClearRecordStore()
         self._roster_store = UserRosterStore()
+        self._custom_stage_store = custom_stage_store or CustomStageStore()
+        self._enemy_catalog_index: list[dict[str, Any]] | None = None
         self._codebook: MapPatternCodebook | None = None
         self._advisor: ActiveLearningController | None = None
         self._synergy_mgr: SynergyModelManager | None = None
@@ -965,7 +976,28 @@ class StonefishApiService:
             stage_query, grade=grade, relic_ids=relic_ids, ingots=ingots
         )
         level_json = self._stage_repo.load_level_json_for_stage(stage.stage_id)
-        recon = self.codebook.reconstruct_map(stage, top_motifs=10, top_similar_stages=5)
+        return self._serialize_stage_detail(
+            stage,
+            level_json,
+            is_ctx=is_ctx,
+            challenge_mode=challenge_mode,
+            include_patterns=True,
+        )
+
+    def _serialize_stage_detail(
+        self,
+        stage: StageProfile,
+        level_json: dict[str, Any] | None,
+        *,
+        is_ctx: dict[str, Any] | None = None,
+        challenge_mode: bool = False,
+        include_patterns: bool = True,
+    ) -> dict[str, Any]:
+        recon = (
+            self.codebook.reconstruct_map(stage, top_motifs=10, top_similar_stages=5)
+            if include_patterns
+            else None
+        )
         dmap = compute_stage_danger_map(stage, level_json)
 
         rows = len(stage.tile_grid)
@@ -985,6 +1017,7 @@ class StonefishApiService:
                     "buildable_type": cell.buildable_type,
                     "height_type": cell.height_type,
                     "passable_mask": cell.passable_mask,
+                    "yin_yang": cell.yin_yang,
                     "danger": round(float(dmap.combined_at(cell.row, cell.col)), 3),
                     "threat": round(float(dmap.threat_at(cell.row, cell.col)), 3),
                     "exposure": round(float(dmap.exposure_at(cell.row, cell.col)), 3),
@@ -1222,39 +1255,306 @@ class StonefishApiService:
                 "max_def": round(float(stage.enemies.max_def), 1),
                 "max_res": round(float(stage.enemies.max_res), 1),
             },
-            "patterns": {
-                "total_patches": recon.total_patches,
-                "total_patches_3x3": recon.total_patches_3x3,
-                "total_patches_4x3": recon.total_patches_4x3,
-                "fidelity": recon.reconstruction_fidelity,
-                "fidelity_3x3": recon.fidelity_3x3,
-                "fidelity_4x3": recon.fidelity_4x3,
-                "dominant_motifs": [
-                    {
-                        "motif_id": d.motif.motif_id,
-                        "scale_label": d.motif.scale_label,
-                        "name_kr": d.motif.name_kr,
-                        "description_kr": d.motif.description_kr,
-                        "tactical_role_hint": d.motif.tactical_role_hint,
-                        "patch_count": d.patch_count,
-                        "share_ratio": d.share_ratio,
-                        "preview_grid": d.motif.preview_grid,
-                        "matched_cells": [[int(r), int(c)] for r, c in d.matched_cells()],
-                    }
-                    for d in recon.dominant_motifs
-                ],
-                "similar_stages": [
-                    {
-                        "stage_id": s.stage_id,
-                        "stage_code": s.stage_code,
-                        "stage_name": s.stage_name,
-                        "pattern_similarity": s.pattern_similarity,
-                        "shared_motifs": list(s.shared_motifs),
-                    }
-                    for s in recon.similar_stages
-                ],
-            },
+            "patterns": (
+                {
+                    "total_patches": recon.total_patches,
+                    "total_patches_3x3": recon.total_patches_3x3,
+                    "total_patches_4x3": recon.total_patches_4x3,
+                    "fidelity": recon.reconstruction_fidelity,
+                    "fidelity_3x3": recon.fidelity_3x3,
+                    "fidelity_4x3": recon.fidelity_4x3,
+                    "dominant_motifs": [
+                        {
+                            "motif_id": d.motif.motif_id,
+                            "scale_label": d.motif.scale_label,
+                            "name_kr": d.motif.name_kr,
+                            "description_kr": d.motif.description_kr,
+                            "tactical_role_hint": d.motif.tactical_role_hint,
+                            "patch_count": d.patch_count,
+                            "share_ratio": d.share_ratio,
+                            "preview_grid": d.motif.preview_grid,
+                            "matched_cells": [[int(r), int(c)] for r, c in d.matched_cells()],
+                        }
+                        for d in recon.dominant_motifs
+                    ],
+                    "similar_stages": [
+                        {
+                            "stage_id": s.stage_id,
+                            "stage_code": s.stage_code,
+                            "stage_name": s.stage_name,
+                            "pattern_similarity": s.pattern_similarity,
+                            "shared_motifs": list(s.shared_motifs),
+                        }
+                        for s in recon.similar_stages
+                    ],
+                }
+                if recon is not None
+                else {
+                    "total_patches": 0,
+                    "total_patches_3x3": 0,
+                    "total_patches_4x3": 0,
+                    "fidelity": 0.0,
+                    "fidelity_3x3": 0.0,
+                    "fidelity_4x3": 0.0,
+                    "dominant_motifs": [],
+                    "similar_stages": [],
+                }
+            ),
         }
+
+    # ------------------------------------------------------------------
+    # Isolated Custom Benchmark Stages & Enemy Catalog API
+    # ------------------------------------------------------------------
+
+    def _ensure_enemy_tables(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        with self._lock:
+            self._stage_repo._ensure_tables()
+            assert self._stage_repo._enemy_db is not None
+            return self._stage_repo._enemy_db, (self._stage_repo._enemy_handbook or {})
+
+    def get_custom_stage_catalog(self) -> dict[str, Any]:
+        return {
+            "tiles": CUSTOM_TILE_CATALOG,
+            "presets": get_custom_stage_presets(),
+            "storage_dir": str(self._custom_stage_store.root_dir),
+        }
+
+    def list_enemy_catalog(
+        self,
+        *,
+        q: str = "",
+        motion: str = "ALL",
+        level_type: str = "ALL",
+        gimmick: str = "ALL",
+        limit: int = 60,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self._enemy_catalog_index is None:
+                edb, ehb = self._ensure_enemy_tables()
+                self._enemy_catalog_index = build_enemy_catalog_index(edb, ehb)
+            idx = self._enemy_catalog_index
+        return search_enemy_catalog(
+            idx,
+            q=q,
+            motion=motion,
+            level_type=level_type,
+            gimmick=gimmick,
+            limit=limit,
+            offset=offset,
+        )
+
+    def list_custom_stages(self) -> dict[str, Any]:
+        items = self._custom_stage_store.list_stages()
+        return {
+            "total": len(items),
+            "items": items,
+            "storage_dir": str(self._custom_stage_store.root_dir),
+        }
+
+    def _resolve_custom_stage_from_payload(
+        self, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any], StageProfile]:
+        edb, ehb = self._ensure_enemy_tables()
+        raw_level = payload.get("level_json")
+        if isinstance(raw_level, dict):
+            level_json = normalize_custom_level_json(raw_level)
+            raw_meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+            meta = {
+                "stage_id": str(raw_meta.get("stage_id") or payload.get("stage_id") or "custom_draft"),
+                "code": str(raw_meta.get("code") or payload.get("code") or "CUSTOM"),
+                "name": str(raw_meta.get("name") or payload.get("name") or "커스텀 스테이지"),
+                "description": str(raw_meta.get("description") or payload.get("description") or ""),
+            }
+        else:
+            sid = str(payload.get("stage_id") or "").strip()
+            if not sid:
+                raise ValueError("level_json 또는 stage_id가 필요합니다.")
+            meta, level_json = self._custom_stage_store.load_stage(sid)
+        stage = self._custom_stage_store.parse_stage_profile(meta, level_json, edb, ehb)
+        return meta, level_json, stage
+
+    def get_custom_stage(self, stage_id: str) -> dict[str, Any]:
+        edb, ehb = self._ensure_enemy_tables()
+        meta, level_json = self._custom_stage_store.load_stage(stage_id)
+        stage = self._custom_stage_store.parse_stage_profile(meta, level_json, edb, ehb)
+        detail = self._serialize_stage_detail(stage, level_json, include_patterns=False)
+        return {
+            "meta": meta,
+            "level_json": level_json,
+            "detail": detail,
+        }
+
+    def save_custom_stage(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raw_level = payload.get("level_json")
+        if not isinstance(raw_level, dict):
+            raise ValueError("저장할 level_json 데이터가 필요합니다.")
+        raw_meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        stage_id = str(payload.get("stage_id") or raw_meta.get("stage_id") or "").strip() or None
+        code = str(payload.get("code") or raw_meta.get("code") or "BENCH-01")
+        name = str(payload.get("name") or raw_meta.get("name") or "커스텀 벤치마크")
+        desc = str(payload.get("description") or raw_meta.get("description") or "")
+
+        meta, level_json = self._custom_stage_store.save_stage(
+            stage_id=stage_id,
+            code=code,
+            name=name,
+            description=desc,
+            level_json=raw_level,
+        )
+        edb, ehb = self._ensure_enemy_tables()
+        stage = self._custom_stage_store.parse_stage_profile(meta, level_json, edb, ehb)
+        detail = self._serialize_stage_detail(stage, level_json, include_patterns=False)
+        return {
+            "meta": meta,
+            "level_json": level_json,
+            "detail": detail,
+        }
+
+    def delete_custom_stage(self, stage_id: str) -> dict[str, Any]:
+        self._custom_stage_store.delete_stage(stage_id)
+        return {"ok": True, "stage_id": stage_id}
+
+    def preview_custom_stage(self, payload: dict[str, Any]) -> dict[str, Any]:
+        meta, level_json, stage = self._resolve_custom_stage_from_payload(payload)
+        detail = self._serialize_stage_detail(stage, level_json, include_patterns=False)
+        return {
+            "meta": meta,
+            "level_json": level_json,
+            "detail": detail,
+        }
+
+    def custom_stage_manual_range(self, payload: dict[str, Any]) -> dict[str, Any]:
+        cid = str(payload.get("char_id") or "").strip()
+        if not cid:
+            raise ValueError("char_id가 필요합니다.")
+        _, _, stage = self._resolve_custom_stage_from_payload(payload)
+        sk = payload.get("skill_slot")
+        lo = self._resolve_loadout_spec(f"{cid}#S{int(sk)}" if sk is not None else cid)
+        r = int(payload["row"])
+        c = int(payload["col"])
+        d = int(payload.get("direction", 0)) % 4
+        hint = create_manual_placement_hint(stage, lo, r, c, d)
+        return _serialize_placement_hint(hint)
+
+    def run_custom_stage_simulation(self, payload: dict[str, Any]) -> dict[str, Any]:
+        _, level_json, stage = self._resolve_custom_stage_from_payload(payload)
+        raw_pl = payload.get("placements") or []
+        hints = self._build_hints_from_payload(stage, raw_pl)
+        roster = self._roster_store.load()
+        raw_unit_specs = payload.get("unit_specs")
+        if isinstance(raw_unit_specs, dict) and raw_unit_specs:
+            roster = roster.model_copy(deep=True)
+            for cid, sp in raw_unit_specs.items():
+                if not isinstance(sp, dict) or not str(cid).strip():
+                    continue
+                prev = roster.entries.get(cid)
+                ph = max(0, min(2, int(sp.get("phase", prev.phase if prev else 2))))
+                lv = max(1, min(90, int(sp.get("level", prev.level if prev else 60))))
+                fav = max(0, min(100, int(sp.get("favor_percent", prev.favor_percent if prev else 100))))
+                roster.entries[cid] = RosterEntry(
+                    char_id=str(cid),
+                    owned=True,
+                    phase=ph,
+                    level=lv,
+                    favor_percent=fav,
+                    skill_level=prev.skill_level if prev is not None else None,
+                    potential_rank=prev.potential_rank if prev is not None else 0,
+                    equip_id=(prev.equip_id if (prev is not None and ph >= 2) else ""),
+                    equip_level=(prev.equip_level if (prev is not None and ph >= 2) else 0),
+                    skill_slot_override=prev.skill_slot_override if prev is not None else None,
+                )
+
+        respect_order = bool(payload.get("respect_input_order", True))
+        skill_timings = self._parse_rc_str_map(payload.get("skill_timings"))
+        retreat_policies = self._parse_rc_str_map(payload.get("retreat_policies"))
+        raw_dt = payload.get("dt")
+        sim_dt = 0.20
+        if raw_dt is not None:
+            try:
+                sim_dt = max(1.0 / 30.0, min(0.50, float(raw_dt)))
+            except (TypeError, ValueError):
+                sim_dt = 0.20
+        raw_snap = payload.get("snapshot_interval")
+        snap_interval = 0.25
+        if raw_snap is not None:
+            try:
+                snap_interval = max(0.05, min(2.0, float(raw_snap)))
+            except (TypeError, ValueError):
+                snap_interval = 0.25
+
+        compare_engines = bool(payload.get("compare_engines", False))
+        raw_native = payload.get("use_native")
+        use_native = None if raw_native is None else bool(raw_native)
+
+        res = simulate_stage_battle(
+            stage,
+            hints,
+            level_json=level_json,
+            roster=roster,
+            respect_input_order=respect_order,
+            skill_timings=skill_timings or None,
+            retreat_policies=retreat_policies or None,
+            dt=sim_dt,
+            snapshot_interval=snap_interval,
+            use_native=True if compare_engines else use_native,
+        )
+        out = _serialize_sim_result(res)
+
+        if compare_engines:
+            res_py = simulate_stage_battle(
+                stage,
+                hints,
+                level_json=level_json,
+                roster=roster,
+                respect_input_order=respect_order,
+                skill_timings=skill_timings or None,
+                retreat_policies=retreat_policies or None,
+                dt=sim_dt,
+                snapshot_interval=snap_interval,
+                use_native=False,
+            )
+            py_ser = _serialize_sim_result(res_py)
+            diffs: list[str] = []
+            if out["stars"] != py_ser["stars"]:
+                diffs.append(f"별점 불일치: Rust {out['stars']} vs Python {py_ser['stars']}")
+            if out["life_points_left"] != py_ser["life_points_left"]:
+                diffs.append(
+                    f"잔여 LP 불일치: Rust {out['life_points_left']} vs Python {py_ser['life_points_left']}"
+                )
+            if out["enemies_killed"] != py_ser["enemies_killed"]:
+                diffs.append(
+                    f"격파 수 불일치: Rust {out['enemies_killed']} vs Python {py_ser['enemies_killed']}"
+                )
+            if out["leaked_count"] != py_ser["leaked_count"]:
+                diffs.append(
+                    f"유출 수 불일치: Rust {out['leaked_count']} vs Python {py_ser['leaked_count']}"
+                )
+            if abs(float(out["duration_sec"]) - float(py_ser["duration_sec"])) > max(0.6, sim_dt * 3.0):
+                diffs.append(
+                    f"전투 시간 차이: Rust {out['duration_sec']}s vs Python {py_ser['duration_sec']}s"
+                )
+            out["engine_comparison"] = {
+                "parity_ok": len(diffs) == 0,
+                "diffs": diffs,
+                "rust": {
+                    "cleared": out["cleared"],
+                    "stars": out["stars"],
+                    "life_points_remaining": out["life_points_left"],
+                    "enemies_killed": out["enemies_killed"],
+                    "enemies_leaked": out["leaked_count"],
+                    "duration_sec": out["duration_sec"],
+                },
+                "python": {
+                    "cleared": py_ser["cleared"],
+                    "stars": py_ser["stars"],
+                    "life_points_remaining": py_ser["life_points_left"],
+                    "enemies_killed": py_ser["enemies_killed"],
+                    "enemies_leaked": py_ser["leaked_count"],
+                    "duration_sec": py_ser["duration_sec"],
+                },
+            }
+        return out
 
     def _serialize_eval_gates(self, ev: Any) -> list[dict[str, Any]]:
         return [

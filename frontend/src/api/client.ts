@@ -333,6 +333,7 @@ export interface TileCell {
   buildable_type: string;
   height_type: string;
   passable_mask: string;
+  yin_yang?: number | null;
   danger: number;
   threat: number;
   exposure: number;
@@ -1781,5 +1782,220 @@ export const api = {
       `/api/monitor/unscanned?exclude_owned=${excludeOwned ? "1" : "0"}`
     ),
 
+  // Isolated Custom Benchmark Stages & Enemy Catalog
+  customStageCatalog: () =>
+    requestJson<CustomStageCatalogResponse>("/api/custom-stages/catalog"),
+  enemyCatalog: (opts?: {
+    q?: string;
+    motion?: string;
+    level_type?: string;
+    gimmick?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (opts?.q) sp.set("q", opts.q);
+    if (opts?.motion && opts.motion !== "ALL") sp.set("motion", opts.motion);
+    if (opts?.level_type && opts.level_type !== "ALL") sp.set("level_type", opts.level_type);
+    if (opts?.gimmick && opts.gimmick !== "ALL") sp.set("gimmick", opts.gimmick);
+    sp.set("limit", String(opts?.limit ?? 60));
+    sp.set("offset", String(opts?.offset ?? 0));
+    return requestJson<EnemyCatalogResponse>(`/api/enemies/catalog?${sp.toString()}`);
+  },
+  listCustomStages: () => requestJson<CustomStageListResponse>("/api/custom-stages"),
+  getCustomStage: (stageId: string) =>
+    requestJson<CustomStageDocumentResponse>(
+      `/api/custom-stages/${encodeURIComponent(stageId)}`
+    ),
+  saveCustomStage: (payload: {
+    stage_id?: string;
+    code: string;
+    name: string;
+    description?: string;
+    level_json: Record<string, unknown>;
+  }) =>
+    requestJson<CustomStageDocumentResponse>("/api/custom-stages", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteCustomStage: (stageId: string) =>
+    requestJson<{ ok: boolean; stage_id: string }>(
+      `/api/custom-stages/${encodeURIComponent(stageId)}`,
+      { method: "DELETE" }
+    ),
+  previewCustomStage: (payload: {
+    meta?: Partial<CustomStageMeta>;
+    level_json: Record<string, unknown>;
+  }) =>
+    requestJson<CustomStageDocumentResponse>("/api/custom-stages/preview", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  customStageManualRange: (payload: {
+    level_json: Record<string, unknown>;
+    char_id: string;
+    skill_slot?: number;
+    row: number;
+    col: number;
+    direction: number;
+  }) =>
+    requestJson<PlacementHint>("/api/custom-stages/manual-range", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  runCustomStageSim: (payload: {
+    level_json: Record<string, unknown>;
+    meta?: Partial<CustomStageMeta>;
+    placements: {
+      char_id: string;
+      skill_slot: number;
+      row: number;
+      col: number;
+      direction: number;
+      pre_deployed?: boolean;
+    }[];
+    use_native?: boolean;
+    compare_engines?: boolean;
+    dt?: number;
+    snapshot_interval?: number;
+    skill_timings?: Record<string, string>;
+    retreat_policies?: Record<string, string>;
+    unit_specs?: Record<string, UnitSpecOverride>;
+    respect_input_order?: boolean;
+  }) =>
+    requestJson<CustomStageSimResult>("/api/custom-stages/sim", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   assetUrl: (rel: string | null) => (rel ? `${API_BASE}${rel}` : null),
 };
+
+// ---------------------------------------------------------------------------
+// Custom Benchmark Stage Builder Types (Isolated)
+// ---------------------------------------------------------------------------
+
+export interface CustomTilePaletteItem {
+  palette_id: string;
+  category: "basic" | "special" | "yinyang" | "gimmick" | string;
+  category_label: string;
+  label: string;
+  short: string;
+  color: string;
+  accent: string;
+  description: string;
+  tile: {
+    tileKey: string;
+    heightType: string;
+    buildableType: string;
+    passableMask: string;
+    blackboard: { key: string; value: number }[] | null;
+    effects: unknown[] | null;
+  };
+}
+
+export interface CustomStagePreset {
+  preset_id: string;
+  name: string;
+  code: string;
+  description: string;
+  level_json: Record<string, unknown>;
+}
+
+export interface CustomStageCatalogResponse {
+  tiles: CustomTilePaletteItem[];
+  presets: CustomStagePreset[];
+  storage_dir: string;
+}
+
+export interface CustomStageMeta {
+  stage_id: string;
+  code: string;
+  name: string;
+  description: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CustomStageSummaryItem extends CustomStageMeta {
+  rows: number;
+  cols: number;
+  route_count: number;
+  enemy_types: number;
+  total_enemies: number;
+  mini_grid: string[];
+}
+
+export interface CustomStageListResponse {
+  total: number;
+  items: CustomStageSummaryItem[];
+  storage_dir: string;
+}
+
+export interface CustomStageDocumentResponse {
+  meta: CustomStageMeta;
+  level_json: Record<string, unknown>;
+  detail: StageDetailResponse;
+}
+
+export interface EnemyCatalogItem {
+  enemy_id: string;
+  name: string;
+  description: string;
+  level_type: "NORMAL" | "ELITE" | "BOSS" | string;
+  motion: "WALK" | "FLY" | string;
+  apply_way: string;
+  races: string[];
+  damage_types: string[];
+  max_hp: number;
+  atk: number;
+  defense: number;
+  magic_resistance: number;
+  move_speed: number;
+  base_attack_time: number;
+  mass_level: number;
+  range_radius: number;
+  life_point_reduce: number;
+  levels_count: number;
+  has_boom_aura: boolean;
+  boom_aura_yin_yang: number | null;
+  takes_one_damage_per_hit: boolean;
+  is_stealth: boolean;
+  deals_arts: boolean;
+  deals_elemental: boolean;
+  has_phase_revive: boolean;
+  gimmick_tags: string[];
+  abilities: { text: string; text_format: string }[];
+}
+
+export interface EnemyCatalogResponse {
+  total: number;
+  offset: number;
+  limit: number;
+  items: EnemyCatalogItem[];
+}
+
+export interface EngineComparisonSummary {
+  parity_ok: boolean;
+  diffs: string[];
+  rust: {
+    cleared: boolean;
+    stars: number;
+    life_points_remaining: number;
+    enemies_killed: number;
+    enemies_leaked: number;
+    duration_sec: number;
+  };
+  python: {
+    cleared: boolean;
+    stars: number;
+    life_points_remaining: number;
+    enemies_killed: number;
+    enemies_leaked: number;
+    duration_sec: number;
+  };
+}
+
+export interface CustomStageSimResult extends BattleSimResult {
+  engine_comparison?: EngineComparisonSummary;
+}

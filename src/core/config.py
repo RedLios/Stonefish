@@ -23,6 +23,7 @@ ENEMY_ICON_IMAGE_BASE_URL = "https://raw.githubusercontent.com/yuanyan3060/Arkni
 SKILL_ICON_IMAGE_BASE_URL = "https://raw.githubusercontent.com/yuanyan3060/ArknightsGameResource/main/skill"
 ARTIFACTS_DIR = PROJECT_ROOT / "artifacts"
 RECORDS_DIR = PROJECT_ROOT / "records"
+CUSTOM_STAGES_DIR = PROJECT_ROOT / "custom_stages"
 CLEAR_RECORDS_FILE = RECORDS_DIR / "clear_records.jsonl"
 CLEAR_RECORDS_DIR = RECORDS_DIR / "contributors"
 CONTRIBUTOR_TRUST_FILE = RECORDS_DIR / "contributor_trust.json"

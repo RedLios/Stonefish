@@ -113,6 +113,9 @@ def create_api_server(
                 if path.startswith("/api/records/"):
                     rid = urllib.parse.unquote(path[len("/api/records/") :]).strip()
                     self._send_json(svc.delete_clear_record(rid))
+                elif path.startswith("/api/custom-stages/"):
+                    sid = urllib.parse.unquote(path[len("/api/custom-stages/") :]).strip()
+                    self._send_json(svc.delete_custom_stage(sid))
                 else:
                     self._send_json({"error": f"Unknown DELETE endpoint: {path}"}, HTTPStatus.NOT_FOUND)
             except Exception as exc:
@@ -195,6 +198,24 @@ def create_api_server(
                             relic_ids=rel_list,
                             ingots=int(ing_s) if ing_s.isdigit() else 0,
                             challenge_mode=cm_flag,
+                        )
+                    )
+                elif path == "/api/custom-stages/catalog":
+                    self._send_json(svc.get_custom_stage_catalog())
+                elif path == "/api/custom-stages":
+                    self._send_json(svc.list_custom_stages())
+                elif path.startswith("/api/custom-stages/"):
+                    sid = urllib.parse.unquote(path[len("/api/custom-stages/") :]).strip()
+                    self._send_json(svc.get_custom_stage(sid))
+                elif path == "/api/enemies/catalog":
+                    self._send_json(
+                        svc.list_enemy_catalog(
+                            q=_q("q"),
+                            motion=_q("motion", "ALL"),
+                            level_type=_q("level_type", "ALL"),
+                            gimmick=_q("gimmick", "ALL"),
+                            limit=int(_q("limit", "60") or "60"),
+                            offset=int(_q("offset", "0") or "0"),
                         )
                     )
                 elif path == "/api/records":
@@ -374,6 +395,14 @@ def create_api_server(
                     self._send_json(svc.optimize_battle_placements(payload))
                 elif path == "/api/sim/evolve":
                     self._send_json(svc.evolve_battle_placements(payload))
+                elif path == "/api/custom-stages":
+                    self._send_json(svc.save_custom_stage(payload))
+                elif path == "/api/custom-stages/preview":
+                    self._send_json(svc.preview_custom_stage(payload))
+                elif path == "/api/custom-stages/manual-range":
+                    self._send_json(svc.custom_stage_manual_range(payload))
+                elif path == "/api/custom-stages/sim":
+                    self._send_json(svc.run_custom_stage_simulation(payload))
                 elif path == "/api/records/add":
                     self._send_json(svc.add_clear_record(payload))
                 elif path == "/api/records/update":

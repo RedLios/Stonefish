@@ -57,5 +57,9 @@ frontend/release/
 rust/*/target/
 *.pyd
 
+# User-created custom benchmark stages (strictly isolated from official stages)
+custom_stages/
+
+
 
 
