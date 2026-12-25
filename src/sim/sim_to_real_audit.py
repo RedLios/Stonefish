@@ -99,6 +99,30 @@ class ReplayRecordOutcome:
     first_down_actor: str
     first_down_time: float
     failure_mode: str  # "cleared" | "timeout" | "unsupported_gimmick" | "redeploy_script" | "early_dp_or_rush" | "frontline_collapse" | "dps_or_block_leak"
+    engine: str = ""  # "rust" | "python"
+    replay_class: str = ""  # see REPLAY_CLASSES
+
+
+# Per-record ledger classes. A failed replay is not evidence that the strategy is impossible.
+REPLAY_CLASSES: tuple[str, ...] = (
+    "reproduced_clear",
+    "failed_to_reproduce",
+    "unsupported_mechanics",
+    "invalid_input",
+    "native_incompatible",
+    "execution_failure",
+    "timeout",
+)
+
+
+def _replay_class(failure_mode: str) -> str:
+    if failure_mode == "cleared":
+        return "reproduced_clear"
+    if failure_mode == "timeout":
+        return "timeout"
+    if failure_mode == "unsupported_gimmick":
+        return "unsupported_mechanics"
+    return "failed_to_reproduce"
 
 
 def audit_stage_gimmicks(stage: StageProfile, level_json: dict[str, Any] | None) -> StageGimmickAudit:
@@ -250,6 +274,7 @@ def run_sim_to_real_audit(
     stage_prefixes: Sequence[str] | None = None,
     use_native: bool = True,
     realistic_roster: bool = False,
+    outcomes_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Replay cached cleared records through the simulator and return a comprehensive diagnostic report."""
     t_start = time.perf_counter()
@@ -269,15 +294,32 @@ def run_sim_to_real_audit(
     skipped_prefix = 0
     selected_total = 0
     prefix_filter = set(stage_prefixes) if stage_prefixes else None
+    engine = "rust" if use_rs else "python"
+    # Records that never produced a sim result, with the reason (written to the ledger).
+    ledger_skips: list[dict[str, Any]] = []
+
+    def _skip(rec: dict[str, Any], replay_class: str, detail: str) -> None:
+        ledger_skips.append(
+            {
+                "record_id": str(rec.get("record_id") or rec.get("notes") or "")[:40],
+                "stage_id": str(rec.get("stage_id") or ""),
+                "challenge_mode": bool(rec.get("challenge_mode", False)),
+                "engine": engine,
+                "replay_class": replay_class,
+                "detail": detail[:300],
+            }
+        )
 
     for ln in raw_lines:
         d = json.loads(ln)
         is_full_action = bool(d.get("actions")) and not d.get("placements")
         if not is_full_action and (not d.get("cleared") or not d.get("placements")):
             skipped_no_pl += 1
+            _skip(d, "invalid_input", "no placements or not a clear")
             continue
         if is_full_action and not any(a.get("kind") == "deploy" for a in (d.get("actions") or [])):
             skipped_no_pl += 1
+            _skip(d, "invalid_input", "no deploy action")
             continue
         sid = str(d.get("stage_id") or "")
         pref = sid.split("_")[0] if "_" in sid else sid
@@ -290,13 +332,17 @@ def run_sim_to_real_audit(
         try:
             if not repo.is_stage_cached(sid):
                 skipped_uncached += 1
+                _skip(d, "invalid_input", "stage level not cached")
                 continue
         except Exception:
             skipped_uncached += 1
+            _skip(d, "invalid_input", "stage level not cached")
             continue
         squad = d.get("squad") or []
-        if any(str(m.get("char_id") or "") not in known_chars for m in squad):
+        missing = [str(m.get("char_id") or "") for m in squad if str(m.get("char_id") or "") not in known_chars]
+        if missing:
             skipped_missing_char += 1
+            _skip(d, "invalid_input", "unknown char_id: " + ",".join(missing))
             continue
         key = (sid, bool(d.get("challenge_mode", False)))
         if max_per_stage > 0 and len(grouped[key]) >= max_per_stage:
@@ -315,11 +361,15 @@ def run_sim_to_real_audit(
         try:
             stage = repo.load_stage(sid)
             lvl = repo.load_level_json_for_stage(stage.stage_id)
-        except Exception:
+        except Exception as exc:
             stage_load_errors += len(recs)
+            for rec in recs:
+                _skip(rec, "execution_failure", f"stage load: {type(exc).__name__}: {exc}")
             continue
         if lvl is None:
             stage_load_errors += len(recs)
+            for rec in recs:
+                _skip(rec, "execution_failure", "stage load: level JSON missing")
             continue
 
         g_audit = stage_audits.get(sid)
@@ -335,8 +385,10 @@ def run_sim_to_real_audit(
                 compiled, sched, runes = compile_stage_native(
                     stage, level_json=lvl, challenge_mode=cm, use_cache=True
                 )
-            except Exception:
+            except Exception as exc:
                 stage_load_errors += len(recs)
+                for rec in recs:
+                    _skip(rec, "native_incompatible", f"compile_stage_native: {type(exc).__name__}: {exc}")
                 continue
         else:
             compiled = sched = runes = None
@@ -361,34 +413,45 @@ def run_sim_to_real_audit(
                 ]
                 seen_cids_fa: set[str] = set()
                 has_dup = False
+                has_invalid_tile = False
                 placed_cids = []
                 placed_lkeys = []
                 for a in op_deploys:
                     cid = str(a.get("unit_id") or "")
+                    lo = _resolve_loadout(eng, cid, slot_by_cid.get(cid, 1))
+                    # Checked on every deploy, redeploys included: the kernel itself does not check tile type (#9).
+                    if lo is not None:
+                        r, c = int(a.get("row", -1)), int(a.get("col", -1))
+                        if not (0 <= r < rows and 0 <= c < cols) or not can_place_loadout_on_cell(lo, stage.tile_grid[r][c])[0]:
+                            has_invalid_tile = True
                     if cid in seen_cids_fa:
                         has_dup = True
                         continue
-                    lo = _resolve_loadout(eng, cid, slot_by_cid.get(cid, 1))
                     if lo is None:
                         continue
                     seen_cids_fa.add(cid)
                     placed_cids.append(cid)
                     placed_lkeys.append(f"{cid}#S{lo.skill_slot}({lo.operator.name})")
                 if not placed_cids:
+                    _skip(rec, "invalid_input", "no deploy resolves to a known loadout")
                     continue
-                ep_json, _ = compile_full_action_episode_json(
-                    stage,
-                    rec,
-                    eng=eng,
-                    schedule=sched,
-                    runes=runes,
-                    roster=roster,
-                    dt=dt,
-                )
+                try:
+                    ep_json, _ = compile_full_action_episode_json(
+                        stage,
+                        rec,
+                        eng=eng,
+                        schedule=sched,
+                        runes=runes,
+                        roster=roster,
+                        dt=dt,
+                    )
+                except Exception as exc:
+                    _skip(rec, "native_incompatible", f"compile_full_action_episode_json: {type(exc).__name__}: {exc}")
+                    continue
                 meta = {
                     "record_id": str(rec.get("record_id") or rec.get("notes") or "")[:40],
                     "has_dup": has_dup,
-                    "has_invalid_tile": False,
+                    "has_invalid_tile": has_invalid_tile,
                     "squad_size": len(squad),
                     "placed_count": len(placed_cids),
                     "placed_cids": placed_cids,
@@ -398,6 +461,10 @@ def run_sim_to_real_audit(
                 batch_meta.append(meta)
                 continue
 
+            if is_full_action:
+                # Full-action timelines only replay on the native kernel; the placement path below has nothing to run.
+                _skip(rec, "native_incompatible", "full-action record without native kernel")
+                continue
             pls_sorted = sorted(rec.get("placements") or [], key=lambda x: int(x.get("order", 0)))
             seen_cids: set[str] = set()
             has_dup = False
@@ -429,6 +496,7 @@ def run_sim_to_real_audit(
                 placed_lkeys.append(f"{cid}#S{lo.skill_slot}({lo.operator.name})")
 
             if not hints:
+                _skip(rec, "invalid_input", "no placement resolves to a known loadout on the map")
                 continue
 
             meta = {
@@ -460,7 +528,22 @@ def run_sim_to_real_audit(
 
         t_sim0 = time.perf_counter()
         if use_rs:
-            sim_results = _native.run_batch_episodes(compiled, batch_ep_jsons, True)
+            try:
+                sim_results = _native.run_batch_episodes(compiled, batch_ep_jsons, True)
+            except Exception:
+                # One bad episode fails the whole batch; rerun singly so only that record is lost.
+                sim_results, kept_meta = [], []
+                for meta, ep_json in zip(batch_meta, batch_ep_jsons):
+                    try:
+                        sim_results.append(_native.run_episode(compiled, ep_json, True))
+                        kept_meta.append(meta)
+                    except Exception as exc:
+                        _skip(
+                            {"record_id": meta["record_id"], "stage_id": sid, "challenge_mode": cm},
+                            "execution_failure",
+                            f"run_episode: {type(exc).__name__}: {exc}",
+                        )
+                batch_meta = kept_meta
         else:
             sim_results = [
                 simulate_stage_battle(
@@ -531,6 +614,8 @@ def run_sim_to_real_audit(
                     first_down_actor=first_down_actor,
                     first_down_time=first_down_t,
                     failure_mode=fmode,
+                    engine=engine,
+                    replay_class=_replay_class(fmode),
                 )
             )
 
@@ -648,9 +733,21 @@ def run_sim_to_real_audit(
         for rk in ga.unsupported_runes:
             unsup_rune_impact[rk] += 1
 
+    if outcomes_path is not None:
+        op = Path(outcomes_path)
+        op.parent.mkdir(parents=True, exist_ok=True)
+        with op.open("w", encoding="utf-8") as f:
+            for o in outcomes:
+                f.write(json.dumps(asdict(o), ensure_ascii=False) + "\n")
+            for row in ledger_skips:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    replay_classes = Counter(o.replay_class for o in outcomes)
+    replay_classes.update(row["replay_class"] for row in ledger_skips)
     total_wall = time.perf_counter() - t_start
     return {
         "engine": "rust_stonefish_sim" if use_rs else "python_battle_sim",
+        "replay_classes": {c: replay_classes.get(c, 0) for c in REPLAY_CLASSES},
         "dt": dt,
         "elapsed_total_sec": round(total_wall, 2),
         "elapsed_sim_sec": round(sim_wall_sec, 2),
@@ -751,6 +848,8 @@ def main() -> None:
     parser.add_argument("--no-camp", action="store_true")
     parser.add_argument("--realistic-roster", action="store_true")
     parser.add_argument("--out", default="artifacts/sim_to_real_report.json")
+    parser.add_argument("--outcomes", default=None, help="write one JSONL line per record (simulated or skipped)")
+    parser.add_argument("--python", action="store_true", help="force the Python kernel")
     args = parser.parse_args()
 
     rep = run_sim_to_real_audit(
@@ -760,6 +859,8 @@ def main() -> None:
         max_per_stage=args.max_per_stage,
         include_annihilation=not args.no_camp,
         realistic_roster=bool(args.realistic_roster),
+        use_native=not args.python,
+        outcomes_path=args.outcomes,
     )
     print(format_report_summary(rep))
     if args.out:

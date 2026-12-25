@@ -2060,8 +2060,8 @@ def evolve_placements_with_simulator(
         # In "spec" minimize mode: achieve clean 3★ first, then drive raising footprint DOWN!
         fp = _genome_spec_footprint(genome, templates, candidate_pool)
         spec_bonus = round(1.0 - fp, 4) if res.cleared else 0.0
-        # Insert spec_bonus right after clean_3star/cleared/stars/leaks/lp/boss/kills/deaths (index 9)
-        return base_f[:9] + (spec_bonus,) + base_f[9:]
+        # Before the last element (speed/duration tiebreak); appended after it, spec almost never decided a comparison
+        return base_f[:-1] + (spec_bonus,) + base_f[-1:]
 
     rows_n = len(stage.tile_grid)
     cols_n = len(stage.tile_grid[0]) if rows_n else 0
