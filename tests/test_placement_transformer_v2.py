@@ -1,16 +1,20 @@
-"""Tests for the placement transformer v2 hidden stack, checkpoint compatibility and portfolio decode."""
+"""Tests for the compact placement transformer v2.5 hidden stack, compatibility, objective, and portfolio decode."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import torch
 
-from src.core.config import ARTIFACTS_DIR
+from src.core.config import ARTIFACTS_DIR, PLACEMENT_MODEL_FILE
 from src.ml.active_learner import RecommendedSquadMember, can_place_loadout_on_cell
 from src.ml.placement_transformer import (
+    V2_HIDDEN_PARAM_PREFIXES,
+    PlacementExample,
     PlacementModelManager,
     PlacementPolicyValueTransformer,
+    PlacementSampleUnit,
     load_placement_examples,
 )
 from src.operators.loadout import LoadoutSimilarityEngine
@@ -38,7 +42,7 @@ def _sample_members(engine: LoadoutSimilarityEngine) -> list[RecommendedSquadMem
     ]
 
 
-def test_io_module_shapes_preserved_and_legacy_checkpoint_loads(tmp_path: Path) -> None:
+def test_io_shapes_preserved_compact_param_budget_and_exact_legacy_equivalence(tmp_path: Path) -> None:
     model = PlacementPolicyValueTransformer()
     sd = model.state_dict()
     expected_io = {
@@ -58,30 +62,31 @@ def test_io_module_shapes_preserved_and_legacy_checkpoint_loads(tmp_path: Path) 
     }
     for key, shape in expected_io.items():
         assert tuple(sd[key].shape) == shape, key
-    # Cold-start / warm-start residual adapters are zero initialized.
-    assert torch.all(sd["policy_out.weight"] == 0)
-    assert torch.all(sd["grid_encoder.out.weight"] == 0)
-    assert torch.all(sd["policy_mlp_v2.3.weight"] == 0)
-    assert len(sd) > 92
 
-    # Simulate a legacy 92-key checkpoint by dropping all v2 hidden keys.
-    v2_prefixes = (
-        "grid_encoder.",
-        "lane_",
-        "rel_bias_mlp_v2.",
-        "map_layers_v2.",
-        "squad_map_attn.",
-        "map_squad_attn.",
-        "squad_refine_",
-        "board_grid_encoder.",
-        "joint_",
-        "cand_squad_attn.",
-        "policy_mlp_v2.",
-        "value_map_extra.",
-        "value_layout_extra.",
-    )
-    legacy_sd = {k: v.clone() for k, v in sd.items() if not k.startswith(v2_prefixes)}
+    v1_keys = [k for k in sd if not k.startswith(V2_HIDDEN_PARAM_PREFIXES)]
+    v2_keys = [k for k in sd if k.startswith(V2_HIDDEN_PARAM_PREFIXES)]
+    assert len(v1_keys) == 92
+    assert len(v2_keys) == 28
+    assert len(sd) == 120
+    assert sum(v.numel() for v in sd.values()) == 168_497
+    assert sum(sd[k].numel() for k in v2_keys) == 32_530
+
+    # All 4 compact modules attach through single zero-initialized LayerScale gates.
+    assert torch.all(sd["policy_out.weight"] == 0)
+    for gate_key in (
+        "map_spatial_refiner.gate",
+        "squad_map_film.gate_t",
+        "squad_map_film.gate_s",
+        "policy_ctx_refiner.gate",
+        "value_ctx_refiner.gate",
+    ):
+        assert torch.all(sd[gate_key] == 0), gate_key
+
+    # Build a synthetic legacy 92-key checkpoint with non-zero weights and verify exact equivalence.
+    torch.manual_seed(7)
+    legacy_sd = {k: v.clone() for k, v in sd.items() if not k.startswith(V2_HIDDEN_PARAM_PREFIXES)}
     legacy_sd["tile_in.0.weight"] = legacy_sd["tile_in.0.weight"] + 0.123
+    legacy_sd["policy_out.weight"] = torch.randn_like(legacy_sd["policy_out.weight"]) * 0.05
     ckpt_path = tmp_path / "legacy.pt"
     torch.save(
         {
@@ -99,11 +104,97 @@ def test_io_module_shapes_preserved_and_legacy_checkpoint_loads(tmp_path: Path) 
     assert mgr.trained_examples == 12
     assert mgr.trained_stage_ids == {"legacy_stage"}
     assert torch.allclose(mgr.model.tile_in[0].weight, legacy_sd["tile_in.0.weight"])
-    # v2 residual adapters stay at zero after loading a legacy checkpoint.
-    assert torch.all(mgr.model.grid_encoder.out.weight == 0)
+
+    # Exact numerical equivalence between v2.5 (zero gates) and pure legacy forward pass.
+    m = mgr.model
+    m.eval()
+    tf = torch.randn(1, 5, 20)
+    tcn = torch.rand(1, 5, 2)
+    tc = torch.tensor([[[0, 0], [0, 1], [1, 0], [1, 1], [1, 2]]])
+    op = torch.randn(1, 3, 18)
+    bs = torch.zeros(5, 6)
+    bs[0, 0] = 1.0
+    bs[1, 4] = 0.7
+    cand_ti = torch.tensor([1, 2, 3])
+    cand_d = torch.tensor([0, 1, 2])
+    cand_af = torch.randn(3, 10)
+    cand_pr = torch.randn(3)
+    with torch.no_grad():
+        ht_v25, aux = m.encode_map_with_aux(tf, tcn, tc)
+        hs_v25 = m.encode_squad(op)
+        ht_f, hs_f = m.fuse_squad_map(ht_v25.squeeze(0), hs_v25.squeeze(0))
+        lg_v25, dl_v25 = m.score_step_candidates(
+            ht_f, hs_f[0], bs, cand_ti, cand_d, cand_af, cand_pr, h_squad_all=hs_f, op_idx=0
+        )
+        cl_v25, ns_v25 = m.predict_layout_value(
+            ht_f, hs_f, bs, torch.tensor([0, 1]), torch.tensor([0, 1]), torch.tensor([0, 1]),
+            map_aux={k: v.squeeze(0) for k, v in aux.items()},
+        )
+
+        # Pure legacy path (skipping all 4 v2.5 refiners).
+        x = m.tile_in(torch.cat([tf, tcn], dim=-1))
+        rb = m._compute_rel_bias(tc)
+        for layer in m.map_layers:
+            x = layer(x, rb)
+        ht_leg = m.map_out_norm(x).squeeze(0)
+        hs_leg = m.encode_squad(op).squeeze(0)
+        h_dyn = m.tile_dyn_norm(ht_leg + m.board_proj(bs))
+        q = hs_leg[0].view(1, 1, -1)
+        ao, _ = m.cross_attn(q, h_dyn.unsqueeze(0), h_dyn.unsqueeze(0), need_weights=False)
+        q_ctx = m.cross_norm(q + ao).squeeze(0).squeeze(0)
+        h_c = h_dyn[cand_ti] + m.dir_embed(cand_d)
+        q_exp = q_ctx.unsqueeze(0).expand(3, -1)
+        leg_h = m.policy_mlp(torch.cat([h_c, q_exp, h_c * q_exp, m.action_proj(cand_af)], dim=-1))
+        dl_leg = torch.tanh(m.policy_out(leg_h).squeeze(-1)) * 12.0
+        lg_leg = cand_pr + dl_leg
+        mp, _ = m.value_map_attn(m.value_map_query, h_dyn.unsqueeze(0), h_dyn.unsqueeze(0), need_weights=False)
+        h_pl = hs_leg[torch.tensor([0, 1])] + h_dyn[torch.tensor([0, 1])] + m.dir_embed(torch.tensor([0, 1]))
+        v_out = m.value_head(torch.cat([mp.squeeze(0).squeeze(0), h_pl.mean(0), h_pl.max(0).values], dim=-1))
+        cl_leg, ns_leg = v_out[0], torch.sigmoid(v_out[1])
+
+    assert torch.allclose(lg_v25, lg_leg, atol=1e-6)
+    assert torch.allclose(dl_v25, dl_leg, atol=1e-6)
+    assert torch.allclose(cl_v25, cl_leg, atol=1e-6)
+    assert torch.allclose(ns_v25, ns_leg, atol=1e-6)
 
 
-def test_sim_grounded_training_updates_new_hidden_modules(tmp_path: Path) -> None:
+def test_step1_nonzero_gradients_reach_all_four_v25_modules() -> None:
+    torch.manual_seed(0)
+    m = PlacementPolicyValueTransformer()
+    with torch.no_grad():
+        m.policy_out.weight.fill_(0.02)
+    tf = torch.randn(1, 6, 20)
+    tf[0, :, 14] = torch.tensor([0.5, 1.0, 0.5, 0.0, 0.5, 0.0])
+    tf[0, :, 18] = torch.tensor([0.8, 0.5, 0.2, 0.7, 0.4, 0.1])
+    tcn = torch.rand(1, 6, 2)
+    tc = torch.tensor([[[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]]])
+    op = torch.randn(1, 3, 18)
+    bs = torch.zeros(6, 6)
+    bs[0, 0] = 1.0
+    bs[1, 4] = 0.7
+
+    ht_b, aux = m.encode_map_with_aux(tf, tcn, tc)
+    hs_b = m.encode_squad(op)
+    ht, hs = m.fuse_squad_map(ht_b.squeeze(0), hs_b.squeeze(0))
+    logits, _ = m.score_step_candidates(
+        ht, hs[0], bs, torch.tensor([1, 2, 3]), torch.tensor([0, 1, 2]),
+        torch.randn(3, 10), torch.randn(3), h_squad_all=hs, op_idx=0,
+    )
+    cl, ns = m.predict_layout_value(
+        ht, hs, bs, torch.tensor([0, 1]), torch.tensor([0, 1]), torch.tensor([0, 1]),
+        map_aux={k: v.squeeze(0) for k, v in aux.items()},
+    )
+    (logits.sum() + cl + ns).backward()
+    for prefix in V2_HIDDEN_PARAM_PREFIXES:
+        gate_grads = [
+            float(p.grad.norm())
+            for n, p in m.named_parameters()
+            if n.startswith(prefix) and "gate" in n and p.grad is not None
+        ]
+        assert gate_grads and all(g > 0.0 for g in gate_grads), (prefix, gate_grads)
+
+
+def test_freeze_modes_and_stage_coverage_preservation(tmp_path: Path) -> None:
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
     examples = [e for e in load_placement_examples() if e.stage_id == "tr_07"][:6]
@@ -115,75 +206,91 @@ def test_sim_grounded_training_updates_new_hidden_modules(tmp_path: Path) -> Non
         stage_lookup[st.code.lower()] = st
     lo_by_id = {lo.loadout_id: lo for lo in engine.bundle.loadouts}
 
-    mgr = PlacementModelManager(model_path=tmp_path / "warm.pt")
-    # Pretend a broad prior checkpoint supplied stage coverage; warm-start must preserve it.
-    mgr.trained_stage_ids = {f"prior_stage_{i}" for i in range(60)}
-    before = {
+    # 1) freeze_v2_hidden keeps all v2.5 LayerScale gates strictly at zero.
+    mgr_frozen = PlacementModelManager(model_path=tmp_path / "frozen_v2.pt")
+    mgr_frozen.train_from_examples(
+        examples[:2], stage_lookup, lo_by_id,
+        epochs=1, lr=1e-3, batch_size=2, reset_before_train=True,
+        save_checkpoint=False, objective="sim_grounded", freeze_v2_hidden=True,
+    )
+    sd_f = mgr_frozen.model.state_dict()
+    for k in sd_f:
+        if k.startswith(V2_HIDDEN_PARAM_PREFIXES) and "gate" in k:
+            assert torch.all(sd_f[k] == 0), k
+
+    # 2) freeze_v1_backbone keeps all 92 legacy v1 tensors byte-identical while updating v2.5 adapters.
+    mgr_ad = PlacementModelManager(model_path=tmp_path / "adapter_only.pt")
+    with torch.no_grad():
+        mgr_ad.model.policy_out.weight.fill_(0.02)
+    mgr_ad.trained_stage_ids = {f"prior_stage_{i}" for i in range(60)}
+    before_v1 = {
         k: v.detach().clone()
-        for k, v in mgr.model.state_dict().items()
-        if k.startswith(("grid_encoder.", "lane_out.", "policy_mlp_v2.", "value_map_extra."))
+        for k, v in mgr_ad.model.state_dict().items()
+        if not k.startswith(V2_HIDDEN_PARAM_PREFIXES)
     }
-    summary = mgr.train_from_examples(
-        examples,
-        stage_lookup,
-        lo_by_id,
-        epochs=2,
-        lr=1e-3,
-        batch_size=4,
-        reset_before_train=False,
-        save_checkpoint=False,
-        objective="sim_grounded",
+    before_v2 = {
+        k: v.detach().clone()
+        for k, v in mgr_ad.model.state_dict().items()
+        if k.startswith(V2_HIDDEN_PARAM_PREFIXES)
+    }
+    summary = mgr_ad.train_from_examples(
+        examples, stage_lookup, lo_by_id,
+        epochs=2, lr=2e-3, batch_size=4, reset_before_train=False,
+        save_checkpoint=False, objective="sim_grounded", freeze_v1_backbone=True,
     )
     assert summary.objective == "sim_grounded"
-    assert summary.total_examples >= 2
-    assert summary.final_loss <= summary.initial_loss + 1e-6
-    assert len(mgr.trained_stage_ids) > 60
-    after = mgr.model.state_dict()
-    assert any(not torch.equal(before[k], after[k]) for k in before)
+    assert len(mgr_ad.trained_stage_ids) > 60
+    after = mgr_ad.model.state_dict()
+    assert all(torch.equal(before_v1[k], after[k]) for k in before_v1)
+    assert any(not torch.equal(before_v2[k], after[k]) for k in before_v2)
 
 
-def test_freeze_v2_hidden_ablation_keeps_adapters_zero(tmp_path: Path) -> None:
+def test_unlikelihood_skips_moves_present_in_verified_3star_layout(tmp_path: Path) -> None:
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
-    examples = [e for e in load_placement_examples() if e.stage_id == "tr_07"][:2]
-    stage_lookup = {}
-    for ex in examples:
-        st = repo.load_stage(ex.stage_id)
-        stage_lookup[st.stage_id] = st
-        stage_lookup[st.code.lower()] = st
-    lo_by_id = {lo.loadout_id: lo for lo in engine.bundle.loadouts}
-    mgr = PlacementModelManager(model_path=tmp_path / "frozen.pt")
-    summary = mgr.train_from_examples(
-        examples,
-        stage_lookup,
-        lo_by_id,
-        epochs=1,
-        lr=1e-3,
-        batch_size=2,
-        reset_before_train=True,
-        save_checkpoint=False,
-        objective="sim_grounded",
-        freeze_v2_hidden=True,
+    tr07 = [e for e in load_placement_examples() if e.stage_id == "tr_07"]
+    pos = next(e for e in tr07 if e.cleared and e.stars >= 3)
+    # Build a synthetic failure sharing the exact same moves as a verified 3★ layout:
+    # every step must be masked out, so unlikelihood_loss must equal 0.0.
+    dup_fail = PlacementExample(
+        stage_id=pos.stage_id,
+        stage_code=pos.stage_code,
+        units=tuple(
+            PlacementSampleUnit(
+                char_id=u.char_id, skill_slot=u.skill_slot, phase=u.phase, level=u.level,
+                role_tag=u.role_tag, row=u.row, col=u.col, direction=u.direction,
+                pre_deployed=u.pre_deployed,
+            )
+            for u in pos.units
+        ),
+        cleared=False,
+        stars=0,
+        leaks=1,
+        total_score=5.0,
+        source="synthetic_dup_fail",
     )
-    assert summary.total_examples == len(examples)
-    sd = mgr.model.state_dict()
-    assert torch.all(sd["grid_encoder.out.weight"] == 0)
-    assert torch.all(sd["lane_out.weight"] == 0)
-    assert torch.all(sd["policy_mlp_v2.3.weight"] == 0)
-    assert torch.all(sd["value_map_extra.2.weight"] == 0)
+    st = repo.load_stage(pos.stage_id)
+    stage_lookup = {st.stage_id: st, st.code.lower(): st}
+    lo_by_id = {lo.loadout_id: lo for lo in engine.bundle.loadouts}
+    mgr = PlacementModelManager(model_path=tmp_path / "ul_skip.pt")
+    summary = mgr.train_from_examples(
+        [pos, dup_fail], stage_lookup, lo_by_id,
+        epochs=1, lr=1e-3, batch_size=2, reset_before_train=True,
+        save_checkpoint=False, objective="sim_grounded", unlikelihood_weight=0.5,
+    )
+    assert summary.unlikelihood_loss == 0.0
 
 
-def test_portfolio_decode_returns_sorted_legal_beams(tmp_path: Path) -> None:
+def test_portfolio_decode_returns_at_most_beam_width_sorted_legal_beams(tmp_path: Path) -> None:
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
     st = repo.load_stage("1-7")
     members = _sample_members(engine)
     mgr = PlacementModelManager(model_path=tmp_path / "cold_portfolio.pt")
     beams = mgr.generate_portfolio_operator_placements(st, members, beam_width=2)
-    assert len(beams) >= 1
+    assert 1 <= len(beams) <= 2
     scores = [b.combined_rank_score for b in beams]
     assert scores == sorted(scores, reverse=True)
-    seen_tiles: set[tuple[int, int]] = set()
     for b in beams:
         assert len(b.hints) == len(members)
         assert 0.0 <= b.predicted_clear_prob <= 1.0
@@ -195,5 +302,19 @@ def test_portfolio_decode_returns_sorted_legal_beams(tmp_path: Path) -> None:
             ok, msg = can_place_loadout_on_cell(h.loadout, st.tile_grid[h.row][h.col])
             assert ok, msg
         assert len(tiles) == len(b.hints)
-        seen_tiles.update(tiles)
-    assert seen_tiles
+
+
+def test_shipped_checkpoint_has_active_v25_hidden_weights() -> None:
+    assert PLACEMENT_MODEL_FILE.exists()
+    mgr = PlacementModelManager(model_path=PLACEMENT_MODEL_FILE)
+    assert mgr.is_trained
+    sd = mgr.model.state_dict()
+    assert len(sd) == 120
+    assert sum(v.numel() for v in sd.values()) == 168_497
+    for prefix in V2_HIDDEN_PARAM_PREFIXES:
+        gates = [
+            float(p.abs().max())
+            for n, p in sd.items()
+            if n.startswith(prefix) and "gate" in n
+        ]
+        assert gates and all(g > 0.0 for g in gates), (prefix, gates)

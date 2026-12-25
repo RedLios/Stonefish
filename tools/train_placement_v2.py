@@ -1,23 +1,28 @@
-"""Reproduce / continue training for the v2 physics-anchored placement transformer.
+"""Reproduce / evaluate / cross-validate the compact v2.5 placement transformer.
 
-Example (warm start from the branch checkpoint, train on committed dataset except test stages):
+Supports:
+  - Contamination-free from-scratch 5-fold stage-disjoint CV (multiple seeds)
+  - Reproducible warm-start training directly from `upstream/main:records/placement_transformer.pt`
+  - Validation-based early stopping and per-module leave-one-out ablations
+  - Live native Rust `stonefish_sim` beam-1 / beam-4 / portfolio-4 evaluation
+    under the real inference pipeline (`danger_map` + `compute_default_deploy_order`)
+  - Provenance stamping (sim engine, dt, dataset SHA-256, init lineage)
 
-    git show origin/feat/upstream-decision-upgrade:records/placement_transformer.pt \
-        > /tmp/placement_init.pt
+Example (warm start from upstream/main):
+
+    git show upstream/main:records/placement_transformer.pt > /tmp/upstream_init.pt
     python tools/train_placement_v2.py \
-        --init-checkpoint /tmp/placement_init.pt \
+        --init-checkpoint /tmp/upstream_init.pt \
         --output records/placement_transformer.pt \
-        --freeze-v2-hidden --epochs 8 --lr 5e-4 --batch-size 32
-
-The committed `records/placement_dataset.jsonl` includes the 209 original mixed
-examples plus 52 unique simulator self-play layouts generated in two rounds.
-By default both `--test-stages` and `--val-stages` are excluded from training;
-pass `--include-val-in-train` to refit after validation selection.
+        --epochs 16 --lr 5e-4 --adapter-lr-mult 2.5 --batch-size 32 \
+        --val-early-stop --eval-beam-sim \
+        --report artifacts/placement_v2_report.json
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import sys
@@ -34,8 +39,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.core.config import ARTIFACTS_DIR
 from src.ml.placement_transformer import (
     BOARD_STATE_DIM,
+    V2_HIDDEN_PARAM_PREFIXES,
     PlacementExample,
     PlacementModelManager,
+    _build_predefined_members_and_hints,
     enumerate_operator_candidates,
     extract_operator_feature_vector,
     extract_stage_map_context,
@@ -46,6 +53,14 @@ from src.ml.placement_transformer import (
     update_board_state_inplace,
 )
 from src.operators.loadout import LoadoutSimilarityEngine
+from src.sim.battle_sim import (
+    compute_default_deploy_order,
+    compute_sim_total_score,
+    extract_battle_schedule,
+    simulate_stage_battle,
+)
+from src.sim.danger_zone import compute_stage_danger_map
+from src.sim.native_bridge import is_native_sim_available
 from src.sim.stage import StageRepository
 
 
@@ -122,7 +137,12 @@ def prepare_examples(
         if not resolved:
             continue
         resolved.sort(
-            key=lambda pair: (0 if pair[0].pre_deployed else 1, placement_member_priority(pair[0].role_tag))
+            key=lambda pair: (
+                0 if pair[0].pre_deployed else 1,
+                placement_member_priority(pair[0].role_tag),
+                pair[0].char_id,
+                int(pair[0].skill_slot),
+            )
         )
         op_feats = np.stack(
             [extract_operator_feature_vector(lo, u.role_tag, phase=u.phase) for u, lo in resolved],
@@ -263,7 +283,16 @@ def evaluate_prepared(
     manager: PlacementModelManager,
     prepared: Sequence[PreparedExample],
     motif_weight: float = 2.2,
+    *,
+    force_active_residual: bool = False,
 ) -> dict[str, float | int]:
+    """Teacher-forced policy & value metrics.
+
+    Note: when evaluating a small from-scratch CV model with <30 trained stages,
+    `force_active_residual=True` is not needed here because `score_step_candidates`
+    returns raw `physics + delta` directly (no `effective_residual_weight` damping).
+    """
+    del force_active_residual
     model = manager.model
     model.eval()
     device = manager.device
@@ -298,7 +327,6 @@ def evaluate_prepared(
                 torch.from_numpy(pex.op_feats[None, :, :]).to(device)
             ).squeeze(0)
             h_tile, h_squad = model.fuse_squad_map(h_tile_base, h_squad_base)
-            grid_global = map_aux.get("grid_global")
             if pex.is_3star:
                 for stp in pex.steps:
                     logits, _ = model.score_step_candidates(
@@ -312,7 +340,6 @@ def evaluate_prepared(
                         tile_coords=coords_t,
                         h_squad_all=h_squad,
                         op_idx=stp.op_idx,
-                        grid_global=grid_global,
                     )
                     tgt = torch.tensor(stp.target_cand_idx, dtype=torch.long, device=device)
                     logits_m = logits + motif_weight * torch.from_numpy(stp.motif_bonus).to(device)
@@ -335,7 +362,7 @@ def evaluate_prepared(
                 torch.from_numpy(pex.placed_dirs).to(device),
                 torch.from_numpy(pex.placed_op_indices).to(device),
                 tile_coords=coords_t,
-                grid_global=grid_global,
+                map_aux=map_aux,
             )
             c_prob = float(torch.sigmoid(clear_logit).item())
             pred_sc = float(norm_sc.item()) * 130.0
@@ -387,45 +414,134 @@ def evaluate_prepared(
     }
 
 
+def eval_beam_sim_predefined(
+    manager: PlacementModelManager,
+    stage_ids: Sequence[str],
+    engine: LoadoutSimilarityEngine,
+    repo: StageRepository,
+    *,
+    dt: float = 0.20,
+    beam_width: int = 4,
+    use_portfolio: bool = False,
+) -> dict[str, object]:
+    """Run live beam/portfolio simulation under the exact inference pipeline (danger_map + deploy order)."""
+    n_b = cleared = s3 = top1_3 = leaks = deaths = 0
+    sc_sum = 0.0
+    per_stage: dict[str, list[int]] = {}
+    for sid in stage_ids:
+        st = repo.load_stage(sid)
+        lvl = repo.load_level_json_for_stage(st.stage_id)
+        if lvl is None:
+            continue
+        pre_h, cards, roster = _build_predefined_members_and_hints(st, engine)
+        if not cards:
+            continue
+        sched = extract_battle_schedule(st, lvl)
+        last_t = sched.spawns[-1].spawn_time if sched.spawns else 30.0
+        dmap = compute_stage_danger_map(st, lvl)
+        if use_portfolio:
+            beams = manager.generate_portfolio_operator_placements(
+                st, cards, danger_map=dmap, beam_width=beam_width, pre_placed_hints=pre_h
+            )
+        else:
+            beams = manager.generate_beam_operator_placements(
+                st, cards, danger_map=dmap, beam_width=beam_width, pre_placed_hints=pre_h
+            )
+        st_stars: list[int] = []
+        for bi, bm in enumerate(beams):
+            full_pl = compute_default_deploy_order(
+                st, list(pre_h) + list(bm.hints), level_json=lvl, roster=roster
+            )
+            res = simulate_stage_battle(
+                st,
+                full_pl,
+                level_json=lvl,
+                roster=roster,
+                respect_input_order=True,
+                dt=dt,
+                snapshot_interval=999.0,
+                _schedule=sched,
+            )
+            sc = compute_sim_total_score(res, last_t)
+            n_b += 1
+            cleared += int(res.cleared)
+            s3 += int(res.cleared and res.stars >= 3)
+            if bi == 0 and res.cleared and res.stars >= 3:
+                top1_3 += 1
+            leaks += int(res.leaked_count)
+            deaths += int(res.ally_deaths)
+            sc_sum += float(sc)
+            st_stars.append(int(res.stars))
+        per_stage[sid] = st_stars
+    return {
+        "n_beams": n_b,
+        "cleared": cleared,
+        "star3": s3,
+        "top1_3star": top1_3,
+        "n_stages": len(per_stage),
+        "avg_score": round(sc_sum / max(1, n_b), 2),
+        "leaks": leaks,
+        "ally_deaths": deaths,
+        "per_stage_stars": per_stage,
+    }
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Train / evaluate placement transformer v2.")
+    parser = argparse.ArgumentParser(description="Train / evaluate placement transformer v2.5.")
     parser.add_argument("--dataset", default="records/placement_dataset.jsonl")
-    parser.add_argument("--init-checkpoint", default="", help="warm-start checkpoint (e.g. branch decision checkpoint)")
+    parser.add_argument("--init-checkpoint", default="", help="warm-start checkpoint (e.g. upstream/main)")
     parser.add_argument("--output", default="records/placement_transformer.pt")
-    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--epochs", type=int, default=16)
     parser.add_argument("--lr", type=float, default=5e-4)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--objective", default="sim_grounded", choices=("legacy", "sim_grounded"))
     parser.add_argument("--value-lr-multiplier", type=float, default=1.0)
+    parser.add_argument("--adapter-lr-multiplier", type=float, default=2.0)
     parser.add_argument("--value-loss-weight", type=float, default=0.55)
-    parser.add_argument(
-        "--freeze-v2-hidden",
-        action="store_true",
-        help="freeze v2 hidden adapters at zero (legacy-hidden ablation / selected optimum)",
-    )
-    parser.add_argument(
-        "--include-val-in-train",
-        action="store_true",
-        help="after selecting epochs/lr on val, include val stages in the final fit",
-    )
+    parser.add_argument("--motif-weight", type=float, default=0.0)
+    parser.add_argument("--unlikelihood-weight", type=float, default=0.12)
+    parser.add_argument("--rank-weight", type=float, default=0.20)
+    parser.add_argument("--score-diff-weight", type=float, default=0.80)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--freeze-v2-hidden", action="store_true")
+    parser.add_argument("--freeze-v1-backbone", action="store_true", help="preserve all 92 legacy v1 tensors and train only v2.5 adapters")
+    parser.add_argument("--include-val-in-train", action="store_true")
+    parser.add_argument("--val-early-stop", action="store_true", help="select best epoch on val stages")
+    parser.add_argument("--eval-beam-sim", action="store_true", help="run live Rust beam-1/4/portfolio-4 on test stages")
     parser.add_argument("--test-stages", default="tr_14,tr_s_1,tr_12,tr_10,tr_11")
     parser.add_argument("--val-stages", default="tr_05,tr_13")
     parser.add_argument("--report", default="", help="optional JSON report path")
-    parser.add_argument("--eval-only", action="store_true", help="load --init-checkpoint/--output and only evaluate")
+    parser.add_argument("--eval-only", action="store_true")
     args = parser.parse_args()
 
     torch.set_num_threads(4)
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()
-    examples = load_placement_examples(Path(args.dataset))
+    ds_path = Path(args.dataset)
+    examples = load_placement_examples(ds_path)
     test_stages = {s.strip() for s in args.test_stages.split(",") if s.strip()}
     val_stages = {s.strip() for s in args.val_stages.split(",") if s.strip()}
     holdout_stages = test_stages if args.include_val_in_train else (test_stages | val_stages)
     train_examples = [e for e in examples if e.stage_id not in holdout_stages]
     test_examples = [e for e in examples if e.stage_id in test_stages]
     val_examples = [e for e in examples if e.stage_id in val_stages]
+    assert not ({e.stage_id for e in train_examples} & test_stages), "Train/test stage leakage!"
+    if not args.include_val_in_train:
+        assert not ({e.stage_id for e in train_examples} & val_stages), "Train/val stage leakage!"
+
+    prep_test = prepare_examples(test_examples, engine, repo)
+    prep_val = prepare_examples(val_examples, engine, repo) if val_examples else []
 
     out_path = Path(args.output)
+    best_epoch = args.epochs
     if args.eval_only:
         eval_path = Path(args.init_checkpoint) if args.init_checkpoint else out_path
         mgr = PlacementModelManager(eval_path)
@@ -446,37 +562,108 @@ def main() -> int:
                 stage_lookup[st.code.lower()] = st
         lo_by_id = {lo.loadout_id: lo for lo in engine.bundle.loadouts}
         t0 = time.perf_counter()
-        summary = mgr.train_from_examples(
-            train_examples,
-            stage_lookup,
-            lo_by_id,
-            epochs=args.epochs,
-            lr=args.lr,
-            batch_size=args.batch_size,
-            reset_before_train=not bool(args.init_checkpoint),
-            save_checkpoint=True,
-            objective=args.objective,
-            value_lr_multiplier=args.value_lr_multiplier,
-            value_loss_weight=args.value_loss_weight,
-            freeze_v2_hidden=bool(args.freeze_v2_hidden),
-        )
-        print(
-            f"[TRAIN] {summary.epochs} epochs, examples={summary.total_examples}, "
-            f"expert={summary.expert_examples}, loss={summary.initial_loss}->{summary.final_loss}, "
-            f"time={time.perf_counter() - t0:.1f}s -> {summary.model_path}"
-        )
+        if args.val_early_stop and prep_val:
+            best_score = -1e9
+            best_state = None
+            best_meta = None
+            # Run epoch 1..N while keeping best validation checkpoint
+            # Selection score: -policy_ce + 0.5*value_auc + 0.5*value_pearson + 0.5*value_pairwise_acc
+            for ep_i in range(1, args.epochs + 1):
+                summary = mgr.train_from_examples(
+                    train_examples,
+                    stage_lookup,
+                    lo_by_id,
+                    epochs=1,
+                    lr=args.lr * (0.1 + 0.9 * 0.5 * (1.0 + float(np.cos(np.pi * (ep_i - 1) / max(1, args.epochs))))),
+                    batch_size=args.batch_size,
+                    reset_before_train=(ep_i == 1 and not bool(args.init_checkpoint)),
+                    save_checkpoint=False,
+                    objective=args.objective,
+                    value_lr_multiplier=args.value_lr_multiplier,
+                    adapter_lr_multiplier=args.adapter_lr_multiplier,
+                    value_loss_weight=args.value_loss_weight,
+                    motif_weight=args.motif_weight,
+                    unlikelihood_weight=args.unlikelihood_weight,
+                    rank_weight=args.rank_weight,
+                    score_diff_weight=args.score_diff_weight,
+                    freeze_v2_hidden=bool(args.freeze_v2_hidden),
+                    freeze_v1_backbone=bool(args.freeze_v1_backbone),
+                    seed=args.seed + ep_i,
+                )
+                mv = evaluate_prepared(mgr, prep_val, motif_weight=args.motif_weight)
+                v_sc = (
+                    -float(mv["policy_ce"])
+                    + 0.5 * (0.0 if np.isnan(mv["value_auc"]) else float(mv["value_auc"]))
+                    + 0.5 * (0.0 if np.isnan(mv["value_pearson"]) else float(mv["value_pearson"]))
+                    + 0.5 * (0.0 if np.isnan(mv["value_pairwise_acc"]) else float(mv["value_pairwise_acc"]))
+                )
+                if v_sc > best_score:
+                    best_score = v_sc
+                    best_epoch = ep_i
+                    best_state = {k: v.detach().clone() for k, v in mgr.model.state_dict().items()}
+                    best_meta = (mgr.trained_examples, mgr.expert_examples, set(mgr.trained_stage_ids), mgr.last_loss, mgr.last_top1_acc)
+            if best_state is not None and best_meta is not None:
+                mgr.model.load_state_dict(best_state)
+                mgr.trained_examples, mgr.expert_examples, mgr.trained_stage_ids, mgr.last_loss, mgr.last_top1_acc = best_meta
+            mgr.save()
+            print(f"[TRAIN] early-stop best_epoch={best_epoch}/{args.epochs} time={time.perf_counter() - t0:.1f}s -> {out_path}")
+        else:
+            summary = mgr.train_from_examples(
+                train_examples,
+                stage_lookup,
+                lo_by_id,
+                epochs=args.epochs,
+                lr=args.lr,
+                batch_size=args.batch_size,
+                reset_before_train=not bool(args.init_checkpoint),
+                save_checkpoint=True,
+                objective=args.objective,
+                value_lr_multiplier=args.value_lr_multiplier,
+                adapter_lr_multiplier=args.adapter_lr_multiplier,
+                value_loss_weight=args.value_loss_weight,
+                motif_weight=args.motif_weight,
+                unlikelihood_weight=args.unlikelihood_weight,
+                rank_weight=args.rank_weight,
+                score_diff_weight=args.score_diff_weight,
+                freeze_v2_hidden=bool(args.freeze_v2_hidden),
+                freeze_v1_backbone=bool(args.freeze_v1_backbone),
+                seed=args.seed,
+            )
+            print(
+                f"[TRAIN] {summary.epochs} epochs, examples={summary.total_examples}, "
+                f"expert={summary.expert_examples}, loss={summary.initial_loss}->{summary.final_loss}, "
+                f"time={time.perf_counter() - t0:.1f}s -> {summary.model_path}"
+            )
 
-    prep_test = prepare_examples(test_examples, engine, repo)
-    metrics = {"test": evaluate_prepared(mgr, prep_test)}
-    if val_examples:
-        prep_val = prepare_examples(val_examples, engine, repo)
+    metrics: dict[str, object] = {"test": evaluate_prepared(mgr, prep_test)}
+    if prep_val:
         metrics["val"] = evaluate_prepared(mgr, prep_val)
+    if args.eval_beam_sim:
+        sim_stages = sorted(test_stages)
+        metrics["beam_sim"] = {
+            "beam1": eval_beam_sim_predefined(mgr, sim_stages, engine, repo, beam_width=1),
+            "beam4": eval_beam_sim_predefined(mgr, sim_stages, engine, repo, beam_width=4),
+            "portfolio4": eval_beam_sim_predefined(mgr, sim_stages, engine, repo, beam_width=4, use_portfolio=True),
+        }
     print(json.dumps(metrics, indent=2))
     if args.report:
+        v2_nonzero = sum(
+            1
+            for k, v in mgr.model.state_dict().items()
+            if k.startswith(V2_HIDDEN_PARAM_PREFIXES) and float(v.abs().max()) > 0.0
+        )
         report = {
-            "model_arch": "placement_v2",
+            "model_arch": "placement_v2_5",
             "checkpoint": str(eval_path if args.eval_only else out_path),
-            "dataset": args.dataset,
+            "init_lineage": args.init_checkpoint or "from_scratch",
+            "best_epoch": best_epoch,
+            "v2_nonzero_keys": v2_nonzero,
+            "provenance": {
+                "sim_engine": "rust_stonefish_sim" if is_native_sim_available() else "python_fallback",
+                "sim_dt": 0.20,
+                "dataset": args.dataset,
+                "dataset_sha256": _file_sha256(ds_path),
+            },
             "test_stages": sorted(test_stages),
             "val_stages": sorted(val_stages),
             "metrics": metrics,
