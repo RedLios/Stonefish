@@ -1,10 +1,19 @@
 {
-  "purpose": "Placement transformer v2: hidden-stack upgrade with preserved I/O layers, sim-grounded training, and portfolio reranking",
+  "purpose": "Placement transformer v2: hidden-stack upgrade + sim-grounded training + portfolio rerank; ablation-selected checkpoint",
   "architecture": {
     "class": "PlacementPolicyValueTransformer",
     "params": 297667,
     "state_dict_keys": 175,
     "legacy_state_dict_keys_preserved": 92,
+    "io_modules_unchanged": [
+      "tile_in",
+      "op_in",
+      "board_proj",
+      "action_proj",
+      "dir_embed",
+      "policy_out",
+      "value_head"
+    ],
     "new_hidden_modules": [
       "grid_encoder (SpatialGridConvEncoder over scattered 20-d tile features + mask/coords)",
       "lane_embed / lane_norm / lane_out (ground+fly route anchor tokens mixed back into tiles)",
@@ -16,24 +25,23 @@
       "policy_mlp_v2 (6D candidate fusion branch added before unchanged policy_out)",
       "value_map_extra / value_layout_extra (value context refinement before unchanged value_head)"
     ],
-    "io_modules_unchanged": [
-      "tile_in",
-      "op_in",
-      "board_proj",
-      "action_proj",
-      "dir_embed",
-      "policy_out",
-      "value_head"
-    ],
-    "initialization": "all new residual output projections are zero-initialized, so loading a legacy 92-key checkpoint reproduces its initial predictions exactly"
+    "initialization": "all new residual output projections are zero-initialized; legacy 92-key checkpoints load with compatible-key matching and reproduce legacy predictions exactly",
+    "selected_checkpoint_state": "v2 hidden adapters are frozen at zero in the shipped checkpoint (validation-selected ablation arm: legacy hidden path + sim-grounded objective + self-play data); the v2 hidden stack remains implemented and trainable, but did not beat the legacy hidden path on this corpus"
   },
   "training": {
     "init_checkpoint": "origin/feat/upstream-decision-upgrade:records/placement_transformer.pt",
+    "selected_arm": "ablation_arch_legacy",
     "objective": "sim_grounded",
     "epochs": 8,
     "lr": 0.0005,
     "batch_size": 32,
+    "value_loss_weight": 0.55,
     "value_lr_multiplier": 1.0,
+    "freeze_v2_hidden": true,
+    "trained_examples": 150,
+    "expert_examples": 83,
+    "trained_stage_ids_union": 568,
+    "effective_residual_weight_on_unseen_stages": 0.75,
     "losses": {
       "policy_3star_ce_score_weighted_motif_mirrored": true,
       "weak_ce_on_cleared_1_2star": 0.2,
@@ -43,86 +51,117 @@
       "residual_l2_expert": 0.008
     },
     "selfplay_data": {
-      "generator": "collect_predefined_selfplay_examples with the fine-tuned v2 model",
-      "train_stages": [
-        "guide_01",
-        "main_01-02",
-        "tr_01",
-        "tr_02",
-        "tr_03",
-        "tr_04",
-        "tr_05",
-        "tr_06",
-        "tr_07",
-        "tr_13",
-        "tr_15",
-        "tr_16",
-        "tr_s_2"
-      ],
-      "round1_examples_generated": 43,
+      "generator": "collect_predefined_selfplay_examples",
+      "round1_generated": 43,
       "round1_unique_added": 20,
-      "round2_examples_generated": 57,
+      "round2_generated": 57,
       "round2_unique_added": 32,
       "seeds": [123, 456],
-      "appended_to_dataset": "records/placement_dataset.jsonl (261 lines total)"
+      "dataset": "records/placement_dataset.jsonl (261 lines total)"
     },
     "dataset_split": {
-      "test_stages_untouched": ["tr_14", "tr_s_1", "tr_12"],
-      "test_examples": 56,
-      "test_expert_steps": 118,
-      "val_stages_used_for_selection": ["tr_10", "tr_11"],
-      "val_examples": 22,
-      "final_train_examples": 205,
-      "final_train_excludes_test_stages": true,
-      "final_train_includes_val_stages_after_selection": true,
-      "trained_stage_ids_after_warm_start": 572,
-      "effective_residual_weight_on_unseen_stages": 0.75
+      "test_stages_untouched": ["tr_14", "tr_s_1", "tr_12", "tr_10", "tr_11"],
+      "test_examples": 78,
+      "test_3star": 40,
+      "test_expert_steps": 138,
+      "val_stages_used_for_selection": ["tr_05", "tr_13"],
+      "val_examples": 33,
+      "val_3star": 14,
+      "val_expert_steps": 54,
+      "train_examples": 150,
+      "train_stages": 11,
+      "selection_rule": "chosen arm maximizes validation teacher metrics (policy CE/top1, value AUC/Pearson/MAE, pairwise decision accuracy); test stages untouched during selection and training"
     }
   },
   "holdout_test_metrics": {
-    "definition": "56 layouts / 3 stage-disjoint test stages (tr_14, tr_s_1, tr_12); teacher-forced metrics under model.eval() + no_grad",
+    "definition": "78 layouts / 5 stage-disjoint test stages; teacher-forced under model.eval() + no_grad",
     "baseline_origin_decision": {
-      "policy_top1": 0.3644,
-      "policy_top1_motif": 0.3305,
-      "policy_ce": 1.7262,
-      "policy_ce_motif": 1.9303,
-      "value_auc": 0.6797,
-      "value_pearson": 0.3183,
-      "value_mae": 47.8255,
-      "value_pairwise_acc": 0.6144,
-      "value_pairwise_n": 402,
-      "mean_clear_prob": 0.3762,
-      "mean_pred_score": 62.5145
+      "policy_top1": 0.3768,
+      "policy_top1_motif": 0.3333,
+      "policy_ce": 1.6787,
+      "policy_ce_motif": 1.8739,
+      "value_auc": 0.6316,
+      "value_pearson": 0.2431,
+      "value_mae": 46.7601,
+      "value_pairwise_acc": 0.5868,
+      "value_pairwise_n": 484,
+      "mean_clear_prob": 0.3509,
+      "mean_pred_score": 59.5141
     },
-    "v2_final": {
-      "policy_top1": 0.3983,
-      "policy_top1_motif": 0.2966,
-      "policy_ce": 1.6882,
-      "policy_ce_motif": 1.9051,
-      "value_auc": 0.6042,
-      "value_pearson": 0.1545,
-      "value_mae": 45.4306,
-      "value_pairwise_acc": 0.6866,
-      "value_pairwise_n": 402,
-      "mean_clear_prob": 0.4935,
-      "mean_pred_score": 64.2285
+    "shipped_v2_selected": {
+      "policy_top1": 0.4348,
+      "policy_top1_motif": 0.3188,
+      "policy_ce": 1.6506,
+      "policy_ce_motif": 1.8423,
+      "value_auc": 0.6625,
+      "value_pearson": 0.1811,
+      "value_mae": 44.9015,
+      "value_pairwise_acc": 0.6612,
+      "value_pairwise_n": 484,
+      "mean_clear_prob": 0.4967,
+      "mean_pred_score": 67.6742
     }
   },
+  "holdout_val_metrics": {
+    "definition": "33 layouts / 2 stage-disjoint val stages used for model selection (not in training)",
+    "baseline_origin_decision": {
+      "policy_top1": 0.4444,
+      "policy_top1_motif": 0.3704,
+      "policy_ce": 1.6473,
+      "policy_ce_motif": 1.6892,
+      "value_auc": 0.9098,
+      "value_pearson": 0.8034,
+      "value_mae": 33.9964,
+      "value_pairwise_acc": 0.5112,
+      "value_pairwise_n": 223
+    },
+    "shipped_v2_selected": {
+      "policy_top1": 0.4074,
+      "policy_top1_motif": 0.3704,
+      "policy_ce": 1.6082,
+      "policy_ce_motif": 1.6691,
+      "value_auc": 0.9699,
+      "value_pearson": 0.85,
+      "value_mae": 37.198,
+      "value_pairwise_acc": 0.5605,
+      "value_pairwise_n": 223
+    }
+  },
+  "ablation_and_calibration": {
+    "note": "All trained arms start from origin/feat/upstream-decision-upgrade, train 8 epochs lr 5e-4 batch 32 on the 150-example train split (excluding val and test), and are evaluated on the same val33/test78 sets. freeze_v2_hidden keeps v2 adapters at zero (legacy hidden path).",
+    "arms_test78": {
+      "baseline_init": {"policy_top1": 0.3768, "policy_ce": 1.6787, "value_auc": 0.6316, "value_pearson": 0.2431, "value_mae": 46.7601, "value_pairwise_acc": 0.5868},
+      "legacy_hidden_plus_sim_grounded": {"policy_top1": 0.4348, "policy_ce": 1.6506, "value_auc": 0.6625, "value_pearson": 0.1811, "value_mae": 44.9015, "value_pairwise_acc": 0.6612},
+      "v2_hidden_plus_legacy_objective": {"policy_top1": 0.4058, "policy_ce": 1.6786, "value_auc": 0.6474, "value_pearson": 0.1474, "value_mae": 45.2924, "value_pairwise_acc": 0.6446},
+      "v2_hidden_plus_sim_grounded": {"policy_top1": 0.4058, "policy_ce": 1.6674, "value_auc": 0.6592, "value_pearson": 0.1731, "value_mae": 45.14, "value_pairwise_acc": 0.655},
+      "v2_hidden_sim_grounded_value_lr_mult_0.35": {"policy_top1": 0.3841, "policy_ce": 1.6759, "value_auc": 0.6487, "value_pearson": 0.1468, "value_mae": 45.0793, "value_pairwise_acc": 0.655},
+      "v2_hidden_sim_grounded_value_loss_weight_1.1": {"policy_top1": 0.4348, "policy_ce": 1.6812, "value_auc": 0.6434, "value_pearson": 0.1354, "value_mae": 45.2438, "value_pairwise_acc": 0.6715}
+    },
+    "arms_val33": {
+      "baseline_init": {"policy_top1": 0.4444, "policy_ce": 1.6473, "value_auc": 0.9098, "value_pearson": 0.8034, "value_mae": 33.9964, "value_pairwise_acc": 0.5112},
+      "legacy_hidden_plus_sim_grounded": {"policy_top1": 0.4074, "policy_ce": 1.6082, "value_auc": 0.9699, "value_pearson": 0.85, "value_mae": 37.198, "value_pairwise_acc": 0.5605},
+      "v2_hidden_plus_legacy_objective": {"policy_top1": 0.3519, "policy_ce": 1.7011, "value_auc": 0.9323, "value_pearson": 0.7932, "value_mae": 38.2668, "value_pairwise_acc": 0.5381},
+      "v2_hidden_plus_sim_grounded": {"policy_top1": 0.3704, "policy_ce": 1.7002, "value_auc": 0.9474, "value_pearson": 0.7964, "value_mae": 38.2277, "value_pairwise_acc": 0.5381},
+      "v2_hidden_sim_grounded_value_lr_mult_0.35": {"policy_top1": 0.4259, "policy_ce": 1.6305, "value_auc": 0.9624, "value_pearson": 0.8207, "value_mae": 37.5804, "value_pairwise_acc": 0.5516},
+      "v2_hidden_sim_grounded_value_loss_weight_1.1": {"policy_top1": 0.463, "policy_ce": 1.6247, "value_auc": 0.9474, "value_pearson": 0.7913, "value_mae": 40.0732, "value_pairwise_acc": 0.5516}
+    },
+    "conclusion": "sim_grounded objective + warm-start multi-stage coverage drives the gain; v2 hidden stack is neutral/slightly negative on this small corpus (same pattern as lab branch spatial_joint); value calibration variants did not beat the validation-best arm. Shipped checkpoint uses legacy hidden path with v2 adapters frozen at zero."
+  },
   "beam_simulation_test_stages": {
-    "definition": "predefined fixed-squad stages tr_14, tr_s_1, tr_12; Python simulator fallback (no native Rust extension), dt=0.2, respect_input_order=True; all returned beams simulated",
-    "baseline_origin_decision_beam1": {"n": 3, "cleared": 2, "star3": 2, "avg_stars": 2.0, "leaks": 1, "ally_deaths": 3, "avg_score": 84.2},
-    "baseline_origin_decision_beam4": {"n": 12, "cleared": 9, "star3": 9, "avg_stars": 2.25, "leaks": 3, "ally_deaths": 8, "avg_score": 90.9, "top1_3star": 2, "top1_n": 3},
-    "v2_final_beam1": {"n": 3, "cleared": 2, "star3": 2, "avg_stars": 2.0, "leaks": 1, "ally_deaths": 3, "avg_score": 82.1},
-    "v2_final_beam4": {"n": 12, "cleared": 10, "star3": 10, "avg_stars": 2.5, "leaks": 2, "ally_deaths": 6, "avg_score": 97.1, "top1_3star": 3, "top1_n": 3},
-    "v2_final_portfolio4": {"n": 15, "cleared": 11, "star3": 11, "avg_stars": 2.2, "leaks": 4, "ally_deaths": 12, "avg_score": 88.5, "top1_3star": 3, "top1_n": 3, "note": "wider candidate count than beam4; top-1 unchanged vs beam4 on test, extra candidates include failures"}
+    "definition": "predefined fixed-squad test stages tr_14,tr_s_1,tr_12,tr_10,tr_11; Rust native stonefish_sim kernel, dt=0.2, respect_input_order=True; all returned beams simulated",
+    "baseline_beam1": {"n": 5, "cleared": 2, "star3": 2, "avg_stars": 1.2, "top1_3star": 2, "leaks": 3, "ally_deaths": 5, "avg_score": 62.0},
+    "baseline_beam4": {"n": 20, "cleared": 10, "star3": 10, "avg_stars": 1.5, "top1_3star": 2, "leaks": 10, "ally_deaths": 15, "avg_score": 70.0},
+    "shipped_beam1": {"n": 5, "cleared": 2, "star3": 2, "avg_stars": 1.2, "top1_3star": 2, "leaks": 3, "ally_deaths": 5, "avg_score": 59.9},
+    "shipped_beam4": {"n": 20, "cleared": 12, "star3": 12, "avg_stars": 1.8, "top1_3star": 3, "leaks": 8, "ally_deaths": 12, "avg_score": 78.4},
+    "shipped_portfolio4": {"n": 22, "cleared": 12, "star3": 12, "avg_stars": 1.64, "top1_3star": 3, "leaks": 10, "ally_deaths": 16, "avg_score": 73.8, "note": "wider candidate set (22 vs 20); top-1 unchanged vs beam4, added candidates include failures"}
   },
   "caveats": [
-    "Holdout test is only 56 layouts over 3 stages with 118 expert steps; differences are small and not significance-tested.",
-    "Teacher-forced policy top-1/CE, value MAE, and the decision-relevant pairwise value-ranking accuracy improved; value AUC and Pearson did not (small-sample calibration tradeoff).",
-    "Beam-1 simulation on test stages is a tie; beam-4 simulation improves 9->10 cleared/3-star and average score 90.9->97.1 across the 12 returned candidates (3 stages).",
-    "Portfolio decode adds candidate diversity and preserved 3/3 top-1 3-star on test stages, but did not improve top-1 over beam4 and lowered average across its wider candidate set.",
-    "Final checkpoint trained on train+val stages after selecting lr/epochs on val; val metrics are therefore in-sample for the final checkpoint and are not quoted as held-out.",
-    "Fresh self-play examples come from the 13 training tutorial stages and use the Python simulator fallback (native Rust extension was unavailable in this environment).",
-    "Physics/cold-start parity is preserved: legacy checkpoint loads all 92 matching keys and new residual projections start at zero."
+    "Holdout test is 78 layouts over 5 stages (138 expert steps); differences are modest and not significance-tested.",
+    "Teacher-forced policy top-1/CE, value AUC/MAE and decision-relevant pairwise ranking improved; value Pearson did not.",
+    "Beam-1 is a tie; beam-4 improves cleared/3-star 10->12 of 20 and avg score 70.0->78.4 across 5 test stages using the native Rust simulator.",
+    "v2 hidden modules were implemented and tested but did not beat the legacy hidden path on this corpus; the shipped checkpoint keeps them zero/frozen, selected on validation metrics before touching test.",
+    "Value calibration (value_lr_multiplier=0.35, value_loss_weight=1.1) did not outperform the default arm.",
+    "Portfolio decode widened candidate diversity without a top-1 improvement over beam4 in this evaluation.",
+    "Fresh self-play examples were generated with the model + simulator before the native Rust build was available; generation used the Python fallback. Final beam evaluation used the native kernel."
   ]
 }

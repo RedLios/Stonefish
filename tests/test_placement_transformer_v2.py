@@ -142,6 +142,37 @@ def test_sim_grounded_training_updates_new_hidden_modules(tmp_path: Path) -> Non
     assert any(not torch.equal(before[k], after[k]) for k in before)
 
 
+def test_freeze_v2_hidden_ablation_keeps_adapters_zero(tmp_path: Path) -> None:
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    repo = StageRepository()
+    examples = [e for e in load_placement_examples() if e.stage_id == "tr_07"][:2]
+    stage_lookup = {}
+    for ex in examples:
+        st = repo.load_stage(ex.stage_id)
+        stage_lookup[st.stage_id] = st
+        stage_lookup[st.code.lower()] = st
+    lo_by_id = {lo.loadout_id: lo for lo in engine.bundle.loadouts}
+    mgr = PlacementModelManager(model_path=tmp_path / "frozen.pt")
+    summary = mgr.train_from_examples(
+        examples,
+        stage_lookup,
+        lo_by_id,
+        epochs=1,
+        lr=1e-3,
+        batch_size=2,
+        reset_before_train=True,
+        save_checkpoint=False,
+        objective="sim_grounded",
+        freeze_v2_hidden=True,
+    )
+    assert summary.total_examples == len(examples)
+    sd = mgr.model.state_dict()
+    assert torch.all(sd["grid_encoder.out.weight"] == 0)
+    assert torch.all(sd["lane_out.weight"] == 0)
+    assert torch.all(sd["policy_mlp_v2.3.weight"] == 0)
+    assert torch.all(sd["value_map_extra.2.weight"] == 0)
+
+
 def test_portfolio_decode_returns_sorted_legal_beams(tmp_path: Path) -> None:
     engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
     repo = StageRepository()

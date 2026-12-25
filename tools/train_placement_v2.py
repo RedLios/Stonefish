@@ -7,11 +7,12 @@ Example (warm start from the branch checkpoint, train on committed dataset excep
     python tools/train_placement_v2.py \
         --init-checkpoint /tmp/placement_init.pt \
         --output records/placement_transformer.pt \
-        --epochs 8 --lr 5e-4 --batch-size 32
+        --freeze-v2-hidden --epochs 8 --lr 5e-4 --batch-size 32
 
 The committed `records/placement_dataset.jsonl` includes the 209 original mixed
 examples plus 52 unique simulator self-play layouts generated in two rounds.
-Stages in `--test-stages` are excluded from training and evaluated below.
+By default both `--test-stages` and `--val-stages` are excluded from training;
+pass `--include-val-in-train` to refit after validation selection.
 """
 
 from __future__ import annotations
@@ -396,8 +397,19 @@ def main() -> int:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--objective", default="sim_grounded", choices=("legacy", "sim_grounded"))
     parser.add_argument("--value-lr-multiplier", type=float, default=1.0)
-    parser.add_argument("--test-stages", default="tr_14,tr_s_1,tr_12")
-    parser.add_argument("--val-stages", default="tr_10,tr_11")
+    parser.add_argument("--value-loss-weight", type=float, default=0.55)
+    parser.add_argument(
+        "--freeze-v2-hidden",
+        action="store_true",
+        help="freeze v2 hidden adapters at zero (legacy-hidden ablation / selected optimum)",
+    )
+    parser.add_argument(
+        "--include-val-in-train",
+        action="store_true",
+        help="after selecting epochs/lr on val, include val stages in the final fit",
+    )
+    parser.add_argument("--test-stages", default="tr_14,tr_s_1,tr_12,tr_10,tr_11")
+    parser.add_argument("--val-stages", default="tr_05,tr_13")
     parser.add_argument("--report", default="", help="optional JSON report path")
     parser.add_argument("--eval-only", action="store_true", help="load --init-checkpoint/--output and only evaluate")
     args = parser.parse_args()
@@ -408,7 +420,8 @@ def main() -> int:
     examples = load_placement_examples(Path(args.dataset))
     test_stages = {s.strip() for s in args.test_stages.split(",") if s.strip()}
     val_stages = {s.strip() for s in args.val_stages.split(",") if s.strip()}
-    train_examples = [e for e in examples if e.stage_id not in test_stages]
+    holdout_stages = test_stages if args.include_val_in_train else (test_stages | val_stages)
+    train_examples = [e for e in examples if e.stage_id not in holdout_stages]
     test_examples = [e for e in examples if e.stage_id in test_stages]
     val_examples = [e for e in examples if e.stage_id in val_stages]
 
@@ -444,6 +457,8 @@ def main() -> int:
             save_checkpoint=True,
             objective=args.objective,
             value_lr_multiplier=args.value_lr_multiplier,
+            value_loss_weight=args.value_loss_weight,
+            freeze_v2_hidden=bool(args.freeze_v2_hidden),
         )
         print(
             f"[TRAIN] {summary.epochs} epochs, examples={summary.total_examples}, "

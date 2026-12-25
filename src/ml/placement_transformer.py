@@ -76,6 +76,23 @@ REL_PAIR_DIM = 6
 NUM_DIRS = 4
 MAX_RESIDUAL_DELTA = 12.0
 
+# Parameter-name prefixes introduced by the v2 hidden-only stack (not in legacy checkpoints).
+V2_HIDDEN_PARAM_PREFIXES: tuple[str, ...] = (
+    "grid_encoder.",
+    "lane_",
+    "rel_bias_mlp_v2.",
+    "map_layers_v2.",
+    "squad_map_attn.",
+    "map_squad_attn.",
+    "squad_refine_",
+    "board_grid_encoder.",
+    "joint_",
+    "cand_squad_attn.",
+    "policy_mlp_v2.",
+    "value_map_extra.",
+    "value_layout_extra.",
+)
+
 
 @dataclass
 class StagePlacementMapContext:
@@ -2420,6 +2437,8 @@ class PlacementModelManager:
         motif_weight: float = 2.2,
         rank_weight: float = 0.20,
         value_lr_multiplier: float = 1.0,
+        value_loss_weight: float = 0.55,
+        freeze_v2_hidden: bool = False,
     ) -> PlacementTrainingSummary:
         """Train policy + value head with legacy imitation or the sim-grounded objective.
 
@@ -2649,6 +2668,12 @@ class PlacementModelManager:
 
         if reset_before_train:
             self.model = PlacementPolicyValueTransformer().to(self.device)
+        if freeze_v2_hidden:
+            # Ablation switch: keep the v2 residual adapters at their zero-initialized outputs
+            # and train only the legacy (v1) parameter set under the selected objective.
+            for name, param in self.model.named_parameters():
+                if name.startswith(V2_HIDDEN_PARAM_PREFIXES):
+                    param.requires_grad_(False)
 
         if float(value_lr_multiplier) != 1.0:
             val_params = []
@@ -2663,7 +2688,9 @@ class PlacementModelManager:
             ]
             optimizer = torch.optim.AdamW(param_groups, lr=lr, weight_decay=weight_decay)
         else:
-            optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=weight_decay)
+            optimizer = torch.optim.AdamW(
+                [p for p in self.model.parameters() if p.requires_grad], lr=lr, weight_decay=weight_decay
+            )
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(5, epochs), eta_min=lr * 0.1)
 
         # Pre-convert tensors once to keep CPU training fast
@@ -2822,7 +2849,7 @@ class PlacementModelManager:
                     c_tgt = torch.tensor(pex.clear_label, dtype=torch.float32, device=self.device)
                     s_tgt = torch.tensor(pex.norm_score_target, dtype=torch.float32, device=self.device)
                     val_loss = F.binary_cross_entropy_with_logits(clear_logit, c_tgt) + 2.0 * F.mse_loss(norm_sc, s_tgt)
-                    batch_loss = batch_loss + 0.55 * val_loss
+                    batch_loss = batch_loss + float(value_loss_weight) * val_loss
                     batch_val += float(val_loss.detach().item())
                     rank_pred = 1.2 * torch.sigmoid(clear_logit) + 0.03 * (norm_sc * 130.0)
                     rank_preds.append((pex.stage_id, pex.stars, pex.total_score, rank_pred))

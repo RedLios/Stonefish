@@ -1,148 +1,167 @@
-# Placement transformer v2: hidden-stack upgrade, sim-grounded training, portfolio rerank
+# Placement transformer v2: hidden-stack upgrade, sim-grounded training, ablation + portfolio rerank
 
 Branch: `feat/placement-transformer-v2` (base: `main`).
 
-This change keeps the placement transformer's **input and output layer modules unchanged**
+This change preserves the placement transformer's **input and output layer modules**
 (`tile_in`, `op_in`, `board_proj`, `action_proj`, `dir_embed`, `policy_out`, `value_head` — same
-names, shapes, and public model methods) and upgrades only the **hidden stack**. It also adds a
-sim-grounded training objective (from the ideas in `origin/feat/upstream-decision-upgrade` and
-`origin/lab/model-training`) and an outside-the-model portfolio reranker.
+names, shapes, and public model methods), implements a v2 hidden stack, adds a sim-grounded training
+objective (ideas from `origin/feat/upstream-decision-upgrade` and `origin/lab/model-training`), and
+adds an outside-the-model portfolio reranker.
 
-## What changed
+**Ablation verdict:** on the small tutorial corpus, the gain comes from the **sim-grounded objective
++ self-play data**, not from the extra hidden parameters. The validation-selected shipped checkpoint
+therefore keeps the v2 hidden adapters **frozen at zero** (legacy hidden path) while retaining the
+unchanged I/O layers, training recipe, and portfolio method. The v2 hidden stack remains implemented
+and trainable (`V2_HIDDEN_PARAM_PREFIXES`, `freeze_v2_hidden=False`); it was neutral/slightly negative
+here, matching the `spatial_joint` negative result recorded on `origin/lab/model-training`.
+
+## What changed in the code
 
 ### 1. Hidden architecture (I/O layers preserved)
 
-`PlacementPolicyValueTransformer` gains hidden-only residual adapters. Every new output projection is
-initialized to zero, so loading the legacy 92-key checkpoint reproduces its initial predictions exactly;
-training then grows the added capacity. All 92 legacy keys still exist in the new 175-key state dict.
+`PlacementPolicyValueTransformer` has 135,967 → 297,667 params / 92 → 175 keys. All 92 legacy keys
+remain; legacy checkpoints load via compatible-key matching, and new output projections are
+zero-initialized (loaded legacy checkpoint predictions are reproduced exactly). New hidden modules:
 
-- **2D spatial grid CNN** (`grid_encoder`, ported `GridConvEncoder` idea): scatters the existing 20-d
-  tile features onto the full `H×W` map grid, runs a residual 3×3 depthwise/dilated CNN, and adds
-  per-tile grid features plus a pooled global vector.
-- **Lane / route anchor tokens** (`lane_embed`, `lane_norm`, `lane_out`): weighted pooling of the
-  existing ground/fly route-hit channels (features 14–15) creates two route tokens that every tile
-  attends to; no new input features are added.
-- **Extra map layer with richer relative bias** (`map_layers_v2`, `rel_bias_mlp_v2`): a 10-d pair bias
-  (2D geometry + route-hit similarity + adjacency) with a gated **SwiGLU** FFN.
+- **2D spatial grid CNN** (`grid_encoder`): scatters existing 20-d tile features to `H×W`, residual
+  3×3 depthwise + dilated CNN, per-tile + pooled grid features.
+- **Lane/route anchor tokens** (`lane_embed`, `lane_norm`, `lane_out`): pooling of ground/fly hit
+  channels (14–15) into two route tokens mixed back into tiles.
+- **Extra map layer with richer relative bias** (`map_layers_v2`, `rel_bias_mlp_v2`): 10-d pair bias
+  + gated SwiGLU FFN.
 - **Bidirectional squad ↔ map conditioning** (`squad_map_attn`, `map_squad_attn`,
-  `squad_refine_ffn`): map tokens attend squad tokens and squad tokens attend map tokens, followed by
-  a gated SwiGLU squad refinement.
-- **Dynamic board-grid CNN** (`board_grid_encoder`): at each placement step, board occupancy/coverage
-  channels are scattered onto the 2D map and convolved so candidate scoring sees local board geometry.
-- **Joint unit × tile compatibility** (`joint_query_proj`, `joint_tile_proj`, `joint_embed`): computes
-  a `K×N` squad-unit × tile matrix and injects per-candidate `(own, max, mean, min, std)` compatibility
-  features (ported `spatial_joint` idea).
-- **Candidate → squad attention + policy v2 branch** (`cand_squad_attn`, `policy_mlp_v2`): candidates
-  attend the full squad and fuse six representations before the unchanged zero-initialized `policy_out`.
-- **Value context refinement** (`value_map_extra`, `value_layout_extra`): gated residuals added to the
-  three `d_model` inputs of the unchanged `value_head`.
-
-Model size: 135,967 → 297,667 params, 92 → 175 state-dict keys. Cold start still exactly equals the
-physics prior (zero-initialized `policy_out` is unchanged). Legacy checkpoints load with `strict=False`
-compatible-key matching in `PlacementModelManager.load_if_exists`.
+  `squad_refine_ffn`).
+- **Dynamic board-grid CNN** (`board_grid_encoder`) per placement step.
+- **Joint unit × tile compatibility** (`joint_query_proj`, `joint_tile_proj`, `joint_embed`) +
+  candidate→squad attention (`cand_squad_attn`) + policy v2 branch (`policy_mlp_v2`).
+- **Value context refinement** (`value_map_extra`, `value_layout_extra`).
 
 ### 2. Sim-grounded training objective
 
-`PlacementModelManager.train_from_examples` now supports `objective="sim_grounded"` (default):
+`PlacementModelManager.train_from_examples` supports `objective="sim_grounded"` (default):
 
-- **3★ expert policy CE** weighted by score (`1 + 0.5*max(0,(score-100)/30)`) with
-  **motif-mirrored logits** (`physics + delta + 2.2*motif`), matching inference's motif term.
-- **Weak CE** (`0.20`) on cleared 1–2★ layouts instead of discarding them.
-- **Unlikelihood loss** (`0.25`) on simulator-rejected layouts: `-log(1 - P(target action))`.
-- **Mixed-label value head**: `BCE(3★) + 2*MSE(sim_score/130)` on all layouts (clears and failures).
-- **Within-stage pairwise logistic ranking** (`0.20`) on the exact beam decision blend
-  `1.2*clear_prob + 0.03*pred_score`.
-- Configurable `value_lr_multiplier` for separate value-head learning-rate scaling.
-- Warm-start fine-tuning preserves the prior checkpoint's `trained_stage_ids` coverage (it controls
-  Bayesian OOD residual damping: 558 prior stages + new stages → 572, keeping
-  `effective_residual_weight=0.75` on unseen stages). Legacy `objective="legacy"` is still available.
+- Score-weighted 3★ expert CE with **motif-mirrored logits** (`physics + delta + 2.2*motif`).
+- Weak CE (`0.20`) on cleared 1–2★ layouts.
+- **Unlikelihood loss** (`0.25`) on simulator-rejected layouts.
+- Mixed-label value loss `0.55 * (BCE(3★) + 2*MSE(score/130))` on all layouts, configurable via
+  `value_loss_weight`.
+- Within-stage pairwise logistic ranking (`0.20`) on `1.2*clear_prob + 0.03*pred_score`.
+- `value_lr_multiplier` for separate value-head learning rate, and `freeze_v2_hidden` for the
+  legacy-hidden ablation arm.
+- Warm-start fine-tuning preserves `trained_stage_ids` coverage (558 prior stages + new → 568), so
+  unseen-stage `effective_residual_weight` stays at 0.75.
+- `objective="legacy"` is still available.
 
-Fresh data came from two on-policy self-play rounds using `collect_predefined_selfplay_examples` on the
-13 training tutorial stages (settings in the report JSON). Round 1 added 20 unique layouts from 43
-generated; round 2 added 32 unique from 57 generated. They are appended to
-`records/placement_dataset.jsonl` (209 → 261 rows).
+Two on-policy self-play rounds using `collect_predefined_selfplay_examples` on the 13 training
+tutorial stages added 52 unique layouts (20 from 43 generated in round 1 seed 123; 32 from 57 in
+round 2 seed 456) to `records/placement_dataset.jsonl` (209 → 261 rows).
 
-### 3. Outside-model method: portfolio decode + canonical rerank
+### 3. Outside-model method
 
-- `PlacementModelManager.score_layout_detailed(...)` replays any `(stage, placements)` layout through
-  canonical candidate enumeration and scores it with canonical policy log-probability + value head
+- `score_layout_detailed(...)`: canonical replay + policy log-probability + value head ranking
   (`policy + 0.03*pred_score + 1.2*clear_prob`).
-- `PlacementModelManager.generate_portfolio_operator_placements(...)` generates candidates from
-  residual-scale arms `(1.0, 0.75, 1.30)` and reranks/deduplicates them with `score_layout_detailed`.
-  Existing `generate_beam_operator_placements` behaviour and latency are unchanged.
+- `generate_portfolio_operator_placements(...)`: candidate generation from residual-scale arms
+  `(1.0, 0.75, 1.30)`, dedup + canonical rerank. Existing beam search latency is unchanged.
 
-## Hold-out results
+## Evaluation protocol
 
-Protocol: 3 stage-disjoint test stages never used for final training or self-play
-(`tr_14`, `tr_s_1`, `tr_12`; 56 layouts, 118 expert steps). Validation stages
-(`tr_10`, `tr_11`; 22 layouts) were used for lr/epoch selection, then included in the final fit;
-test metrics below are untouched. Baseline is the warm-start checkpoint
-`origin/feat/upstream-decision-upgrade:records/placement_transformer.pt` loaded through the same
-v2-compatible loader (zero new adapters = old predictions).
+- **Larger holdout this pass:** 5 stage-disjoint untouched **test** stages
+  (`tr_14`, `tr_s_1`, `tr_12`, `tr_10`, `tr_11`) = 78 layouts, 40 3★, 138 expert steps.
+- **Validation** for model selection: 2 disjoint stages (`tr_05`, `tr_13`) = 33 layouts, 14 3★.
+- **Train:** remaining 11 stages = 150 layouts (includes the 52 fresh self-play layouts).
+- Test stages were untouched during training/selection/self-play. Baseline is the warm-start
+  `origin/feat/upstream-decision-upgrade` checkpoint loaded through the same v2-compatible loader
+  (zero new adapters = old predictions).
+- Beam simulation now uses the **Rust native `stonefish_sim`** kernel (built with
+  `maturin develop --release`; `is_native_sim_available() == True`), `dt=0.2`.
 
-Teacher-forced test metrics (`model.eval()` + `no_grad`):
+## Results
 
-| metric | baseline (origin decision) | v2 final | change |
+### Hold-out test (78 layouts, 5 stages)
+
+| metric | baseline (origin decision) | shipped v2-selected | change |
 |---|---:|---:|---:|
-| policy top-1 | 0.3644 | **0.3983** | +3.4 pp |
-| policy CE | 1.7262 | **1.6882** | −0.038 |
-| policy top-1 (motif logits) | **0.3305** | 0.2966 | −3.4 pp |
-| policy CE (motif logits) | 1.9303 | **1.9051** | −0.025 |
-| value AUC | **0.6797** | 0.6042 | −0.076 |
-| value Pearson | **0.3183** | 0.1545 | −0.164 |
-| value MAE | 47.83 | **45.43** | −2.40 |
-| value pairwise decision accuracy (`1.2c+0.03p`) | 0.6144 | **0.6866** | +7.2 pp |
-| mean predicted score (target avg ~76) | 62.51 | **64.23** | +1.72 |
+| policy top-1 | 0.3768 | **0.4348** | +5.8 pp |
+| policy CE | 1.6787 | **1.6506** | −0.028 |
+| policy top-1 (motif logits) | **0.3333** | 0.3188 | −1.5 pp |
+| policy CE (motif logits) | 1.8739 | **1.8423** | −0.032 |
+| value AUC | 0.6316 | **0.6625** | +3.1 pp |
+| value Pearson | **0.2431** | 0.1811 | −0.062 |
+| value MAE | 46.76 | **44.90** | −1.86 |
+| value pairwise decision acc | 0.5868 | **0.6612** | +7.4 pp |
+| mean predicted score | 59.51 | **67.67** | +8.16 |
 
-Beam simulation on the same 3 test stages (Python simulator fallback, `dt=0.2`, all returned beams
-simulated):
+Validation (33 layouts, used for selection, not trained): policy CE 1.6473 → 1.6082, value AUC
+0.9098 → 0.9699, Pearson 0.8034 → 0.850, MAE 34.00 → 37.20, pairwise acc 0.5112 → 0.5605.
 
-| method | n beams | cleared | 3★ | avg stars | leaks | ally deaths | avg sim score |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| baseline beam-1 | 3 | 2 | 2 | 2.00 | 1 | 3 | 84.2 |
-| v2 beam-1 | 3 | 2 | 2 | 2.00 | 1 | 3 | 82.1 |
-| baseline beam-4 | 12 | 9 | 9 | 2.25 | 3 | 8 | 90.9 |
-| **v2 beam-4** | 12 | **10** | **10** | **2.50** | **2** | **6** | **97.1** |
-| v2 portfolio-4 | 15 | 11 | 11 | 2.20 | 4 | 12 | 88.5 |
+### Ablation + calibration (trained on same 150-layout train split, eval on test78 / val33)
 
-Top-1 beam-4 on the three test stages: baseline 2/3 3★, v2 3/3 3★; portfolio-4 also 3/3 3★
-(portfolio returns a wider candidate set, so its candidate-average is not apples-to-apples; it did
-not improve top-1 over beam-4 here).
+Test metrics; val in parentheses:
+
+| arm | test top-1 | test CE | test AUC | test Pearson | test MAE | test pairwise |
+|---|---:|---:|---:|---:|---:|---:|
+| baseline init | 0.3768 | 1.6787 | 0.6316 | **0.2431** | 46.76 | 0.5868 |
+| **legacy hidden + sim_grounded** (shipped) | **0.4348** | **1.6506** | **0.6625** | 0.1811 | **44.90** | 0.6612 |
+| v2 hidden + legacy objective | 0.4058 | 1.6786 | 0.6474 | 0.1474 | 45.29 | 0.6446 |
+| v2 hidden + sim_grounded | 0.4058 | 1.6674 | 0.6592 | 0.1731 | 45.14 | 0.6550 |
+| v2 hidden + sim_grounded, value lr ×0.35 | 0.3841 | 1.6759 | 0.6487 | 0.1468 | 45.08 | 0.6550 |
+| v2 hidden + sim_grounded, value loss weight 1.1 | 0.4348 | 1.6812 | 0.6434 | 0.1354 | 45.24 | 0.6715 |
+
+Takeaways:
+- **Sim-grounding solves most of the problem**; v2 hidden architecture is neutral/negative on this
+  corpus and is frozen in the shipped checkpoint.
+- Value calibration attempts (`value_lr_multiplier=0.35`, `value_loss_weight=1.1`) did not beat the
+  validation-best arm; value Pearson remains below baseline while AUC/MAE/pairwise improve.
+
+### Beam simulation (5 test stages, native Rust kernel)
+
+| method | n beams | cleared | 3★ | avg stars | top-1 3★ | leaks | ally deaths | avg score |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| baseline beam-1 | 5 | 2 | 2 | 1.20 | 2/5 | 3 | 5 | 62.0 |
+| shipped beam-1 | 5 | 2 | 2 | 1.20 | 2/5 | 3 | 5 | 59.9 |
+| baseline beam-4 | 20 | 10 | 10 | 1.50 | 2/5 | 10 | 15 | 70.0 |
+| **shipped beam-4** | 20 | **12** | **12** | **1.80** | **3/5** | **8** | **12** | **78.4** |
+| shipped portfolio-4 | 22 | 12 | 12 | 1.64 | 3/5 | 10 | 16 | 73.8 |
+
+Portfolio widens the candidate set and preserves top-1 3★ (3/5), but its extra candidates include
+failures; no top-1 improvement over beam-4 in this run.
 
 ## Caveats
 
-- Test set is only 56 layouts / 3 stages; differences are small and not tested for significance.
-- The value metrics are mixed: MAE and the decision-relevant pairwise ranking improve, AUC/Pearson do
-  not. Value-head calibration remains the weakest part on these tutorial layouts.
-- Beam-1 on test is a tie; the beam-4 gain is 9→10 cleared/3★ and avg score 90.9→97.1 over 12 layouts.
-- The portfolio wrapper is optional; its gain is candidate diversity, not a verified top-1 win.
-- Native Rust simulator was unavailable in the training environment (`stonefish_sim` extension not
-  built); all training/evaluation simulations used the Python fallback.
-- Final checkpoint is trained on train+val stages after selection; val metrics in the report are
-  in-sample for the final checkpoint and should not be quoted as held-out.
+- Test set is 78 layouts / 5 stages; differences are modest and not significance-tested.
+- Value Pearson regressed while AUC/MAE/decision-pairwise improved; value discrimination remains the
+  weakest metric.
+- Beam-1 is a tie; beam-4 improves cleared/3★ 10→12 of 20 and avg score 70.0→78.4.
+- The v2 hidden stack is implemented and unit-tested but not active in the shipped checkpoint
+  (validation-selected arm); a larger human/sim corpus is needed to see if it earns its capacity.
+- Fresh self-play examples were generated with the Python simulator fallback before Rust was built;
+  final beam evaluations used the native Rust kernel.
+- Held-out test metrics were not used for model selection.
 
 ## Reproduce
 
 ```bash
-# 1) Install deps + sync pinned gamedata (if data/ is empty)
-python -m src.core.sync
+# 0) Optional native simulator build (much faster beam/self-play)
+export PATH="$HOME/.cargo/bin:$PATH"
+python -m pip install maturin
+cd rust/stonefish_sim && maturin develop --release && cd ../..
 
-# 2) Extract the warm-start checkpoint without merging the branch
+# 1) Extract warm-start checkpoint
 git show origin/feat/upstream-decision-upgrade:records/placement_transformer.pt > /tmp/placement_init.pt
 
-# 3) Train the final checkpoint (uses committed dataset incl. 52 fresh self-play layouts;
-#    test stages tr_14,tr_s_1,tr_12 are excluded)
+# 2) Reproduce the shipped selected checkpoint (train split = 150 layouts; val/test excluded)
 python tools/train_placement_v2.py \
   --init-checkpoint /tmp/placement_init.pt \
   --output records/placement_transformer.pt \
-  --epochs 8 --lr 5e-4 --batch-size 32 \
+  --freeze-v2-hidden --epochs 8 --lr 5e-4 --batch-size 32 \
+  --test-stages tr_14,tr_s_1,tr_12,tr_10,tr_11 --val-stages tr_05,tr_13 \
   --report artifacts/placement_v2_report.json
 
-# 4) Evaluate only
+# 3) Evaluate only
 python tools/train_placement_v2.py --eval-only \
   --init-checkpoint records/placement_transformer.pt
 ```
 
-Tests: `tests/test_placement_transformer_v2.py` covers I/O shape preservation, legacy 92-key
-checkpoint loading, new-module gradient updates, stage-coverage preservation, and portfolio beam
-legality/ranking. Existing placement tests remain green.
+Tests: `tests/test_placement_transformer_v2.py` covers I/O shapes, legacy 92-key checkpoint loading,
+v2-module gradients, stage-coverage preservation, frozen-adapters ablation, and portfolio beam
+legality/ranking. Existing placement + optimizer tests remain green.
