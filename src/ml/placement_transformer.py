@@ -1405,7 +1405,7 @@ class PlacementModelManager:
             ckpt = torch.load(self.model_path, map_location=self.device, weights_only=True)
             state_dict = ckpt["state_dict"]
             # Backward-compatible loader: legacy 92-key checkpoints load every matching
-            # (I/O + retained hidden) tensor and keep the new v2 residual adapters at zero.
+            # (I/O + hidden) tensor and keep the new compact v2.5 adapters at zero.
             model_sd = self.model.state_dict()
             compatible = {
                 k: v
@@ -1428,7 +1428,7 @@ class PlacementModelManager:
         torch.save(
             {
                 "state_dict": self.model.state_dict(),
-                "model_arch": "placement_v2",
+                "model_arch": "placement_v2_5",
                 "trained_examples": self.trained_examples,
                 "expert_examples": self.expert_examples,
                 "trained_stage_ids": sorted(self.trained_stage_ids),
