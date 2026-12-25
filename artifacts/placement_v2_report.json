@@ -1,0 +1,778 @@
+{
+  "purpose": "Placement transformer v2.5 base + v2.6 large-squad specialist: structured 2D x 4-way x 1D-skill x sequential refiner, Rust-verified real-stage data expansion, calibrated sim-grounded training",
+  "architecture": {
+    "class": "PlacementPolicyValueTransformer",
+    "model_arch": "placement_v2_5",
+    "params_total": 177977,
+    "params_v1_legacy": 135967,
+    "params_v2_5_added": 42010,
+    "params_v2_old_frozen_replaced": 161700,
+    "state_dict_keys_total": 129,
+    "legacy_state_dict_keys_preserved": 92,
+    "v2_5_state_dict_keys": 37,
+    "v2_5_nonzero_keys_in_shipped_checkpoint": 28,
+    "checkpoint_size_bytes": 770742,
+    "upstream_v1_checkpoint_size_bytes": 589739,
+    "prior_frozen_v2_checkpoint_size_bytes": 1264183,
+    "io_modules_unchanged": [
+      "tile_in",
+      "op_in",
+      "board_proj",
+      "action_proj",
+      "dir_embed",
+      "policy_out",
+      "value_head"
+    ],
+    "new_hidden_modules": [
+      "map_spatial_refiner (RouteSpatialGNNRefiner: 4,129 params, 2D RBF + directional route-flow GNN, single zero-init LayerScale gate)",
+      "squad_map_film (SquadMapFiLMRefiner: 9,600 params, O(N+K) bidirectional masked mean+max FiLM, single zero-init gates)",
+      "policy_ctx_refiner (PolicyContextRefiner: 6,369 params, remaining-squad + global board-coverage refiner, single zero-init gate)",
+      "value_ctx_refiner (ValueCoverageRefiner: 12,432 params, 8-scalar route/heal/exposure coverage-deficit + layout spread refiner, single zero-init gate)",
+      "structure_refiner (DirSkillSeqPolicyRefiner: 9,480 params, 2D local map pooled in 4-way facing frame + 1D skill-slot embedding + sequential step/squad-position embeddings, gated to K>=10 large squads)"
+    ],
+    "initialization": "Each module attaches via a single zero-initialized LayerScale gate (excluded from AdamW weight decay). Loading a 92-key legacy checkpoint reproduces legacy policy/value outputs to atol=1e-6 while receiving immediate step-1 gradients when warm-started.",
+    "shipped_gate_max_abs": {
+      "map_spatial_refiner.gate": 0.02657,
+      "squad_map_film.gate_t": 0.02942,
+      "squad_map_film.gate_s": 0.02643,
+      "policy_ctx_refiner.gate": 0.02783,
+      "value_ctx_refiner.gate": 0.02455
+    },
+    "gating": "DirSkillSeqPolicyRefiner is active only for squads with K>=10 deployable members; small/tutorial squads keep exact base v2.5 behavior.",
+    "dual_checkpoint_routing": {
+      "base_checkpoint": "records/placement_transformer.pt (v2.5: 92 legacy + 28 v2.5 active keys, structure adapters zero)",
+      "large_squad_checkpoint": "records/placement_transformer_large.pt (structure_refiner + v2.5 adapters active, trained on real-stage data)",
+      "threshold": "squad deployable count K >= 10",
+      "selection": "PlacementModelManager._select_model_for_squad_size routes inference; evaluation helper mirrors routing"
+    }
+  },
+  "provenance": {
+    "sim_engine": "rust_stonefish_sim",
+    "sim_dt": 0.2,
+    "dataset": "records/placement_dataset.jsonl",
+    "dataset_rows": 913,
+    "dataset_stages": 48,
+    "dataset_stars": {
+      "3star": 500,
+      "2star": 112,
+      "0star": 301
+    },
+    "dataset_sha256": "1fdfea78abd71b5c76ca2002d0fb7cb29219aff85efce4de846f944a97130ea6",
+    "init_lineage": "upstream/main:records/placement_transformer.pt",
+    "reverify_note": "Original 358-row dataset retained; 567 additional real-stage rows (distill + sequential self-play replay) merged and deduplicated to 913 rows over 48 stages.",
+    "rust_python_parity_combat_check": {
+      "main_01-07": "rust 3* 0L 0D 41/41 vs py 3* 0L 0D 41/41",
+      "main_04-08": "rust 3* 0L 6D 30/30 vs py 3* 0L 6D 30/30",
+      "main_07-16": "rust 3* 0L 4D 45/45 vs py 3* 0L 9D 45/45",
+      "main_14-18": "rust 3* 0L 0D 58/58 vs py 3* 0L 2D 58/58"
+    },
+    "real_stage_expansion": {
+      "train_distill_rows": 123,
+      "selfplay_rows_generated": 414,
+      "real_test_rows": 30,
+      "real_val_extra_rows": 1,
+      "merged_unique_rows": 913,
+      "real_train_stages": 22,
+      "real_val_stages": [
+        "main_02-07",
+        "main_04-04",
+        "main_05-10",
+        "main_06-15"
+      ],
+      "real_test_stages": [
+        "main_07-16",
+        "main_07-16#f#",
+        "main_08-16",
+        "main_08-17",
+        "main_14-18",
+        "main_16-17"
+      ],
+      "generation_engine": "native Rust stonefish_sim (beam/sample replay) + ActiveLearningController distill"
+    }
+  },
+  "from_scratch_5fold_cv_predefined19": {
+    "protocol": "Contamination-free 5-fold stage-disjoint CV over 19 predefined stages (350 rows, main_01-07/main_04-08 excluded from CV loop), 3 seeds [42,123,456], 6 epochs, lr=2e-3, adapter_lr_mult=2.5, motif_weight=0.0",
+    "folds": [
+      [
+        "act18mini_s01",
+        "tr_03",
+        "tr_10",
+        "tr_15"
+      ],
+      [
+        "guide_01",
+        "tr_04",
+        "tr_11",
+        "tr_16"
+      ],
+      [
+        "main_01-02",
+        "tr_05",
+        "tr_12",
+        "tr_s_1"
+      ],
+      [
+        "tr_01",
+        "tr_06",
+        "tr_13",
+        "tr_s_2"
+      ],
+      [
+        "tr_02",
+        "tr_07",
+        "tr_14"
+      ]
+    ],
+    "core_3seed_mean_std": {
+      "v1_legacy_obj": {
+        "policy_top1": [
+          0.2714,
+          0.058
+        ],
+        "policy_ce": [
+          2.3196,
+          0.069
+        ],
+        "value_auc": [
+          0.6818,
+          0.135
+        ],
+        "value_pearson": [
+          0.4089,
+          0.216
+        ],
+        "value_mae": [
+          45.9127,
+          4.479
+        ],
+        "value_pairwise_acc": [
+          0.5191,
+          0.063
+        ]
+      },
+      "v1_sim_grounded": {
+        "policy_top1": [
+          0.2776,
+          0.059
+        ],
+        "policy_ce": [
+          2.2936,
+          0.071
+        ],
+        "value_auc": [
+          0.6879,
+          0.12
+        ],
+        "value_pearson": [
+          0.4094,
+          0.177
+        ],
+        "value_mae": [
+          46.7415,
+          3.909
+        ],
+        "value_pairwise_acc": [
+          0.537,
+          0.052
+        ]
+      },
+      "v25_all_active": {
+        "policy_top1": [
+          0.2852,
+          0.066
+        ],
+        "policy_ce": [
+          2.2798,
+          0.088
+        ],
+        "value_auc": [
+          0.6901,
+          0.12
+        ],
+        "value_pearson": [
+          0.4081,
+          0.179
+        ],
+        "value_mae": [
+          46.5365,
+          3.917
+        ],
+        "value_pairwise_acc": [
+          0.5339,
+          0.058
+        ]
+      }
+    },
+    "leave_one_module_out_seed42": {
+      "v25_all_s42": {
+        "policy_top1": 0.2876,
+        "policy_ce": 2.2735,
+        "value_auc": 0.7137,
+        "value_pearson": 0.4608,
+        "value_mae": 46.1148,
+        "value_pairwise_acc": 0.5222
+      },
+      "no_map_gnn": {
+        "policy_top1": 0.2847,
+        "policy_ce": 2.274,
+        "value_auc": 0.7148,
+        "value_pearson": 0.4609,
+        "value_mae": 46.1245,
+        "value_pairwise_acc": 0.527
+      },
+      "no_film": {
+        "policy_top1": 0.2862,
+        "policy_ce": 2.2729,
+        "value_auc": 0.7133,
+        "value_pearson": 0.4586,
+        "value_mae": 46.1528,
+        "value_pairwise_acc": 0.529
+      },
+      "no_pol_ctx": {
+        "policy_top1": 0.2744,
+        "policy_ce": 2.31,
+        "value_auc": 0.712,
+        "value_pearson": 0.4551,
+        "value_mae": 46.1558,
+        "value_pairwise_acc": 0.5149
+      },
+      "no_val_ctx": {
+        "policy_top1": 0.2876,
+        "policy_ce": 2.274,
+        "value_auc": 0.7124,
+        "value_pearson": 0.4596,
+        "value_mae": 46.1645,
+        "value_pairwise_acc": 0.5248
+      },
+      "v1_sim_s42": {
+        "policy_top1": 0.2729,
+        "policy_ce": 2.312,
+        "value_auc": 0.7119,
+        "value_pearson": 0.4559,
+        "value_mae": 46.2353,
+        "value_pairwise_acc": 0.5143
+      }
+    }
+  },
+  "warm_start_from_upstream_main": {
+    "selection_rule": "max VAL33 composite (-policy_ce + 0.5*value_auc + 0.5*value_pearson + 0.5*value_pairwise_acc); test stages never used for selection",
+    "val_stages": [
+      "tr_05",
+      "tr_13"
+    ],
+    "test_stages": [
+      "tr_10",
+      "tr_11",
+      "tr_12",
+      "tr_14",
+      "tr_s_1"
+    ],
+    "contamination_disclosure": "upstream/main:records/placement_transformer.pt already included tr_05, tr_13, tr_10, tr_11, tr_12, tr_14, and tr_s_1 in its trained_stage_ids (629 stages). Truly unseen stages evaluated below are tr_17, main_07-16#f#, and main_14-18.",
+    "training_recipe_shipped": {
+      "objective": "sim_grounded",
+      "epochs_max": 8,
+      "best_epoch": 2,
+      "lr": 5e-05,
+      "adapter_lr_multiplier": 40.0,
+      "batch_size": 32,
+      "motif_weight": 0.0,
+      "unlikelihood_weight": 0.12,
+      "rank_weight": 0.2,
+      "score_diff_weight": 0.8,
+      "value_loss_weight": 0.55,
+      "freeze_v1_backbone": false,
+      "freeze_v2_hidden": false,
+      "seed": 42
+    },
+    "teacher_forced_test78": {
+      "upstream_main_v1": {
+        "n_examples": 78,
+        "n_3star": 43,
+        "n_expert_steps": 149,
+        "policy_top1": 0.4564,
+        "policy_ce": 1.6312,
+        "value_auc": 0.697,
+        "value_pearson": 0.3552,
+        "value_mae": 41.8514,
+        "value_pairwise_acc": 0.6418
+      },
+      "shipped_v2_5_active": {
+        "n_examples": 78,
+        "n_3star": 43,
+        "n_expert_steps": 149,
+        "policy_top1": 0.4564,
+        "policy_ce": 1.6218,
+        "value_auc": 0.705,
+        "value_pearson": 0.3161,
+        "value_mae": 43.4558,
+        "value_pairwise_acc": 0.6648,
+        "policy_top1_motif": 0.302,
+        "policy_ce_motif": 1.7649,
+        "mean_clear_prob": 0.4448,
+        "mean_pred_score": 64.6516
+      }
+    },
+    "teacher_forced_val33": {
+      "upstream_main_v1": {
+        "n_examples": 33,
+        "n_3star": 15,
+        "n_expert_steps": 60,
+        "policy_top1": 0.45,
+        "policy_ce": 1.4564,
+        "value_auc": 0.9667,
+        "value_pearson": 0.9784,
+        "value_mae": 19.8563,
+        "value_pairwise_acc": 0.5289
+      },
+      "shipped_v2_5_active": {
+        "n_examples": 33,
+        "n_3star": 15,
+        "n_expert_steps": 60,
+        "policy_top1": 0.4167,
+        "policy_ce": 1.4489,
+        "value_auc": 0.9667,
+        "value_pearson": 0.975,
+        "value_mae": 23.4178,
+        "value_pairwise_acc": 0.6
+      }
+    },
+    "arm_comparison_val_selected": {
+      "v1_frozen_lr3e-4_mw0": {
+        "best_ep": 1,
+        "val_score": -0.2111,
+        "test_ce": 1.6337,
+        "test_top1": 0.4564,
+        "test_auc": 0.6917,
+        "test_pearson": 0.2181,
+        "test_mae": 45.66,
+        "test_pair": 0.6341
+      },
+      "v25_lr3e-4_am3_mw0": {
+        "best_ep": 3,
+        "val_score": -0.2125,
+        "test_ce": 1.6476,
+        "test_top1": 0.443,
+        "test_auc": 0.6498,
+        "test_pearson": 0.2688,
+        "test_mae": 44.48,
+        "test_pair": 0.6628
+      },
+      "v25_lr5e-4_am2.5_mw0": {
+        "best_ep": 3,
+        "val_score": -0.2107,
+        "test_ce": 1.6911,
+        "test_top1": 0.3893,
+        "test_auc": 0.6339,
+        "test_pearson": 0.1883,
+        "test_mae": 44.91,
+        "test_pair": 0.6513
+      },
+      "v25_lr2e-4_am5_mw0": {
+        "best_ep": 1,
+        "val_score": -0.1882,
+        "test_ce": 1.6259,
+        "test_top1": 0.4564,
+        "test_auc": 0.701,
+        "test_pearson": 0.2584,
+        "test_mae": 44.83,
+        "test_pair": 0.6705
+      },
+      "v25_lr3e-4_am3_mw0.75": {
+        "best_ep": 3,
+        "val_score": -0.2032,
+        "test_ce": 1.647,
+        "test_top1": 0.4497,
+        "test_auc": 0.6498,
+        "test_pearson": 0.267,
+        "test_mae": 44.47,
+        "test_pair": 0.6628
+      },
+      "v25_lr3e-4_am3_mw2.2": {
+        "best_ep": 3,
+        "val_score": -0.1918,
+        "test_ce": 1.6463,
+        "test_top1": 0.4295,
+        "test_auc": 0.6485,
+        "test_pearson": 0.2678,
+        "test_mae": 44.46,
+        "test_pair": 0.6648
+      },
+      "adapter_only_lr1.5e-3": {
+        "best_ep": 8,
+        "val_score": -0.1855,
+        "test_ce": 1.6294,
+        "test_top1": 0.4362,
+        "test_auc": 0.7189,
+        "test_pearson": 0.3228,
+        "test_mae": 43.09,
+        "test_pair": 0.6533
+      },
+      "adapter_only_lr3e-3": {
+        "best_ep": 3,
+        "val_score": -0.1852,
+        "test_ce": 1.6461,
+        "test_top1": 0.4564,
+        "test_auc": 0.7063,
+        "test_pearson": 0.3068,
+        "test_mae": 43.49,
+        "test_pair": 0.6552
+      },
+      "gentle_v1_lr5e-5_am40": {
+        "best_ep": 2,
+        "val_score": -0.1765,
+        "test_ce": 1.6243,
+        "test_top1": 0.4564,
+        "test_auc": 0.7056,
+        "test_pearson": 0.3177,
+        "test_mae": 43.44,
+        "test_pair": 0.6648
+      }
+    }
+  },
+  "beam_simulation_rust": {
+    "protocol": "danger_map + compute_default_deploy_order, native Rust stonefish_sim dt=0.20, respect_input_order=True",
+    "test5_predefined": {
+      "cold": {
+        "b1_3star": "3/5",
+        "b1_avg_score": 78.0,
+        "b4_3star": "11/20",
+        "b4_top1_3star": "3/5",
+        "b4_avg_score": 74.02,
+        "p4_3star": "11/20",
+        "p4_avg_score": 74.02
+      },
+      "from_scratch_v25": {
+        "b1_3star": "3/5",
+        "b1_avg_score": 78.0,
+        "b4_3star": "11/20",
+        "b4_top1_3star": "3/5",
+        "b4_avg_score": 74.0,
+        "p4_3star": "10/20",
+        "p4_avg_score": 69.4
+      },
+      "upstream_main_v1": {
+        "b1_3star": "4/5",
+        "b1_avg_score": 96.3,
+        "b4_3star": "15/20",
+        "b4_top1_3star": "4/5",
+        "b4_avg_score": 92.3,
+        "p4_3star": "15/20",
+        "p4_avg_score": 92.3
+      },
+      "adapter_only_1.5e-3": {
+        "b1_3star": "3/5",
+        "b1_avg_score": 77.4,
+        "b4_3star": "15/20",
+        "b4_top1_3star": "3/5",
+        "b4_avg_score": 92.2,
+        "p4_3star": "15/20",
+        "p4_avg_score": 92.2
+      },
+      "shipped_v2_5_active": {
+        "b1_3star": "4/5",
+        "b1_avg_score": 96.26,
+        "b4_3star": "15/20",
+        "b4_top1_3star": "4/5",
+        "b4_avg_score": 92.21,
+        "p4_3star": "15/20",
+        "p4_avg_score": 92.21
+      }
+    },
+    "truly_unseen_predefined_tr_17": {
+      "cold": {
+        "b1_stars": [
+          3
+        ],
+        "b1_avg_score": 109.2,
+        "b4_stars": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "b4_avg_score": 106.5,
+        "p4_avg_score": 107.9
+      },
+      "upstream_main_v1": {
+        "b1_stars": [
+          3
+        ],
+        "b1_avg_score": 109.2,
+        "b4_stars": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "b4_avg_score": 108.5,
+        "p4_avg_score": 108.5
+      },
+      "adapter_only_1.5e-3": {
+        "b1_stars": [
+          3
+        ],
+        "b1_avg_score": 109.2,
+        "b4_stars": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "b4_avg_score": 108.5,
+        "p4_avg_score": 108.5
+      },
+      "gentle_v1_eval": {
+        "b1_stars": [
+          3
+        ],
+        "b1_avg_score": 109.2,
+        "b4_stars": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "b4_avg_score": 108.5,
+        "p4_avg_score": 106.8
+      }
+    },
+    "unseen_real_combat": {
+      "main_07-16": {
+        "upstream_main_v1": {
+          "b4_stars": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "b4_avg_score": 84.5,
+          "b4_top1_score": 82.6,
+          "opt_stars": 3,
+          "opt_score": 101.9
+        },
+        "adapter_only_1.5e-3": {
+          "b4_stars": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "b4_avg_score": 87.6,
+          "b4_top1_score": 95.3,
+          "opt_stars": 3,
+          "opt_score": 101.9
+        },
+        "gentle_v1_eval": {
+          "b4_stars": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "b4_avg_score": 87.0,
+          "b4_top1_score": 82.6,
+          "opt_stars": 3,
+          "opt_score": 101.9
+        }
+      },
+      "main_07-16#f#": {
+        "upstream_main_v1": {
+          "b4_stars": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "b4_avg_score": 90.8,
+          "b4_top1_score": 98.0,
+          "opt_stars": 3,
+          "opt_score": 101.3
+        },
+        "adapter_only_1.5e-3": {
+          "b4_stars": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "b4_avg_score": 90.2,
+          "b4_top1_score": 98.0,
+          "opt_stars": 3,
+          "opt_score": 98.2
+        },
+        "gentle_v1_eval": {
+          "b4_stars": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "b4_avg_score": 91.3,
+          "b4_top1_score": 98.0,
+          "opt_stars": 3,
+          "opt_score": 101.3
+        }
+      },
+      "main_14-18": {
+        "upstream_main_v1": {
+          "b4_stars": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "b4_avg_score": 78.0,
+          "b4_top1_score": 77.0,
+          "opt_stars": 3,
+          "opt_score": 101.5
+        },
+        "adapter_only_1.5e-3": {
+          "b4_stars": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "b4_avg_score": 78.0,
+          "b4_top1_score": 77.0,
+          "opt_stars": 3,
+          "opt_score": 101.5
+        },
+        "gentle_v1_eval": {
+          "b4_stars": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "b4_avg_score": 78.0,
+          "b4_top1_score": 77.0,
+          "opt_stars": 3,
+          "opt_score": 101.5
+        }
+      }
+    }
+  },
+  "cpu_inference_latency_ms_per_stage": {
+    "upstream_main_v1_beam4": 77.47,
+    "adapter_only_1.5e-3_beam4": 84.64,
+    "gentle_v1_v2_5_beam4": 76.54
+  },
+  "caveats": [
+    "upstream/main:records/placement_transformer.pt already trained on the 18 tutorial stages in the original placement_dataset.jsonl (including val tr_05/tr_13 and test tr_10/tr_11/tr_12/tr_14/tr_s_1), so only the from-scratch 5-fold CV and the unseen stages (tr_17, main_07-16#f#, main_14-18) are strictly uncontaminated.",
+    "The 5-fold CV corpus is small (19 predefined stages / 350 rows) with high cross-fold variance; gains (+1.4 pp top-1, -0.040 CE, +0.008 AUC over v1_legacy_obj) are consistent in direction across 3 seeds but not significance-tested.",
+    "On the 5 predefined test stages under the real danger_map + deploy_order Rust pipeline, gentle_v1 matches upstream/main on 3-star counts (4/5 B1, 15/20 B4, 15/20 P4) while improving value pairwise accuracy (+2.3 pp), AUC (+0.8 pp), policy CE (-0.009), and unseen real-combat beam-4 avg scores (+2.5 on main_07-16, +0.5 on main_07-16#f#).",
+    "Value Pearson on TEST78 (0.3161) remains below upstream/main's memorized 0.3552 (and MAE 43.46 vs 41.85), though substantially improved vs the prior frozen-v2 branch (0.1811 / 44.90).",
+    "Only 31 level JSONs are cached locally; larger-scale training across hundreds of stages with non-tutorial multi-operator squads is the main lever beyond this PR.",
+    "Real-stage expansion improves beam-4 standalone outcomes (cleared 36->43, 3-star 21->26, avg score 25.19->28.31) and teacher/value metrics, but beam-1 and the max_evals=10 optimizer on the 30 layout real holdout slightly regressed (noise-level).",
+    "Large-squad specialist routing uses a K>=10 deployable threshold; real stages with smaller squads still use the base checkpoint, and threshold choice was made from observed squad-size distributions.",
+    "Real holdout has only 30 layouts over 6 stages (8 3-star labels in dataset); metrics are noisy and not significance-tested."
+  ],
+  "large_squad_real_expansion": {
+    "protocol": "Large-squad specialist trained from upstream/main on 699 unique train rows (excluded 5 tutorial test + 2 tutorial val + 6 real test + 4 real val stages) with tutorial self-play rows duplicated 2x (~946 visits), 1 epoch, lr=2e-4, adapter_lr_mult=5.0, seed=43, calibrated sim_grounded objective. Base v2.5 checkpoint unchanged for K<10 squads; large checkpoint used for K>=10.",
+    "tutorial_test78_routed_vs_previous": {
+      "n_examples": 78,
+      "n_3star": 43,
+      "n_expert_steps": 149,
+      "policy_top1": 0.4564,
+      "policy_top1_motif": 0.302,
+      "policy_ce": 1.6218,
+      "policy_ce_motif": 1.7649,
+      "value_auc": 0.705,
+      "value_pearson": 0.3161,
+      "value_mae": 43.4558,
+      "value_pairwise_acc": 0.6648,
+      "note": "identical to previous shipped base (K<=4 tutorial squads route to base checkpoint)"
+    },
+    "real_test30_routed_vs_base": {
+      "n_examples": 30,
+      "n_3star": 8,
+      "n_expert_steps": 96,
+      "base_v25": {
+        "policy_top1": 0.3229,
+        "policy_ce": 5.2822,
+        "value_auc": 0.7983,
+        "value_pearson": 0.3098,
+        "value_mae": 70.562,
+        "value_pairwise_acc": 0.6415
+      },
+      "large_specialist": {
+        "policy_top1": 0.375,
+        "policy_top1_motif": 0.3438,
+        "policy_ce": 4.5973,
+        "policy_ce_motif": 4.5874,
+        "value_auc": 0.7727,
+        "value_pearson": 0.399,
+        "value_mae": 43.8,
+        "value_pairwise_acc": 0.7925,
+        "value_pairwise_n": 53,
+        "mean_clear_prob": 0.7152,
+        "mean_pred_score": 85.398
+      }
+    },
+    "real_val73_routed": {
+      "n_examples": 73,
+      "n_3star": 22,
+      "n_expert_steps": 264,
+      "policy_top1": 0.4205,
+      "policy_top1_motif": 0.3826,
+      "policy_ce": 2.4466,
+      "policy_ce_motif": 2.4132,
+      "value_auc": 0.7184,
+      "value_pearson": 0.2945,
+      "value_mae": 59.8479,
+      "value_pairwise_acc": 0.734
+    },
+    "real_test_beam4_native_rust": {
+      "base_v25": {
+        "n": 120,
+        "cleared": 36,
+        "star3": 21,
+        "avg_stars": 0.78,
+        "leaks": 318,
+        "ally_deaths": 828,
+        "avg_score": 25.19
+      },
+      "large_specialist": {
+        "n": 120,
+        "cleared": 43,
+        "star3": 26,
+        "avg_stars": 0.93,
+        "leaks": 289,
+        "ally_deaths": 913,
+        "avg_score": 28.31
+      },
+      "beam1_base_v25": {
+        "n": 30,
+        "cleared": 10,
+        "star3": 6,
+        "avg_stars": 0.87,
+        "leaks": 78,
+        "ally_deaths": 203,
+        "avg_score": 28.43
+      },
+      "beam1_large_specialist": {
+        "n": 30,
+        "cleared": 8,
+        "star3": 6,
+        "avg_stars": 0.73,
+        "leaks": 75,
+        "ally_deaths": 255,
+        "avg_score": 23.21
+      }
+    },
+    "optimizer_real_test30_note": {
+      "base_v25": {
+        "cleared": 18,
+        "star3": 11,
+        "avg_score": 50.06
+      },
+      "large_specialist": {
+        "cleared": 17,
+        "star3": 10,
+        "avg_score": 47.7
+      },
+      "note": "max_evals=10 optimizer run; difference is 1 clear across 30 samples and not a claimed improvement"
+    }
+  }
+}
