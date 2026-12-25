@@ -83,6 +83,7 @@ V2_HIDDEN_PARAM_PREFIXES: tuple[str, ...] = (
     "squad_map_film.",
     "policy_ctx_refiner.",
     "value_ctx_refiner.",
+    "structure_refiner.",
 )
 
 
@@ -1093,15 +1094,133 @@ class ValueCoverageRefiner(nn.Module):
         return base + self.gate * delta
 
 
+class DirSkillSeqPolicyRefiner(nn.Module):
+    """Structure-aware hidden refiner: 2D local map x 4-way facing + 1D skill + sequential step."""
+
+    def __init__(self, d_model: int, dropout: float = 0.10, rank: int = 16, bottleneck: int = 32) -> None:
+        super().__init__()
+        r = max(8, min(d_model, int(rank)))
+        b = max(16, min(d_model, int(bottleneck)))
+        self.d_model = d_model
+        self.rank = r
+        self.skill_embed = nn.Embedding(4, d_model)
+        self.skill_gate = nn.Parameter(torch.zeros(d_model))
+        self.seq_embed = nn.Embedding(16, d_model)
+        self.seq_gate = nn.Parameter(torch.zeros(d_model))
+        self.local_down = nn.Linear(d_model, r, bias=False)
+        in_dim = d_model + 6 * 4 + r * 4 + d_model
+        self.norm = RMSNorm(in_dim)
+        self.fc1 = nn.Linear(in_dim, b, bias=False)
+        self.drop = nn.Dropout(dropout)
+        self.fc2 = nn.Linear(b, d_model, bias=False)
+        self.gate = nn.Parameter(torch.zeros(d_model))
+
+    def attach_squad_context(
+        self,
+        h_squad: torch.Tensor,
+        skill_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Inject 1D skill-slot and sequential squad-position embeddings (large-squad gate).
+
+        Only active for squads with K >= 10 deployable members so tutorial/small-squad
+        behavior remains exactly the legacy model when the adapter is trained on
+        multi-operator real stages.
+        """
+        k_len = h_squad.shape[0] if h_squad.dim() == 2 else h_squad.shape[1]
+        if k_len < 10:
+            return h_squad
+        if h_squad.dim() == 2:
+            k = h_squad.shape[0]
+            pos = torch.arange(k, device=h_squad.device).clamp(max=15)
+            h = h_squad + self.seq_gate.view(1, -1) * self.seq_embed(pos)
+            if skill_ids is not None:
+                s = skill_ids.long().clamp(0, 3)
+                h = h + self.skill_gate.view(1, -1) * self.skill_embed(s)
+            return h
+        bsz, k, _ = h_squad.shape
+        pos = torch.arange(k, device=h_squad.device).clamp(max=15).unsqueeze(0).expand(bsz, k)
+        h = h_squad + self.seq_gate.view(1, 1, -1) * self.seq_embed(pos)
+        if skill_ids is not None:
+            s = skill_ids.long().clamp(0, 3)
+            if s.dim() == 1:
+                s = s.unsqueeze(0).expand(bsz, -1)
+            h = h + self.skill_gate.view(1, 1, -1) * self.skill_embed(s)
+        return h
+
+    def refine(
+        self,
+        refined_h: torch.Tensor,  # (C, D)
+        h_dyn: torch.Tensor,  # (N, D)
+        board_state: torch.Tensor,  # (N, 6)
+        cand_tile_indices: torch.Tensor,  # (C,)
+        cand_dirs: torch.Tensor,  # (C,)
+        tile_coords: torch.Tensor | None = None,  # (N, 2) row,col
+        op_idx: int | None = None,
+        squad_len: int | None = None,
+    ) -> torch.Tensor:
+        if squad_len is None or squad_len < 10:
+            return refined_h
+        n_cand, d_model = refined_h.shape
+        dev = refined_h.device
+        local_dim = 6 * 4 + self.rank * 4
+        if tile_coords is not None and tile_coords.numel() >= h_dyn.shape[0] * 2:
+            coords = tile_coords.long().to(dev)
+            while coords.dim() > 2:
+                coords = coords[0]
+            if coords.shape[0] != h_dyn.shape[0]:
+                coords = coords[: h_dyn.shape[0]]
+            if coords.shape[0] == h_dyn.shape[0]:
+                c_rc = coords[cand_tile_indices.long()].float()
+                all_rc = coords.float()
+                dr = all_rc[:, 0].unsqueeze(0) - c_rc[:, 0].unsqueeze(1)  # (C, N) row
+                dc = all_rc[:, 1].unsqueeze(0) - c_rc[:, 1].unsqueeze(1)  # (C, N) col
+                dirs = cand_dirs.long().clamp(0, 3)
+                dx_tab = refined_h.new_tensor([1.0, 0.0, -1.0, 0.0])
+                dy_tab = refined_h.new_tensor([0.0, 1.0, 0.0, -1.0])
+                fx = dx_tab[dirs].unsqueeze(1)
+                fy = dy_tab[dirs].unsqueeze(1)
+                forward = dc * fx + dr * fy
+                lateral = -dc * fy + dr * fx
+                masks = [
+                    (forward.abs() <= 1.0) & (lateral.abs() <= 1.0),
+                    (forward >= 1.0) & (forward <= 2.0) & (lateral.abs() <= 1.0),
+                    (forward <= -1.0) & (forward >= -2.0) & (lateral.abs() <= 1.0),
+                    (lateral.abs() >= 1.0) & (lateral.abs() <= 2.0) & (forward.abs() <= 1.0),
+                ]
+                bs = board_state.float()
+                board_pools = []
+                hd_r = self.local_down(h_dyn)
+                h_pools = []
+                for m in masks:
+                    mf = m.to(refined_h.dtype)
+                    den = mf.sum(dim=1, keepdim=True).clamp_min(1.0)
+                    board_pools.append(torch.matmul(mf, bs) / den)
+                    h_pools.append(torch.matmul(mf, hd_r) / den)
+                local_vec = torch.cat(board_pools + h_pools, dim=-1)
+            else:
+                local_vec = refined_h.new_zeros((n_cand, local_dim))
+        else:
+            local_vec = refined_h.new_zeros((n_cand, local_dim))
+        if op_idx is not None:
+            sidx = max(0, min(15, int(op_idx)))
+            seq_ctx = self.seq_embed(torch.tensor(sidx, device=dev)).unsqueeze(0).expand(n_cand, -1)
+        else:
+            seq_ctx = refined_h.new_zeros((n_cand, d_model))
+        feat = torch.cat([refined_h, local_vec, seq_ctx], dim=-1)
+        delta = self.fc2(self.drop(F.silu(self.fc1(self.norm(feat)))))
+        return refined_h + self.gate.view(1, -1) * delta
+
+
 class PlacementPolicyValueTransformer(nn.Module):
-    """Physics-Anchored Placement Policy & Value Transformer with v2 hidden stack.
+    """Physics-Anchored Placement Policy & Value Transformer with hidden-only refiners.
 
     Input/output modules (`tile_in`, `op_in`, `board_proj`, `action_proj`, `dir_embed`,
     `policy_out`, `value_head`) keep the exact legacy names and shapes. New hidden-only
-    modules implement the spatial grid CNN, lane tokens, richer map layers, squad<->map
-    conditioning, joint unit x tile compatibility, and value-context refinement. Their
-    output projections are zero-initialized, so loading a legacy checkpoint reproduces
-    its initial predictions exactly while training can grow the new capacity.
+    modules implement spatial/route GNN refinement, squad<->map FiLM conditioning,
+    policy/value context refiners, and a 2D-local x 4-way facing + 1D skill + sequential
+    step refiner. All attach through zero-initialized LayerScale gates, so loading a
+    legacy checkpoint reproduces its initial predictions exactly while training can
+    grow the new capacity.
     """
 
     def __init__(
@@ -1197,6 +1316,7 @@ class PlacementPolicyValueTransformer(nn.Module):
         self.squad_map_film = SquadMapFiLMRefiner(d_model)
         self.policy_ctx_refiner = PolicyContextRefiner(d_model, dropout=dropout)
         self.value_ctx_refiner = ValueCoverageRefiner(d_model, dropout=dropout)
+        self.structure_refiner = DirSkillSeqPolicyRefiner(d_model, dropout=dropout)
 
     def _compute_rel_bias(self, tile_coords: torch.Tensor) -> torch.Tensor:
         """Compute `(B, H, N, N)` 2D relative geometric attention bias."""
@@ -1257,9 +1377,11 @@ class PlacementPolicyValueTransformer(nn.Module):
         self,
         op_feats: torch.Tensor,  # (B, K, OP_FEAT_DIM)
         op_mask: torch.Tensor | None = None,  # (B, K) bool True=pad
+        skill_ids: torch.Tensor | None = None,  # (K,) or (B, K), 0..3
     ) -> torch.Tensor:
         h = self.op_in(op_feats)
-        return self.squad_encoder(h, src_key_padding_mask=op_mask)
+        h = self.squad_encoder(h, src_key_padding_mask=op_mask)
+        return self.structure_refiner.attach_squad_context(h, skill_ids=skill_ids)
 
     def fuse_squad_map(
         self,
@@ -1294,7 +1416,7 @@ class PlacementPolicyValueTransformer(nn.Module):
         grid_global: torch.Tensor | None = None,  # kept for caller compatibility
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute `(logits[C], delta[C])` for all legal `(tile, dir)` actions of operator `k`."""
-        del tile_coords, grid_global
+        del grid_global
         h_dyn = self.tile_dyn_norm(h_tile + self.board_proj(board_state))  # (N, D)
         q = h_op_k.view(1, 1, -1)
         kv = h_dyn.unsqueeze(0)
@@ -1309,6 +1431,16 @@ class PlacementPolicyValueTransformer(nn.Module):
         fused = torch.cat([h_c, q_exp, h_c * q_exp, act_emb], dim=-1)  # (C, 4D)
         legacy_h = self.policy_mlp(fused)  # (C, D)
         refined_h = self.policy_ctx_refiner(legacy_h, h_c, h_dyn, board_state, h_squad_all, op_idx)
+        refined_h = self.structure_refiner.refine(
+            refined_h,
+            h_dyn,
+            board_state,
+            cand_tile_indices,
+            cand_dirs,
+            tile_coords=tile_coords,
+            op_idx=op_idx,
+            squad_len=int(h_squad_all.shape[0]) if h_squad_all is not None else None,
+        )
         raw_delta = self.policy_out(refined_h).squeeze(-1)  # (C,)
         delta = torch.tanh(raw_delta) * MAX_RESIDUAL_DELTA
         logits = cand_physics_priors + delta
@@ -1365,10 +1497,16 @@ class PlacementPolicyValueTransformer(nn.Module):
 class PlacementModelManager:
     """Manages checkpoint persistence, Beam Search inference, Value scoring, and distillation training."""
 
-    def __init__(self, model_path: Path = PLACEMENT_MODEL_FILE):
+    def __init__(self, model_path: Path = PLACEMENT_MODEL_FILE, large_model_path: Path | None = None):
         self.model_path = Path(model_path)
+        self.large_model_path: Path | None = (
+            Path(large_model_path)
+            if large_model_path is not None
+            else self.model_path.with_name(self.model_path.stem + "_large" + self.model_path.suffix)
+        )
         self.device = torch.device("cpu")
         self.model = PlacementPolicyValueTransformer().to(self.device)
+        self.large_model: PlacementPolicyValueTransformer | None = None
         self.trained_examples: int = 0
         self.expert_examples: int = 0
         self.trained_stage_ids: set[str] = set()
@@ -1419,6 +1557,26 @@ class PlacementModelManager:
             self.last_loss = float(ckpt.get("last_loss", 0.0))
             self.last_top1_acc = float(ckpt.get("last_top1_acc", 0.0))
             self.model.eval()
+            self.large_model = None
+            if (
+                self.large_model_path is not None
+                and self.large_model_path.exists()
+                and self.large_model_path.resolve() != self.model_path.resolve()
+            ):
+                try:
+                    ck_large = torch.load(self.large_model_path, map_location=self.device, weights_only=True)
+                    lm = PlacementPolicyValueTransformer().to(self.device)
+                    lm_sd = lm.state_dict()
+                    l_ck = ck_large.get("state_dict", ck_large)
+                    l_compat = {
+                        k: v for k, v in l_ck.items()
+                        if k in lm_sd and tuple(lm_sd[k].shape) == tuple(v.shape)
+                    }
+                    lm.load_state_dict(l_compat, strict=False)
+                    lm.eval()
+                    self.large_model = lm
+                except Exception:
+                    self.large_model = None
             return True
         except Exception:
             return False
@@ -1440,6 +1598,7 @@ class PlacementModelManager:
 
     def reset_to_physics_prior(self) -> None:
         self.model = PlacementPolicyValueTransformer().to(self.device)
+        self.large_model = None
         self.trained_examples = 0
         self.expert_examples = 0
         self.trained_stage_ids = set()
@@ -1447,6 +1606,14 @@ class PlacementModelManager:
         self.last_top1_acc = 0.0
         if self.model_path.exists():
             self.model_path.unlink(missing_ok=True)
+        if self.large_model_path is not None and self.large_model_path.exists():
+            self.large_model_path.unlink(missing_ok=True)
+
+    def _select_model_for_squad_size(self, squad_size: int) -> PlacementPolicyValueTransformer:
+        """Route large-squad (K >= 10) real-stage formations to the domain specialist checkpoint."""
+        if self.large_model is not None and squad_size >= 10:
+            return self.large_model
+        return self.model
 
     @torch.no_grad()
     def _encode_stage_and_squad(
@@ -1454,21 +1621,25 @@ class PlacementModelManager:
         map_ctx: StagePlacementMapContext,
         ordered_members: Sequence[RecommendedSquadMember],
     ) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor], torch.Tensor]:
-        self.model.eval()
+        model = self._select_model_for_squad_size(len(ordered_members))
+        model.eval()
         tf = torch.from_numpy(map_ctx.tile_features[None, :, :]).to(self.device)
         tcn = torch.from_numpy(map_ctx.tile_coords_norm[None, :, :]).to(self.device)
         tc = torch.from_numpy(map_ctx.tile_coords[None, :, :]).to(self.device)
-        h_tile_base, aux = self.model.encode_map_with_aux(tf, tcn, tc)
+        h_tile_base, aux = model.encode_map_with_aux(tf, tcn, tc)
         h_tile_base = h_tile_base.squeeze(0)  # (N, D)
 
         op_mat = np.stack(
             [extract_operator_feature_vector(m.loadout, m.role_tag, phase=m.phase) for m in ordered_members],
             axis=0,
         )
-        h_squad_base = self.model.encode_squad(
-            torch.from_numpy(op_mat[None, :, :]).to(self.device)
+        skill_ids_t = torch.tensor(
+            [int(m.loadout.skill_slot) for m in ordered_members], dtype=torch.long, device=self.device
+        )
+        h_squad_base = model.encode_squad(
+            torch.from_numpy(op_mat[None, :, :]).to(self.device), skill_ids=skill_ids_t
         ).squeeze(0)  # (K, D)
-        h_tile, h_squad = self.model.fuse_squad_map(h_tile_base, h_squad_base)
+        h_tile, h_squad = model.fuse_squad_map(h_tile_base, h_squad_base)
         map_aux = {
             k: (v.squeeze(0) if v.dim() >= 2 and v.shape[0] == 1 else v)
             for k, v in aux.items()
@@ -1548,6 +1719,7 @@ class PlacementModelManager:
 
         map_ctx = extract_stage_map_context(stage, danger_map=danger_map)
         ordered = sorted(members, key=lambda m: placement_member_priority(m.role_tag))
+        model = self._select_model_for_squad_size(len(ordered))
         h_tile, h_squad, map_aux, tile_coords_t = self._encode_stage_and_squad(map_ctx, ordered)
 
         n_tiles = len(map_ctx.tactical_tiles)
@@ -1689,7 +1861,7 @@ class PlacementModelManager:
                     af_t = torch.from_numpy(np.stack([c.action_feats for c in cands], axis=0)).to(self.device)
                     pr_t = torch.tensor([c.physics_score for c in cands], dtype=torch.float32, device=self.device)
                     bs_t = torch.from_numpy(b.board_state).to(self.device)
-                    _, delta_t = self.model.score_step_candidates(
+                    _, delta_t = model.score_step_candidates(
                         h_tile,
                         h_op_k,
                         bs_t,
@@ -1834,7 +2006,7 @@ class PlacementModelManager:
             pt_t = torch.tensor(b.placed_tile_indices, dtype=torch.long, device=self.device)
             pd_t = torch.tensor(b.placed_dirs, dtype=torch.long, device=self.device)
             po_t = torch.tensor(b.placed_op_indices, dtype=torch.long, device=self.device)
-            clear_logit, norm_sc = self.model.predict_layout_value(
+            clear_logit, norm_sc = model.predict_layout_value(
                 h_tile,
                 h_squad,
                 bs_t,
@@ -1905,11 +2077,12 @@ class PlacementModelManager:
         else:
             ops = sorted(ops, key=lambda h: placement_member_priority(h.role_tag))
 
-        self.model.eval()
+        model = self._select_model_for_squad_size(len(ops))
+        model.eval()
         tf = torch.from_numpy(mctx.tile_features[None, :, :]).to(self.device)
         tcn = torch.from_numpy(mctx.tile_coords_norm[None, :, :]).to(self.device)
         tc = torch.from_numpy(mctx.tile_coords[None, :, :]).to(self.device)
-        h_tile_base, aux_raw = self.model.encode_map_with_aux(tf, tcn, tc)
+        h_tile_base, aux_raw = model.encode_map_with_aux(tf, tcn, tc)
         h_tile_base = h_tile_base.squeeze(0)
         map_aux = {
             k: (v.squeeze(0) if v.dim() >= 2 and v.shape[0] == 1 else v)
@@ -1918,16 +2091,19 @@ class PlacementModelManager:
         tile_coords_t = torch.from_numpy(mctx.tile_coords).to(device=self.device, dtype=torch.long)
 
         op_feats_list: list[np.ndarray] = []
+        skill_ids_list: list[int] = []
         for h in ops:
             mem = mem_by_key.get((h.loadout.operator.char_id, int(h.loadout.skill_slot)))
             phase = int(mem.phase) if mem is not None else 2
             role = h.role_tag or (mem.role_tag if mem is not None else "근거리/딜러")
             op_feats_list.append(extract_operator_feature_vector(h.loadout, role, phase=phase))
+            skill_ids_list.append(int(h.loadout.skill_slot))
         op_mat = np.stack(op_feats_list, axis=0)
-        h_squad_base = self.model.encode_squad(
-            torch.from_numpy(op_mat[None, :, :]).to(self.device)
+        skill_ids_t = torch.tensor(skill_ids_list, dtype=torch.long, device=self.device)
+        h_squad_base = model.encode_squad(
+            torch.from_numpy(op_mat[None, :, :]).to(self.device), skill_ids=skill_ids_t
         ).squeeze(0)
-        h_tile, h_squad = self.model.fuse_squad_map(h_tile_base, h_squad_base)
+        h_tile, h_squad = model.fuse_squad_map(h_tile_base, h_squad_base)
 
         n_tiles = len(mctx.tactical_tiles)
         used_tiles: set[tuple[int, int]] = set()
@@ -2022,7 +2198,7 @@ class PlacementModelManager:
             af_t = torch.from_numpy(np.stack([c.action_feats for c in cands], axis=0)).to(self.device)
             pr_t = torch.tensor([c.physics_score for c in cands], dtype=torch.float32, device=self.device)
             bs_t = torch.from_numpy(board_state).to(self.device)
-            _, delta_t = self.model.score_step_candidates(
+            _, delta_t = model.score_step_candidates(
                 h_tile,
                 h_squad[k_idx],
                 bs_t,
@@ -2070,7 +2246,7 @@ class PlacementModelManager:
             placed_dirs.append(cand.direction % 4)
             placed_oidx.append(k_idx)
 
-        clear_logit, norm_sc = self.model.predict_layout_value(
+        clear_logit, norm_sc = model.predict_layout_value(
             h_tile,
             h_squad,
             torch.from_numpy(board_state).to(self.device),
@@ -2080,6 +2256,9 @@ class PlacementModelManager:
             tile_coords=tile_coords_t,
             map_aux=map_aux,
         )
+        c_prob = float(torch.sigmoid(clear_logit).item())
+        pred_sc = float(norm_sc.item()) * 130.0
+        rank_sc = policy_weight * policy_score + pred_score_weight * pred_sc + clear_prob_weight * c_prob
         c_prob = float(torch.sigmoid(clear_logit).item())
         pred_sc = float(norm_sc.item()) * 130.0
         rank_sc = policy_weight * policy_score + pred_score_weight * pred_sc + clear_prob_weight * c_prob
@@ -2214,6 +2393,7 @@ class PlacementModelManager:
 
         map_ctx = extract_stage_map_context(stage, danger_map=danger_map)
         ordered = sorted(members, key=lambda m: placement_member_priority(m.role_tag))
+        model = self._select_model_for_squad_size(len(ordered))
         h_tile, h_squad, map_aux, tile_coords_t = self._encode_stage_and_squad(map_ctx, ordered)
         n_tiles = len(map_ctx.tactical_tiles)
         rng = np.random.default_rng(seed)
@@ -2297,7 +2477,7 @@ class PlacementModelManager:
                     af_t = torch.from_numpy(np.stack([c.action_feats for c in cands], axis=0)).to(self.device)
                     pr_t = torch.tensor([c.physics_score for c in cands], dtype=torch.float32, device=self.device)
                     bs_t = torch.from_numpy(bs).to(self.device)
-                    _, delta_t = self.model.score_step_candidates(
+                    _, delta_t = model.score_step_candidates(
                         h_tile,
                         h_squad[k_idx],
                         bs_t,
@@ -2386,21 +2566,25 @@ class PlacementModelManager:
             return 0.0, 0.0
 
         mctx = map_ctx if map_ctx is not None else extract_stage_map_context(stage, danger_map=danger_map)
-        self.model.eval()
+        model = self._select_model_for_squad_size(len(ops))
+        model.eval()
         tf = torch.from_numpy(mctx.tile_features[None, :, :]).to(self.device)
         tcn = torch.from_numpy(mctx.tile_coords_norm[None, :, :]).to(self.device)
         tc = torch.from_numpy(mctx.tile_coords[None, :, :]).to(self.device)
-        h_tile_base, aux_raw = self.model.encode_map_with_aux(tf, tcn, tc)
+        h_tile_base, aux_raw = model.encode_map_with_aux(tf, tcn, tc)
         h_tile_base = h_tile_base.squeeze(0)
 
         op_mat = np.stack(
             [extract_operator_feature_vector(h.loadout, h.role_tag or "근거리/딜러", phase=2) for h in ops],
             axis=0,
         )
-        h_squad_base = self.model.encode_squad(
-            torch.from_numpy(op_mat[None, :, :]).to(self.device)
+        skill_ids_t = torch.tensor(
+            [int(h.loadout.skill_slot) for h in ops], dtype=torch.long, device=self.device
+        )
+        h_squad_base = model.encode_squad(
+            torch.from_numpy(op_mat[None, :, :]).to(self.device), skill_ids=skill_ids_t
         ).squeeze(0)
-        h_tile, h_squad = self.model.fuse_squad_map(h_tile_base, h_squad_base)
+        h_tile, h_squad = model.fuse_squad_map(h_tile_base, h_squad_base)
         map_aux = {
             k: (v.squeeze(0) if v.dim() >= 2 and v.shape[0] == 1 else v)
             for k, v in aux_raw.items()
@@ -2431,7 +2615,7 @@ class PlacementModelManager:
             p_dirs.append(int(h.direction) % 4)
             p_oidx.append(idx)
 
-        clear_logit, norm_sc = self.model.predict_layout_value(
+        clear_logit, norm_sc = model.predict_layout_value(
             h_tile,
             h_squad,
             torch.from_numpy(bs).to(self.device),
@@ -2467,6 +2651,7 @@ class PlacementModelManager:
         value_loss_weight: float = 0.55,
         freeze_v2_hidden: bool = False,
         freeze_v1_backbone: bool = False,
+        trainable_prefix: str = "",
         seed: int = 42,
         stratify_by_stage: bool = True,
     ) -> PlacementTrainingSummary:
@@ -2507,6 +2692,7 @@ class PlacementModelManager:
             map_ctx: StagePlacementMapContext
             stage_id: str
             op_feats: np.ndarray  # (K, OP_FEAT_DIM)
+            skill_slots: np.ndarray  # (K,) int64
             steps: list[_PreparedStep]
             final_board_state: np.ndarray
             placed_tile_indices: np.ndarray
@@ -2575,6 +2761,7 @@ class PlacementModelManager:
                 [extract_operator_feature_vector(lo, u.role_tag, phase=u.phase) for u, lo in resolved_units],
                 axis=0,
             )
+            skill_slots = np.asarray([int(u.skill_slot) for u, _ in resolved_units], dtype=np.int64)
 
             used_tiles: set[tuple[int, int]] = set()
             melee_placed: set[tuple[int, int]] = set()
@@ -2686,6 +2873,7 @@ class PlacementModelManager:
                     map_ctx=mctx,
                     stage_id=st.stage_id,
                     op_feats=op_feats,
+                    skill_slots=skill_slots,
                     steps=steps,
                     final_board_state=board_state.copy(),
                     placed_tile_indices=np.asarray(placed_tidx, dtype=np.int64),
@@ -2742,6 +2930,9 @@ class PlacementModelManager:
             for name, param in self.model.named_parameters():
                 if not name.startswith(V2_HIDDEN_PARAM_PREFIXES):
                     param.requires_grad_(False)
+        if trainable_prefix:
+            for name, param in self.model.named_parameters():
+                param.requires_grad_(name.startswith(trainable_prefix))
 
         # Group parameters cleanly: exclude LayerScale gates & norms/biases from weight decay,
         # and apply optional separate LR multipliers for value_head and v2.5 adapter modules.
@@ -2841,7 +3032,8 @@ class PlacementModelManager:
                 for pex in batch_items:
                     h_tile_base, map_aux = encoded_maps[pex.map_ctx.stage.stage_id]
                     h_squad_base = self.model.encode_squad(
-                        torch.from_numpy(pex.op_feats[None, :, :]).to(self.device)
+                        torch.from_numpy(pex.op_feats[None, :, :]).to(self.device),
+                        skill_ids=torch.from_numpy(pex.skill_slots).to(self.device),
                     ).squeeze(0)
                     h_tile, h_squad = self.model.fuse_squad_map(h_tile_base, h_squad_base)
                     coords_t = cached_map_tensors[pex.map_ctx.stage.stage_id][3]
@@ -3024,7 +3216,8 @@ class PlacementModelManager:
             for pex in prepared:
                 h_tile_base, map_aux = eval_maps[pex.map_ctx.stage.stage_id]
                 h_squad_base = self.model.encode_squad(
-                    torch.from_numpy(pex.op_feats[None, :, :]).to(self.device)
+                    torch.from_numpy(pex.op_feats[None, :, :]).to(self.device),
+                    skill_ids=torch.from_numpy(pex.skill_slots).to(self.device),
                 ).squeeze(0)
                 h_tile, h_squad = self.model.fuse_squad_map(h_tile_base, h_squad_base)
                 coords_t = cached_map_tensors[pex.map_ctx.stage.stage_id][3]

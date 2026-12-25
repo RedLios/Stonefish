@@ -66,10 +66,10 @@ def test_io_shapes_preserved_compact_param_budget_and_exact_legacy_equivalence(t
     v1_keys = [k for k in sd if not k.startswith(V2_HIDDEN_PARAM_PREFIXES)]
     v2_keys = [k for k in sd if k.startswith(V2_HIDDEN_PARAM_PREFIXES)]
     assert len(v1_keys) == 92
-    assert len(v2_keys) == 28
-    assert len(sd) == 120
-    assert sum(v.numel() for v in sd.values()) == 168_497
-    assert sum(sd[k].numel() for k in v2_keys) == 32_530
+    assert len(v2_keys) == 37
+    assert len(sd) == 129
+    assert sum(v.numel() for v in sd.values()) == 177_977
+    assert sum(sd[k].numel() for k in v2_keys) == 42_010
 
     # All 4 compact modules attach through single zero-initialized LayerScale gates.
     assert torch.all(sd["policy_out.weight"] == 0)
@@ -79,6 +79,9 @@ def test_io_shapes_preserved_compact_param_budget_and_exact_legacy_equivalence(t
         "squad_map_film.gate_s",
         "policy_ctx_refiner.gate",
         "value_ctx_refiner.gate",
+        "structure_refiner.gate",
+        "structure_refiner.skill_gate",
+        "structure_refiner.seq_gate",
     ):
         assert torch.all(sd[gate_key] == 0), gate_key
 
@@ -168,17 +171,18 @@ def test_step1_nonzero_gradients_reach_all_four_v25_modules() -> None:
     tf[0, :, 18] = torch.tensor([0.8, 0.5, 0.2, 0.7, 0.4, 0.1])
     tcn = torch.rand(1, 6, 2)
     tc = torch.tensor([[[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]]])
-    op = torch.randn(1, 3, 18)
+    op = torch.randn(1, 10, 18)
     bs = torch.zeros(6, 6)
     bs[0, 0] = 1.0
     bs[1, 4] = 0.7
 
     ht_b, aux = m.encode_map_with_aux(tf, tcn, tc)
-    hs_b = m.encode_squad(op)
+    hs_b = m.encode_squad(op, skill_ids=torch.arange(10) % 4)
     ht, hs = m.fuse_squad_map(ht_b.squeeze(0), hs_b.squeeze(0))
     logits, _ = m.score_step_candidates(
         ht, hs[0], bs, torch.tensor([1, 2, 3]), torch.tensor([0, 1, 2]),
-        torch.randn(3, 10), torch.randn(3), h_squad_all=hs, op_idx=0,
+        torch.randn(3, 10), torch.randn(3), tile_coords=tc.squeeze(0),
+        h_squad_all=hs, op_idx=0,
     )
     cl, ns = m.predict_layout_value(
         ht, hs, bs, torch.tensor([0, 1]), torch.tensor([0, 1]), torch.tensor([0, 1]),
@@ -309,12 +313,20 @@ def test_shipped_checkpoint_has_active_v25_hidden_weights() -> None:
     mgr = PlacementModelManager(model_path=PLACEMENT_MODEL_FILE)
     assert mgr.is_trained
     sd = mgr.model.state_dict()
-    assert len(sd) == 120
-    assert sum(v.numel() for v in sd.values()) == 168_497
+    assert len(sd) == 129
+    assert sum(v.numel() for v in sd.values()) == 177_977
     for prefix in V2_HIDDEN_PARAM_PREFIXES:
+        if prefix == "structure_refiner.":
+            continue
         gates = [
             float(p.abs().max())
             for n, p in sd.items()
             if n.startswith(prefix) and "gate" in n
         ]
         assert gates and all(g > 0.0 for g in gates), (prefix, gates)
+    # The large-squad specialist checkpoint carries the active structure_refiner adapters.
+    large = mgr.large_model if getattr(mgr, "large_model", None) is not None else mgr.model
+    sd_large = large.state_dict()
+    for n, p in sd_large.items():
+        if n.startswith("structure_refiner.") and "gate" in n:
+            assert float(p.abs().max()) > 0.0, n

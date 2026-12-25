@@ -81,6 +81,7 @@ class PreparedExample:
     stage_id: str
     map_ctx: object
     op_feats: np.ndarray
+    skill_slots: np.ndarray
     steps: list[PreparedStep]
     final_board_state: np.ndarray
     placed_tile_indices: np.ndarray
@@ -148,6 +149,7 @@ def prepare_examples(
             [extract_operator_feature_vector(lo, u.role_tag, phase=u.phase) for u, lo in resolved],
             axis=0,
         )
+        skill_slots = np.asarray([int(u.skill_slot) for u, _ in resolved], dtype=np.int64)
         used_tiles: set[tuple[int, int]] = set()
         melee_placed: set[tuple[int, int]] = set()
         ranged_placed: set[tuple[int, int]] = set()
@@ -246,6 +248,7 @@ def prepare_examples(
                 stage_id=st.stage_id,
                 map_ctx=mctx,
                 op_feats=op_feats,
+                skill_slots=skill_slots,
                 steps=steps,
                 final_board_state=board_state.copy(),
                 placed_tile_indices=np.asarray(placed_tidx, dtype=np.int64),
@@ -293,8 +296,9 @@ def evaluate_prepared(
     returns raw `physics + delta` directly (no `effective_residual_weight` damping).
     """
     del force_active_residual
-    model = manager.model
-    model.eval()
+    manager.model.eval()
+    if getattr(manager, "large_model", None) is not None:
+        manager.large_model.eval()
     device = manager.device
     correct = 0
     correct_m = 0
@@ -306,12 +310,19 @@ def evaluate_prepared(
     pred_scores: list[float] = []
     true_scores: list[float] = []
     rank_rows: list[tuple[str, int, float, float]] = []
-    map_cache: dict[str, tuple[torch.Tensor, dict[str, torch.Tensor], torch.Tensor]] = {}
+    map_cache: dict[tuple[str, int], tuple[torch.Tensor, dict[str, torch.Tensor], torch.Tensor]] = {}
     with torch.no_grad():
         for pex in prepared:
             mctx = pex.map_ctx
             sid = pex.stage_id
-            if sid not in map_cache:
+            model = (
+                manager._select_model_for_squad_size(len(pex.skill_slots))
+                if hasattr(manager, "_select_model_for_squad_size")
+                else manager.model
+            )
+            model.eval()
+            cache_key = (sid, id(model))
+            if cache_key not in map_cache:
                 tf = torch.from_numpy(mctx.tile_features[None, :, :]).to(device)
                 tcn = torch.from_numpy(mctx.tile_coords_norm[None, :, :]).to(device)
                 tc = torch.from_numpy(mctx.tile_coords[None, :, :]).to(device)
@@ -321,10 +332,11 @@ def evaluate_prepared(
                     for k, v in aux_raw.items()
                 }
                 tc_long = torch.from_numpy(mctx.tile_coords).to(device=device, dtype=torch.long)
-                map_cache[sid] = (hb.squeeze(0), aux, tc_long)
-            h_tile_base, map_aux, coords_t = map_cache[sid]
+                map_cache[cache_key] = (hb.squeeze(0), aux, tc_long)
+            h_tile_base, map_aux, coords_t = map_cache[cache_key]
             h_squad_base = model.encode_squad(
-                torch.from_numpy(pex.op_feats[None, :, :]).to(device)
+                torch.from_numpy(pex.op_feats[None, :, :]).to(device),
+                skill_ids=torch.from_numpy(pex.skill_slots).to(device),
             ).squeeze(0)
             h_tile, h_squad = model.fuse_squad_map(h_tile_base, h_squad_base)
             if pex.is_3star:
@@ -513,11 +525,27 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--freeze-v2-hidden", action="store_true")
     parser.add_argument("--freeze-v1-backbone", action="store_true", help="preserve all 92 legacy v1 tensors and train only v2.5 adapters")
+    parser.add_argument(
+        "--trainable-prefix",
+        default="",
+        help="freeze all parameters except names starting with this prefix (e.g. structure_refiner.)",
+    )
     parser.add_argument("--include-val-in-train", action="store_true")
     parser.add_argument("--val-early-stop", action="store_true", help="select best epoch on val stages")
     parser.add_argument("--eval-beam-sim", action="store_true", help="run live Rust beam-1/4/portfolio-4 on test stages")
+    parser.add_argument(
+        "--repeat-tutorial",
+        action="store_true",
+        help="duplicate tutorial self-play rows 2x in the training split",
+    )
     parser.add_argument("--test-stages", default="tr_14,tr_s_1,tr_12,tr_10,tr_11")
     parser.add_argument("--val-stages", default="tr_05,tr_13")
+    parser.add_argument(
+        "--real-test-stages", default="main_07-16,main_07-16#f#,main_08-16,main_08-17,main_14-18,main_16-17"
+    )
+    parser.add_argument(
+        "--real-val-stages", default="main_02-07,main_04-04,main_05-10,main_06-15"
+    )
     parser.add_argument("--report", default="", help="optional JSON report path")
     parser.add_argument("--eval-only", action="store_true")
     args = parser.parse_args()
@@ -529,16 +557,28 @@ def main() -> int:
     examples = load_placement_examples(ds_path)
     test_stages = {s.strip() for s in args.test_stages.split(",") if s.strip()}
     val_stages = {s.strip() for s in args.val_stages.split(",") if s.strip()}
-    holdout_stages = test_stages if args.include_val_in_train else (test_stages | val_stages)
+    real_test_stages = {s.strip() for s in args.real_test_stages.split(",") if s.strip()}
+    real_val_stages = {s.strip() for s in args.real_val_stages.split(",") if s.strip()}
+    eval_test_stages = test_stages | real_test_stages
+    eval_val_stages = val_stages | real_val_stages
+    holdout_stages = test_stages if args.include_val_in_train else (eval_test_stages | eval_val_stages)
     train_examples = [e for e in examples if e.stage_id not in holdout_stages]
+    if args.repeat_tutorial:
+        train_examples = train_examples + [
+            e for e in train_examples if e.source.startswith("selfplay:")
+        ]
     test_examples = [e for e in examples if e.stage_id in test_stages]
+    real_test_examples = [e for e in examples if e.stage_id in real_test_stages]
     val_examples = [e for e in examples if e.stage_id in val_stages]
-    assert not ({e.stage_id for e in train_examples} & test_stages), "Train/test stage leakage!"
+    real_val_examples = [e for e in examples if e.stage_id in real_val_stages]
+    assert not ({e.stage_id for e in train_examples} & eval_test_stages), "Train/test stage leakage!"
     if not args.include_val_in_train:
-        assert not ({e.stage_id for e in train_examples} & val_stages), "Train/val stage leakage!"
+        assert not ({e.stage_id for e in train_examples} & eval_val_stages), "Train/val stage leakage!"
 
     prep_test = prepare_examples(test_examples, engine, repo)
     prep_val = prepare_examples(val_examples, engine, repo) if val_examples else []
+    prep_real_test = prepare_examples(real_test_examples, engine, repo) if real_test_examples else []
+    prep_real_val = prepare_examples(real_val_examples, engine, repo) if real_val_examples else []
 
     out_path = Path(args.output)
     best_epoch = args.epochs
@@ -588,6 +628,7 @@ def main() -> int:
                     score_diff_weight=args.score_diff_weight,
                     freeze_v2_hidden=bool(args.freeze_v2_hidden),
                     freeze_v1_backbone=bool(args.freeze_v1_backbone),
+                    trainable_prefix=args.trainable_prefix,
                     seed=args.seed + ep_i,
                 )
                 mv = evaluate_prepared(mgr, prep_val, motif_weight=args.motif_weight)
@@ -627,6 +668,7 @@ def main() -> int:
                 score_diff_weight=args.score_diff_weight,
                 freeze_v2_hidden=bool(args.freeze_v2_hidden),
                 freeze_v1_backbone=bool(args.freeze_v1_backbone),
+                trainable_prefix=args.trainable_prefix,
                 seed=args.seed,
             )
             print(
@@ -636,8 +678,12 @@ def main() -> int:
             )
 
     metrics: dict[str, object] = {"test": evaluate_prepared(mgr, prep_test)}
+    if prep_real_test:
+        metrics["real_test"] = evaluate_prepared(mgr, prep_real_test)
     if prep_val:
         metrics["val"] = evaluate_prepared(mgr, prep_val)
+    if prep_real_val:
+        metrics["real_val"] = evaluate_prepared(mgr, prep_real_val)
     if args.eval_beam_sim:
         sim_stages = sorted(test_stages)
         metrics["beam_sim"] = {
