@@ -523,6 +523,8 @@ def main() -> int:
     parser.add_argument("--rank-weight", type=float, default=0.20)
     parser.add_argument("--score-diff-weight", type=float, default=0.80)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--label-smoothing", type=float, default=0.0, help="policy CE label smoothing (e.g. 0.03)")
+    parser.add_argument("--ema-decay", type=float, default=0.0, help="bias-corrected parameter EMA decay, 0 disables (e.g. 0.995)")
     parser.add_argument("--freeze-v2-hidden", action="store_true")
     parser.add_argument("--freeze-v1-backbone", action="store_true", help="preserve all 92 legacy v1 tensors and train only v2.5 adapters")
     parser.add_argument(
@@ -631,6 +633,8 @@ def main() -> int:
                     unlikelihood_weight=args.unlikelihood_weight,
                     rank_weight=args.rank_weight,
                     score_diff_weight=args.score_diff_weight,
+                    label_smoothing=float(args.label_smoothing),
+                    ema_decay=float(args.ema_decay),
                     freeze_v2_hidden=bool(args.freeze_v2_hidden),
                     d4_augment=bool(args.d4_augment),
                     freeze_v1_backbone=bool(args.freeze_v1_backbone),
@@ -672,6 +676,8 @@ def main() -> int:
                 unlikelihood_weight=args.unlikelihood_weight,
                 rank_weight=args.rank_weight,
                 score_diff_weight=args.score_diff_weight,
+                label_smoothing=float(args.label_smoothing),
+                ema_decay=float(args.ema_decay),
                 freeze_v2_hidden=bool(args.freeze_v2_hidden),
                 d4_augment=bool(args.d4_augment),
                 freeze_v1_backbone=bool(args.freeze_v1_backbone),

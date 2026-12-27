@@ -146,6 +146,32 @@ checkpoints therefore remain the non-D4 versions; D4 augmentation is available f
 retrain from scratch or lower-lr/multi-epoch schedules. D4 model-side equivariance is tested;
 transformed layouts were not re-simulated through `level_json` (labels assumed symmetric).
 
+
+## Overfitting check and generalization methods
+
+**Diagnosis:** The unregularized D4 fine-tune was not a classic broad overfit — training
+metrics improved and value val/test Pearson/MAE improved — but the policy showed a mild
+generalization gap on the 6-stage real TEST30. D4 x8 still contains only 19 training stages
+and 432 unique rows, so duplicate orientations do not add independent stage diversity.
+
+Opt-in generalization controls added to `PlacementModelManager.train_from_examples`:
+
+- `ema_decay` (CLI `--ema-decay`): exponential moving average of all parameters, used for
+eval and checkpoint save; default 0 disables (legacy recipes unchanged). Suggested `0.995`
+  for small-data fine-tunes.
+- `label_smoothing` (CLI `--label-smoothing`): soft targets on expert/weak policy CE; default
+  0 disables. Suggested `0.03–0.05`.
+- Existing regularizers: AdamW `weight_decay` (gates/norms/bias excluded), dropout 0.10 in
+  transformer/refiners, D4 x8 augmentation, and validation early stopping (`--val-early-stop`).
+
+**Regularized D4 experiment** (432 rows x8, 1 epoch, lr 5e-5, adapter_mult 4.0,
+`weight_decay=2e-2`, `label_smoothing=0.05`, `ema_decay=0.995`, seed 44): policy collapse was
+fixed (TEST30 top-1 0.375, CE 4.597→4.550, Pearson 0.401→0.434, MAE 43.46→41.27; beam-4
+42 cleared / 26 3★ / avg 27.74 vs baseline 43 / 26 / 28.31 and unregularized D4 37 / 23 / 24.94).
+A 0.75/0.25 weight soup with the shipped checkpoint gave beam parity (43 clears / 26 3★ /
+leaks 289 / avg 28.26) with slightly better calibration (CE 4.585, Pearson 0.409, MAE 42.93).
+Shipped checkpoints remain unchanged pending a held-out-significant gain.
+
 ## Reproduce
 
 ```bash

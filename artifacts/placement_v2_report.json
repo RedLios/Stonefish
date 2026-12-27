@@ -825,5 +825,110 @@
       "D4 transform is verified for model-side stage/feature/candidate physics equivariance; logger/simulator labels are assumed D4-equivariant (transformed layouts not re-simulated through level_json).",
       "On-the-fly x8 increases training prep/forward cost ~8x; full real train run took ~557s for 1 epoch on this CPU."
     ]
+  },
+  "generalization": {
+    "overfit_diagnosis": {
+      "question": "Did the D4 fine-tune overfit?",
+      "conclusion": "No classic broad overfit: value calibration improved on val and test, and train metrics improved; policy showed a mild generalization gap on real TEST30 (5-6-stage holdout noise). D4 x8 only duplicates 19 training stages/432 unique rows, so it does not add independent stage diversity.",
+      "large_before_train432": {
+        "policy_top1": 0.3974,
+        "policy_ce": 2.1421,
+        "value_auc": 0.7447,
+        "value_pearson": 0.5843,
+        "value_mae": 33.7509
+      },
+      "large_d4_train432": {
+        "policy_top1": 0.4031,
+        "policy_ce": 2.1643,
+        "value_auc": 0.8359,
+        "value_pearson": 0.6964,
+        "value_mae": 31.4489
+      },
+      "large_before_real_val73": {
+        "policy_top1": 0.4205,
+        "policy_ce": 2.4466,
+        "value_auc": 0.7237,
+        "value_pearson": 0.3158,
+        "value_mae": 59.5812
+      },
+      "large_d4_real_val73": {
+        "policy_top1": 0.4053,
+        "policy_ce": 2.6153,
+        "value_auc": 0.7879,
+        "value_pearson": 0.378,
+        "value_mae": 57.5076
+      },
+      "large_before_real_test30": {
+        "policy_top1": 0.375,
+        "policy_ce": 4.5973,
+        "value_auc": 0.8409,
+        "value_pearson": 0.4006,
+        "value_mae": 43.4577
+      },
+      "large_d4_real_test30": {
+        "policy_top1": 0.3333,
+        "policy_ce": 4.4077,
+        "value_auc": 0.8239,
+        "value_pearson": 0.5182,
+        "value_mae": 37.5946
+      }
+    },
+    "methods_added": {
+      "ema_decay": "Exponential moving average of all model parameters during training; loaded for eval/save. Default 0 disables for legacy byte-compatible recipes; suggested 0.995 for fine-tunes. CLI: tools/train_placement_v2.py --ema-decay 0.995.",
+      "label_smoothing": "Label smoothing for expert/weak policy CE. Default 0 disables; suggested 0.03-0.05 for noisy small-stage datasets. CLI: --label-smoothing 0.05.",
+      "existing_regularizers": "AdamW weight_decay (configurable; LayerScale gates/norms/biases excluded), dropout=0.10 in transformer/refiners, D4 x8 augmentation, and val early stopping already available.",
+      "tests": "tests/test_d4_augment.py::test_generalization_regularizers_smoke including one-step EMA close-to-initial check."
+    },
+    "experiment": {
+      "recipe": "shipped large checkpoint + D4 x8 3456 examples, 1 epoch, lr=5e-5, adapter_mult=4.0, weight_decay=2e-2, label_smoothing=0.05, ema_decay=0.995, seed=44 (same data as prior unregularized D4 run)",
+      "regularized_d4_real_test30": {
+        "policy_top1": 0.375,
+        "policy_ce": 4.5498,
+        "value_auc": 0.8409,
+        "value_pearson": 0.4339,
+        "value_mae": 41.2713,
+        "value_pairwise_acc": 0.7547
+      },
+      "regularized_d4_real_val73": {
+        "policy_top1": 0.4167,
+        "policy_ce": 2.4587,
+        "value_auc": 0.7567,
+        "value_pearson": 0.3481,
+        "value_mae": 58.2244,
+        "value_pairwise_acc": 0.7241
+      },
+      "regularized_d4_real_beam4": {
+        "cleared": 42,
+        "star3": 26,
+        "leaks": 292,
+        "deaths": 931,
+        "avg_score": 27.74,
+        "avg_stars": 0.92
+      },
+      "checkpoint_soup_alpha025": "0.75*shipped_large + 0.25*regularized_d4 EMA weights",
+      "soup_real_test30": {
+        "policy_top1": 0.375,
+        "policy_ce": 4.5847,
+        "value_auc": 0.8409,
+        "value_pearson": 0.4087,
+        "value_mae": 42.9312,
+        "value_pairwise_acc": 0.7925
+      },
+      "soup_real_val73": {
+        "policy_top1": 0.4242,
+        "policy_ce": 2.4488,
+        "value_pearson": 0.3242,
+        "value_mae": 59.2456
+      },
+      "soup_real_beam4": {
+        "cleared": 43,
+        "star3": 26,
+        "leaks": 289,
+        "deaths": 927,
+        "avg_score": 28.26,
+        "avg_stars": 0.93
+      },
+      "verdict": "Regularization fixed the policy collapse (top1 restored .375, beam cleared 37 -> 42/43, 3★ restored 26) and improved value calibration; beam is parity with shipped baseline (43 clears/26 3★, avg 28.31 -> 28.26), so shipped checkpoint remains unchanged; methods are opt-in and documented."
+    }
   }
 }

@@ -2664,6 +2664,8 @@ class PlacementModelManager:
         value_lr_multiplier: float = 1.0,
         adapter_lr_multiplier: float = 1.0,
         value_loss_weight: float = 0.55,
+        label_smoothing: float = 0.0,
+        ema_decay: float = 0.0,
         d4_augment: bool = False,
         freeze_v2_hidden: bool = False,
         freeze_v1_backbone: bool = False,
@@ -2687,6 +2689,7 @@ class PlacementModelManager:
         t0 = time.perf_counter()
         if objective not in ("legacy", "sim_grounded"):
             raise ValueError(f"Unknown placement training objective: {objective!r}")
+        ls = max(0.0, min(0.9, float(label_smoothing)))
         if d4_augment:
             # The 2D grid x 4-way facing problem is D4-symmetric: identity + 7 variants.
             examples, stage_lookup = augment_examples_d4(
@@ -2981,6 +2984,15 @@ class PlacementModelManager:
         optimizer = torch.optim.AdamW(param_groups, lr=lr, weight_decay=weight_decay)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(5, epochs), eta_min=lr * 0.1)
 
+        # Exponential moving average of all parameters: a low-cost generalization
+        # regularizer for small/noisy stage holdouts and fine-tuning (disabled by
+        # default for byte-compatible legacy training recipes).
+        ema_decay_f = max(0.0, min(0.9999, float(ema_decay)))
+        ema_shadow: dict[str, torch.Tensor] = {}
+        ema_steps = 0
+        if ema_decay_f > 0.0:
+            ema_shadow = {name: p.detach().clone() for name, p in self.model.named_parameters()}
+
         # Pre-convert tensors once to keep CPU training fast
         cached_map_tensors: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         for sid, mctx in map_ctx_cache.items():
@@ -3086,7 +3098,9 @@ class PlacementModelManager:
                                 if objective == "sim_grounded" and float(motif_weight) > 0.0:
                                     logits = logits + float(motif_weight) * torch.from_numpy(stp.motif_bonus).to(self.device)
                                 tgt = torch.tensor(stp.target_cand_idx, dtype=torch.long, device=self.device)
-                                ce_sum = ce_sum + F.cross_entropy(logits.unsqueeze(0), tgt.unsqueeze(0))
+                                ce_sum = ce_sum + F.cross_entropy(
+                                    logits.unsqueeze(0), tgt.unsqueeze(0), label_smoothing=ls
+                                )
                                 reg_sum = reg_sum + delta.pow(2).mean()
                             pol_term = (ce_sum / step_count) * pex.policy_weight + 0.008 * (reg_sum / step_count)
                             batch_loss = batch_loss + pol_term
@@ -3110,7 +3124,9 @@ class PlacementModelManager:
                                 if float(motif_weight) > 0.0:
                                     logits = logits + float(motif_weight) * torch.from_numpy(stp.motif_bonus).to(self.device)
                                 tgt = torch.tensor(stp.target_cand_idx, dtype=torch.long, device=self.device)
-                                weak_sum = weak_sum + F.cross_entropy(logits.unsqueeze(0), tgt.unsqueeze(0))
+                                weak_sum = weak_sum + F.cross_entropy(
+                                    logits.unsqueeze(0), tgt.unsqueeze(0), label_smoothing=ls
+                                )
                                 reg_sum = reg_sum + delta.pow(2).mean()
                             pol_term = (weak_sum / step_count) * weak_ce_weight + 0.008 * (reg_sum / step_count) * weak_ce_weight
                             batch_loss = batch_loss + pol_term
@@ -3203,6 +3219,11 @@ class PlacementModelManager:
                 mean_b_loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), 2.0)
                 optimizer.step()
+                if ema_shadow:
+                    ema_steps += 1
+                    with torch.no_grad():
+                        for name, param in self.model.named_parameters():
+                            ema_shadow[name].mul_(ema_decay_f).add_(param.detach(), alpha=1.0 - ema_decay_f)
 
                 ep_loss_sum += float(mean_b_loss.item()) * len(batch_items)
                 ep_items += len(batch_items)
@@ -3221,6 +3242,12 @@ class PlacementModelManager:
             ul_loss_total = ep_ul
             rank_loss_total = ep_rank
             loss_items = max(1, ep_items)
+
+        if ema_shadow and ema_steps > 0:
+            # Shadow starts from the initial weights, so its coefficients already sum to 1.
+            with torch.no_grad():
+                for name, param in self.model.named_parameters():
+                    param.copy_(ema_shadow[name])
 
         # Evaluate training metrics
         self.model.eval()

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import torch
 
 from src.core.config import ARTIFACTS_DIR
 from src.core.ranges import get_loadout_range_offsets
@@ -139,3 +140,41 @@ def test_d4_augment_training_normalizes_stage_ids_and_multiplies_examples(tmp_pa
     assert summary.total_examples == len(examples) * 8
     assert all("##d4_" not in sid for sid in mgr.trained_stage_ids)
     assert "tr_07" in mgr.trained_stage_ids
+
+
+def test_generalization_regularizers_smoke(tmp_path: Path) -> None:
+    engine = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    repo = StageRepository()
+    examples = [e for e in load_placement_examples() if e.stage_id == "tr_07"][:2]
+    stage_lookup = {}
+    for ex in examples:
+        st = repo.load_stage(ex.stage_id)
+        stage_lookup[st.stage_id] = st
+        stage_lookup[st.code.lower()] = st
+    lo_by_id = {lo.loadout_id: lo for lo in engine.bundle.loadouts}
+    mgr = PlacementModelManager(model_path=tmp_path / "ema_ls.pt")
+    summary = mgr.train_from_examples(
+        examples, stage_lookup, lo_by_id,
+        epochs=1, lr=1e-3, batch_size=4,
+        reset_before_train=True, save_checkpoint=False,
+        objective="sim_grounded", label_smoothing=0.05, ema_decay=0.9,
+    )
+    assert summary.total_examples == len(examples)
+    assert all(torch.isfinite(p).all() for p in mgr.model.parameters())
+
+    # One optimizer step with EMA decay ~1 must stay close to the initial weights
+    # (catches an overweighted/incorrectly rescaled EMA shadow).
+    mgr2 = PlacementModelManager(model_path=tmp_path / "ema_step.pt")
+    init_state = {k: v.detach().clone() for k, v in mgr2.model.state_dict().items()}
+    mgr2.train_from_examples(
+        examples[:1], stage_lookup, lo_by_id,
+        epochs=1, lr=1e-3, batch_size=999,
+        reset_before_train=False, save_checkpoint=False,
+        objective="sim_grounded", ema_decay=0.9999,
+    )
+    max_delta = max(
+        float((p.detach() - init_state[k]).abs().max())
+        for k, p in mgr2.model.state_dict().items()
+        if torch.is_floating_point(p)
+    )
+    assert max_delta < 1e-4
