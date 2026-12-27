@@ -122,6 +122,30 @@ not claimed as an improvement.
 - `structure_refiner` is active only in the large-squad checkpoint; base checkpoint keeps its
   gates zero for exact legacy/tutorial behavior.
 
+
+## D4 x8 augmentation (on-the-fly)
+
+`src/ml/d4_augment.py` implements all 8 D4 transforms (identity + 90/180/270 rotations +
+4 reflections) coherently for:
+
+- tile grid cells and `tiles.rows/cols` (rotations/transposes swap rows/cols)
+- route polylines `(col,row)`, predefined devices/units, and layout unit `(row,col,direction)`
+- canonical operator range offsets for reflections (negate `row_off` chirality)
+- synthetic stage ids `<base>##d4_<variant>`; `train_from_examples` normalizes `trained_stage_ids` back to base ids
+
+Usage: `train_from_examples(..., d4_augment=True)` or
+`tools/train_placement_v2.py --d4-augment`. Tests in `tests/test_d4_augment.py` verify exact
+physics-prior and transformed-range-cell equivariance across all 7 non-identity variants on
+`main_01-07` (including reflections), plus x8 example/stage construction and training smoke.
+
+**Experiment (not shipped):** fine-tuning the large specialist on 432 large-squad real train
+rows x8 D4 (3456 examples), 1 epoch, lr 5e-5, adapter_mult 4.0 improved real TEST30 value
+Pearson/MAE/CE (0.401/43.46/4.597 -> 0.518/37.59/4.408) but reduced policy top-1
+(0.375 -> 0.333) and real beam4 (43 cleared/26 3★/avg 28.31 -> 37/23/24.94). Shipped
+checkpoints therefore remain the non-D4 versions; D4 augmentation is available for a tuned
+retrain from scratch or lower-lr/multi-epoch schedules. D4 model-side equivariance is tested;
+transformed layouts were not re-simulated through `level_json` (labels assumed symmetric).
+
 ## Reproduce
 
 ```bash

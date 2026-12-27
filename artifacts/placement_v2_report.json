@@ -774,5 +774,56 @@
       },
       "note": "max_evals=10 optimizer run; difference is 1 clear across 30 samples and not a claimed improvement"
     }
+  },
+  "d4_augmentation": {
+    "status": "implemented and unit-tested; not used for shipped checkpoints",
+    "module": "src/ml/d4_augment.py",
+    "variants": 8,
+    "what_is_transformed": [
+      "tile_grid cells (row/col) + StageTileSummary rows/cols",
+      "routes_preview (col,row) polylines",
+      "predefined devices/units row/col/direction",
+      "example layout units row/col/direction",
+      "mirrored canonical range offsets for reflection variants (chirality)"
+    ],
+    "stage_id_scheme": "augmented stage_id = `<base>##d4_<variant>`; training normalizes trained_stage_ids back to base id",
+    "equivariance_checks": "physics prior score + transformed base range cells exact match across all 7 non-identity variants on main_01-07 (92 candidates); reflection variants included; tests in tests/test_d4_augment.py",
+    "training_flag": "PlacementModelManager.train_from_examples(..., d4_augment=True) / tools/train_placement_v2.py --d4-augment",
+    "experiment": {
+      "recipe": "fine-tune shipped large checkpoint on 432 large-squad real train rows x8 D4 variants (3456 examples), 1 epoch, lr=5e-5, adapter_lr_multiplier=4.0, seed=44, calibrated sim_grounded objective",
+      "before_real_test30": {
+        "policy_top1": 0.375,
+        "policy_ce": 4.5973,
+        "value_auc": 0.8409,
+        "value_pearson": 0.4006,
+        "value_mae": 43.4577,
+        "value_pairwise_acc": 0.7925
+      },
+      "after_real_test30": {
+        "policy_top1": 0.3333,
+        "policy_ce": 4.4077,
+        "value_auc": 0.8239,
+        "value_pearson": 0.5182,
+        "value_mae": 37.5946,
+        "value_pairwise_acc": 0.7736
+      },
+      "before_real_beam4": {
+        "cleared": 43,
+        "star3": 26,
+        "avg_score": 28.31,
+        "leaks": 289
+      },
+      "after_real_beam4": {
+        "cleared": 37,
+        "star3": 23,
+        "avg_score": 24.94,
+        "leaks": 300
+      },
+      "verdict": "value calibration (Pearson/MAE/CE) improved, but policy top-1 and real beam4 regressed in this 1-epoch fine-tune; shipped checkpoints remain the non-D4 versions. D4 augmentation is available for future retraining from scratch/tuned schedules."
+    },
+    "caveats": [
+      "D4 transform is verified for model-side stage/feature/candidate physics equivariance; logger/simulator labels are assumed D4-equivariant (transformed layouts not re-simulated through level_json).",
+      "On-the-fly x8 increases training prep/forward cost ~8x; full real train run took ~557s for 1 epoch on this CPU."
+    ]
   }
 }

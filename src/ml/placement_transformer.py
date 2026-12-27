@@ -40,6 +40,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from src.core.config import PLACEMENT_DATASET_FILE, PLACEMENT_MODEL_FILE
+from src.ml.d4_augment import (
+    D4_NON_IDENTITY,
+    augment_examples_d4,
+    d4_base_stage_id,
+    d4_stage_is_mirrored,
+    mirror_range_offsets,
+)
 from src.sim.danger_zone import CAMOUFLAGE_TILES, StageDangerMap, compute_stage_danger_map
 from src.core.geometry import DIR_VECTORS, route_passes_cell
 from src.operators.loadout import OperatorLoadout
@@ -102,6 +109,7 @@ class StagePlacementMapContext:
     hole_cells: list[tuple[int, int]]
     hole_set: set[tuple[int, int]]
     has_fly_routes: bool
+    mirror_ranges: bool
     upstream_of_tile: dict[tuple[int, int], set[tuple[int, int]]]
     tactical_tiles: list[tuple[int, int]]  # length N_tiles
     tile_to_idx: dict[tuple[int, int], int]
@@ -401,6 +409,7 @@ def extract_stage_map_context(
         upstream_of_tile=upstream_of_tile,
         tactical_tiles=tactical_tiles,
         tile_to_idx=tile_to_idx,
+        mirror_ranges=d4_stage_is_mirrored(stage.stage_id),
         tile_features=np.asarray(feat_rows, dtype=np.float32),
         tile_coords=np.asarray(coord_rows, dtype=np.int64),
         tile_coords_norm=np.asarray(coord_norm_rows, dtype=np.float32),
@@ -497,6 +506,9 @@ def enumerate_operator_candidates(
     )
 
     base_offs, skill_offs, base_rid, skill_lbl = get_loadout_range_offsets(loadout, phase=phase)
+    if getattr(map_ctx, "mirror_ranges", False):
+        base_offs = mirror_range_offsets(base_offs)
+        skill_offs = mirror_range_offsets(skill_offs)
     has_distinct_skill = set(skill_offs) != set(base_offs)
     tok_spec = resolve_token_deploy_spec(loadout)
     needs_in_range_summon_tile = bool(tok_spec is not None and tok_spec.must_be_in_owner_range)
@@ -1661,6 +1673,9 @@ class PlacementModelManager:
         is_ranged = f["is_ranged"] >= 0.5
         can_high_melee = f["high_ground_melee"] >= 0.5
         base_offs, skill_offs, base_rid, skill_lbl = get_loadout_range_offsets(lo, phase=mem.phase)
+        if getattr(map_ctx, "mirror_ranges", False):
+            base_offs = mirror_range_offsets(base_offs)
+            skill_offs = mirror_range_offsets(skill_offs)
         has_distinct_skill = set(skill_offs) != set(base_offs)
 
         best_choice: tuple[int, int, int, list[tuple[int, int]], list[tuple[int, int]]] | None = None
@@ -2649,6 +2664,7 @@ class PlacementModelManager:
         value_lr_multiplier: float = 1.0,
         adapter_lr_multiplier: float = 1.0,
         value_loss_weight: float = 0.55,
+        d4_augment: bool = False,
         freeze_v2_hidden: bool = False,
         freeze_v1_backbone: bool = False,
         trainable_prefix: str = "",
@@ -2671,6 +2687,11 @@ class PlacementModelManager:
         t0 = time.perf_counter()
         if objective not in ("legacy", "sim_grounded"):
             raise ValueError(f"Unknown placement training objective: {objective!r}")
+        if d4_augment:
+            # The 2D grid x 4-way facing problem is D4-symmetric: identity + 7 variants.
+            examples, stage_lookup = augment_examples_d4(
+                list(examples), stage_lookup, variants=D4_NON_IDENTITY, include_original=True
+            )
 
         @dataclass
         class _PreparedStep:
@@ -2833,6 +2854,8 @@ class PlacementModelManager:
                     base_cells = matched_cand.base_cells if matched_cand is not None else ()
                 else:
                     base_offs, _, _, _ = get_loadout_range_offsets(lo, phase=u.phase)
+                    if getattr(mctx, "mirror_ranges", False):
+                        base_offs = mirror_range_offsets(base_offs)
                     base_cells = tuple(project_range_to_grid(u.row, u.col, u.direction, base_offs, mctx.rows, mctx.cols))
 
                 t_idx = mctx.tile_to_idx.get((u.row, u.col))
@@ -3255,7 +3278,7 @@ class PlacementModelManager:
         val_mae = float(np.mean(abs_score_errs)) if abs_score_errs else 0.0
         n_expert = sum(1 for p in prepared if p.is_expert)
 
-        new_stage_ids = {p.map_ctx.stage.stage_id for p in prepared}
+        new_stage_ids = {d4_base_stage_id(p.map_ctx.stage.stage_id) for p in prepared}
         if not reset_before_train and self.trained_stage_ids:
             # Warm-start fine-tuning must not shrink the prior checkpoint's broad
             # stage coverage (it controls Bayesian OOD residual damping).

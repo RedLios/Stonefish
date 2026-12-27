@@ -526,6 +526,11 @@ def main() -> int:
     parser.add_argument("--freeze-v2-hidden", action="store_true")
     parser.add_argument("--freeze-v1-backbone", action="store_true", help="preserve all 92 legacy v1 tensors and train only v2.5 adapters")
     parser.add_argument(
+        "--d4-augment",
+        action="store_true",
+        help="augment training examples x8 with D4 rotations/reflections (grid, routes, ranges, layout)",
+    )
+    parser.add_argument(
         "--trainable-prefix",
         default="",
         help="freeze all parameters except names starting with this prefix (e.g. structure_refiner.)",
@@ -627,6 +632,7 @@ def main() -> int:
                     rank_weight=args.rank_weight,
                     score_diff_weight=args.score_diff_weight,
                     freeze_v2_hidden=bool(args.freeze_v2_hidden),
+                    d4_augment=bool(args.d4_augment),
                     freeze_v1_backbone=bool(args.freeze_v1_backbone),
                     trainable_prefix=args.trainable_prefix,
                     seed=args.seed + ep_i,
@@ -667,6 +673,7 @@ def main() -> int:
                 rank_weight=args.rank_weight,
                 score_diff_weight=args.score_diff_weight,
                 freeze_v2_hidden=bool(args.freeze_v2_hidden),
+                d4_augment=bool(args.d4_augment),
                 freeze_v1_backbone=bool(args.freeze_v1_backbone),
                 trainable_prefix=args.trainable_prefix,
                 seed=args.seed,
