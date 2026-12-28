@@ -1106,6 +1106,8 @@ pub struct AllySpec {
     pub is_hybrid_heal: bool,
     pub is_ranged: bool,
     pub can_high_ground_melee: bool,
+    pub can_deploy_melee: bool,
+    pub can_deploy_ranged: bool,
     pub ground_only: bool,
     pub air_priority: bool,
     pub can_stealth_reveal: bool,
@@ -1378,6 +1380,8 @@ fn parse_cells(v: &Value, k: &str) -> Vec<(i32, i32)> {
 
 impl AllySpec {
     pub fn from_value(v: &Value) -> Self {
+        let is_ranged = jb(v, "is_ranged", false);
+        let can_high_ground_melee = jb(v, "can_high_ground_melee", false);
         Self {
             uid: ju(v, "uid", 0),
             char_id: js(v, "char_id"),
@@ -1416,8 +1420,10 @@ impl AllySpec {
             active_damage_type: DamageType::from_str_opt(v.get("active_damage_type").and_then(Value::as_str)),
             is_pure_heal: jb(v, "is_pure_heal", false),
             is_hybrid_heal: jb(v, "is_hybrid_heal", false),
-            is_ranged: jb(v, "is_ranged", false),
-            can_high_ground_melee: jb(v, "can_high_ground_melee", false),
+            is_ranged,
+            can_high_ground_melee,
+            can_deploy_melee: jb(v, "can_deploy_melee", !is_ranged || can_high_ground_melee),
+            can_deploy_ranged: jb(v, "can_deploy_ranged", is_ranged || can_high_ground_melee),
             ground_only: jb(v, "ground_only", false),
             air_priority: jb(v, "air_priority", false),
             can_stealth_reveal: jb(v, "can_stealth_reveal", false),

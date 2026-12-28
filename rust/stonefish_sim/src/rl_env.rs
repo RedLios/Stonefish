@@ -22,11 +22,7 @@ pub fn extract_obs(world: &SimWorld) -> Vec<f32> {
         .filter(|e| e.alive && world.stage.enemy_specs[e.spec_idx].level_type == LevelType::Boss)
         .map(|e| (e.hp / e.max_hp.max(1.0)).clamp(0.0, 1.0))
         .fold(0.0_f64, f64::max);
-    let deploy_used = world
-        .allies
-        .iter()
-        .filter(|a| a.deployed && a.spec.uses_deploy_limit)
-        .count() as f64;
+    let deploy_used = world.active_deploy_used() as f64;
 
     obs.push((world.t / 300.0) as f32);
     obs.push((world.dp / 99.0) as f32);
@@ -37,8 +33,7 @@ pub fn extract_obs(world: &SimWorld) -> Vec<f32> {
     obs.push((active_enemies as f64 / 20.0).min(1.5) as f32);
     obs.push(boss_hp_r as f32);
 
-    let can_more_deploy = (deploy_used as i32) < world.stage.char_limit;
-    for a in &world.allies {
+    for (uid, a) in world.allies.iter().enumerate() {
         let hp_r = if a.deployed {
             (a.hp / a.max_hp.max(1.0)).clamp(0.0, 1.0)
         } else {
@@ -52,16 +47,7 @@ pub fn extract_obs(world: &SimWorld) -> Vec<f32> {
         let sk_act = if a.deployed && a.is_skill_active() { 1.0 } else { 0.0 };
         let cd_r = (a.cooldown_left / a.spec.respawn_time.max(1.0)).clamp(0.0, 1.0);
         let cost = a.current_deploy_cost();
-        let ready_dep = if !a.deployed
-            && !a.permanently_retired
-            && a.cooldown_left <= 0.0
-            && world.dp >= cost
-            && (!a.spec.uses_deploy_limit || can_more_deploy)
-        {
-            1.0
-        } else {
-            0.0
-        };
+        let ready_dep = if world.can_deploy_unit(uid) { 1.0 } else { 0.0 };
         obs.push(if a.deployed { 1.0 } else { 0.0 });
         obs.push(hp_r as f32);
         obs.push(sp_r as f32);
@@ -113,32 +99,11 @@ pub fn compute_action_mask(world: &SimWorld) -> Vec<bool> {
     let k = world.allies.len();
     let mut mask = vec![false; 1 + 3 * k];
     mask[0] = true;
-    let dep_used = world
-        .allies
-        .iter()
-        .filter(|a| a.deployed && a.spec.uses_deploy_limit)
-        .count() as i32;
 
     for (uid, a) in world.allies.iter().enumerate() {
-        // Deploy
-        if !a.deployed
-            && !a.permanently_retired
-            && a.cooldown_left <= 0.0
-            && !a.spec.excluded
-            && (a.spec.unlock_at_sec <= 0.0 || world.t >= a.spec.unlock_at_sec - 1e-6)
-            && (!a.spec.is_trap || a.trap_stock > 0)
-            && (!a.spec.is_token || (a.spec.owner_uid >= 0 && world.allies[a.spec.owner_uid as usize].deployed))
-            && (!a.spec.uses_deploy_limit || dep_used < world.stage.char_limit)
-            && world.dp >= a.current_deploy_cost()
-        {
-            let occ = !a.spec.is_trap
-                && world
-                    .allies
-                    .iter()
-                    .any(|o| o.deployed && !o.spec.is_trap && o.row == a.row && o.col == a.col);
-            if !occ {
-                mask[1 + uid] = true;
-            }
+        // Deploy (uses the exact same legality check as `SimWorld::deploy_unit`)
+        if world.can_deploy_unit(uid) {
+            mask[1 + uid] = true;
         }
         // Cast skill
         if a.deployed

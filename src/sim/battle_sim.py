@@ -762,6 +762,8 @@ class _AllyUnit:
     trap_stock: int
     base_cells: frozenset[tuple[int, int]]
     skill_cells: frozenset[tuple[int, int]]
+    can_deploy_melee: bool = True
+    can_deploy_ranged: bool = False
     owner_uid: int = -1
     is_ammo_skill: bool = False
     ammo_max: int = 0
@@ -1842,6 +1844,8 @@ def _build_ally_unit(
             is_pure_heal=False,
             is_hybrid_heal=False,
             is_ranged=(tok.position == "RANGED"),
+            can_deploy_melee=(str(tok.position or "MELEE").upper() in ("MELEE", "ALL")),
+            can_deploy_ranged=(str(tok.position or "MELEE").upper() in ("RANGED", "ALL")),
             ground_only=(tok.position == "MELEE" and tok.range_tiles <= 2 and not tok.is_aoe),
             air_priority=False,
             can_stealth_reveal=can_rev,
@@ -3340,6 +3344,8 @@ def _build_ally_unit(
         is_pure_heal=is_pure_heal,
         is_hybrid_heal=is_hybrid_heal,
         is_ranged=(f["is_ranged"] >= 0.5),
+        can_deploy_melee=((f["is_ranged"] < 0.5) or (f.get("high_ground_melee", 0.0) >= 0.5)),
+        can_deploy_ranged=((f["is_ranged"] >= 0.5) or (f.get("high_ground_melee", 0.0) >= 0.5)),
         ground_only=(f["ground_only_attack"] >= 0.5),
         air_priority=(f["air_priority"] >= 0.5 or f["can_takeoff"] >= 0.5),
         can_stealth_reveal=(
@@ -5836,6 +5842,22 @@ def simulate_stage_battle(
                     break
                 continue
 
+            def _tile_buildable_ok(rc_chk: tuple[int, int]) -> bool:
+                rr_c, cc_c = rc_chk
+                if not (0 <= rr_c < rows and 0 <= cc_c < cols):
+                    return False
+                if (not u.is_token) and rc_chk in runes.forbid_locations:
+                    return False
+                bt_c = grid[rr_c][cc_c].buildable_type
+                if bt_c == "MELEE":
+                    return u.can_deploy_melee
+                if bt_c == "RANGED":
+                    return u.can_deploy_ranged
+                if bt_c == "ALL":
+                    return u.can_deploy_melee or u.can_deploy_ranged
+                return False
+
+            cur_tile_ok = _tile_buildable_ok(prev_rc_before_dep)
             # Dynamic Multi-Tile Redeployment (for ALL redeploys OR when planned tile is occupied/forbidden!)
             # Honor an explicit caller-provided `redeploy_hint` on its first execution if that tile is free.
             explicit_planned_ok = (
@@ -5843,10 +5865,10 @@ def simulate_stage_battle(
                 and u.relocated_once
                 and u.deploy_count == 1
                 and prev_rc_before_dep not in occupied_now
-                and prev_rc_before_dep not in runes.forbid_locations
+                and cur_tile_ok
             )
-            # Honor `global_forbid_location` strictly on initial placement (`deploy_count == 0`)
-            if (not u.is_token) and u.deploy_count == 0 and prev_rc_before_dep in runes.forbid_locations:
+            # Honor tile buildability & `global_forbid_location` strictly on initial placement (`deploy_count == 0`)
+            if u.deploy_count == 0 and not cur_tile_ok:
                 continue
             need_dyn_tile = (
                 (not u.is_token)
@@ -5866,7 +5888,7 @@ def simulate_stage_battle(
                     _relocate_ally_to_hint(u, dyn_hint, stage)
                     if (u.hint.row, u.hint.col) != prev_rc_before_dep:
                         u.relocated_once = True
-            elif (not u.is_token) and prev_rc_before_dep in runes.forbid_locations:
+            elif not _tile_buildable_ok((u.hint.row, u.hint.col)):
                 continue
             elif (not u.is_trap) and (u.hint.row, u.hint.col) in occupied_now:
                 continue

@@ -706,6 +706,8 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "is_hybrid_heal": bool(u.is_hybrid_heal),
         "is_ranged": bool(u.is_ranged),
         "can_high_ground_melee": bool(u.hint.loadout.features.get("high_ground_melee", 0.0) >= 0.5),
+        "can_deploy_melee": bool(u.can_deploy_melee),
+        "can_deploy_ranged": bool(u.can_deploy_ranged),
         "ground_only": bool(u.ground_only),
         "air_priority": bool(u.air_priority),
         "can_stealth_reveal": bool(u.can_stealth_reveal),

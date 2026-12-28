@@ -1208,12 +1208,76 @@ impl SimWorld {
     }
 
     #[inline]
-    fn active_deploy_used(&self) -> i32 {
+    pub(crate) fn active_deploy_used(&self) -> i32 {
         self.allies
             .iter()
             .filter(|a| a.deployed)
             .map(|a| a.deploy_limit_cost)
             .sum()
+    }
+
+    /// Check whether `(r, c)` is a legal buildable tile for unit `uid` (matches `can_place_loadout_on_cell`).
+    #[inline]
+    pub fn is_tile_buildable_for_unit(&self, uid: usize, r: i32, c: i32) -> bool {
+        let Some(cell) = self.stage.cell(r, c) else {
+            return false;
+        };
+        let Some(a) = self.allies.get(uid) else {
+            return false;
+        };
+        if !a.spec.is_token && cell.is_forbidden {
+            return false;
+        }
+        match cell.buildable {
+            BuildableType::Melee => a.spec.can_deploy_melee,
+            BuildableType::Ranged => a.spec.can_deploy_ranged,
+            BuildableType::All => a.spec.can_deploy_melee || a.spec.can_deploy_ranged,
+            BuildableType::None => false,
+        }
+    }
+
+    /// Single source of truth for deploy legality (shared by `deploy_unit` and RL `compute_action_mask`).
+    pub fn can_deploy_unit(&self, uid: usize) -> bool {
+        let Some(a) = self.allies.get(uid) else {
+            return false;
+        };
+        if a.deployed || a.permanently_retired || a.cooldown_left > 0.0 || a.spec.excluded {
+            return false;
+        }
+        if a.spec.unlock_at_sec > 0.0 && self.t < a.spec.unlock_at_sec - 1e-6 {
+            return false;
+        }
+        if a.spec.is_trap && a.trap_stock <= 0 {
+            return false;
+        }
+        if a.spec.is_token && (a.spec.owner_uid < 0 || !self.allies[a.spec.owner_uid as usize].deployed) {
+            return false;
+        }
+        if a.spec.uses_deploy_limit && self.active_deploy_used() >= self.stage.char_limit {
+            return false;
+        }
+        let req_cost = a.current_deploy_cost();
+        if self.dp < req_cost {
+            return false;
+        }
+        let r = a.row;
+        let c = a.col;
+        if !self.is_tile_buildable_for_unit(uid, r, c) {
+            return false;
+        }
+        if !a.spec.is_trap {
+            let occupied = self.allies.iter().any(|o| {
+                o.deployed
+                    && !o.spec.is_trap
+                    && o.devoured_by_eid < 0
+                    && ((o.row == r && o.col == c)
+                        || (o.spec.is_anchor_dash_skill && o.anchor_dashed && o.orig_row == r && o.orig_col == c))
+            });
+            if occupied {
+                return false;
+            }
+        }
+        true
     }
 
     #[inline]
@@ -2537,45 +2601,10 @@ impl SimWorld {
 
     /// Deploy an ally at its configured tile (used by both heuristic loop and RL actions!).
     pub fn deploy_unit(&mut self, uid: usize) -> bool {
-        let a = &self.allies[uid];
-        if a.deployed || a.permanently_retired || a.cooldown_left > 0.0 || a.spec.excluded {
+        if !self.can_deploy_unit(uid) {
             return false;
         }
-        if a.spec.unlock_at_sec > 0.0 && self.t < a.spec.unlock_at_sec - 1e-6 {
-            return false;
-        }
-        if a.spec.is_trap && a.trap_stock <= 0 {
-            return false;
-        }
-        if a.spec.is_token && (a.spec.owner_uid < 0 || !self.allies[a.spec.owner_uid as usize].deployed) {
-            return false;
-        }
-        if a.spec.uses_deploy_limit && self.active_deploy_used() >= self.stage.char_limit {
-            return false;
-        }
-        let req_cost = a.current_deploy_cost();
-        if self.dp < req_cost {
-            return false;
-        }
-        let r = a.row;
-        let c = a.col;
-        if let Some(cell) = self.stage.cell(r, c) {
-            if !a.spec.is_token && cell.is_forbidden {
-                return false;
-            }
-        }
-        if !a.spec.is_trap {
-            let occupied = self.allies.iter().any(|o| {
-                o.deployed
-                    && !o.spec.is_trap
-                    && o.devoured_by_eid < 0
-                    && ((o.row == r && o.col == c)
-                        || (o.spec.is_anchor_dash_skill && o.anchor_dashed && o.orig_row == r && o.orig_col == c))
-            });
-            if occupied {
-                return false;
-            }
-        }
+        let req_cost = self.allies[uid].current_deploy_cost();
 
         self.dp -= req_cost;
         self.deploy_counter += 1;
@@ -4472,6 +4501,9 @@ impl SimWorld {
                             && self.allies[uid].col == act.col
                         {
                             advance = true;
+                        } else if !self.is_tile_buildable_for_unit(uid, act.row, act.col) {
+                            // Illegal/unbuildable tile in scripted timeline: skip instead of deadlocking
+                            advance = true;
                         } else {
                             // If same operator was still deployed elsewhere (missed retreat), clear it first
                             if self.allies[uid].deployed {
@@ -5035,14 +5067,13 @@ impl SimWorld {
     }
 
     fn select_and_apply_dynamic_redeploy(&mut self, uid: usize) -> bool {
-        let (is_token, is_trap, pre_dep, is_ranged, can_high_m, is_fr, on_dep_aoe, dep_cnt, is_pure_heal, ground_only, air_prio, orig_r, orig_c, orig_dir) = {
+        let (is_token, is_trap, pre_dep, is_ranged, is_fr, on_dep_aoe, dep_cnt, is_pure_heal, ground_only, air_prio, orig_r, orig_c, orig_dir) = {
             let u = &self.allies[uid];
             (
                 u.spec.is_token,
                 u.spec.is_trap,
                 u.spec.pre_deployed,
                 u.spec.is_ranged,
-                u.spec.can_high_ground_melee,
                 u.spec.is_fast_redeploy,
                 u.spec.on_deploy_aoe_atk_scale,
                 u.deploy_count,
@@ -5152,17 +5183,7 @@ impl SimWorld {
                     Some(cl) => cl,
                     None => continue,
                 };
-                if cell.is_forbidden || cell.is_hole || cell.is_wall {
-                    continue;
-                }
-                let legal = if is_ranged {
-                    matches!(cell.buildable, BuildableType::Ranged | BuildableType::All)
-                } else if can_high_m {
-                    matches!(cell.buildable, BuildableType::Melee | BuildableType::Ranged | BuildableType::All)
-                } else {
-                    matches!(cell.buildable, BuildableType::Melee | BuildableType::All)
-                };
-                if !legal || self.is_tile_occupied_now(rr, cc) {
+                if cell.is_hole || cell.is_wall || !self.is_tile_buildable_for_unit(uid, rr, cc) || self.is_tile_occupied_now(rr, cc) {
                     continue;
                 }
                 let mut base_sc = 0.0;
@@ -5361,14 +5382,14 @@ impl SimWorld {
                 let u = &self.allies[uid];
                 (u.spec.pre_deployed, u.spec.redeploy.is_some(), u.relocated_once, u.row, u.col)
             };
-            let cur_forbidden = self.stage.cell(cur_r, cur_c).map_or(false, |cl| cl.is_forbidden);
+            let cur_tile_ok = self.is_tile_buildable_for_unit(uid, cur_r, cur_c);
             let cur_occupied = !u_is_trap && self.is_tile_occupied_now(cur_r, cur_c);
             let explicit_planned_ok = has_redep_spec
                 && reloc_once
                 && u_dep_cnt == 1
                 && !cur_occupied
-                && !cur_forbidden;
-            if !u_is_token && u_dep_cnt == 0 && cur_forbidden {
+                && cur_tile_ok;
+            if u_dep_cnt == 0 && !cur_tile_ok {
                 continue;
             }
             let need_dyn_tile = !u_is_token
@@ -5380,7 +5401,7 @@ impl SimWorld {
                 if !self.select_and_apply_dynamic_redeploy(uid) {
                     continue;
                 }
-            } else if (!u_is_token && cur_forbidden) || cur_occupied {
+            } else if !cur_tile_ok || cur_occupied {
                 continue;
             }
             self.deploy_unit(uid);

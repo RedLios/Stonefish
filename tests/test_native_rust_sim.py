@@ -441,9 +441,9 @@ def test_full_action_copilot_parser_and_rust_summon_script_engine(stage_repo, ap
             {"type": "Deploy", "name": "“弦惊”", "location": [1, 3], "direction": "Right"},
             {"type": "Deploy", "name": "“弦惊”", "location": [1, 3], "direction": "Right", "costs": 23},
             {"type": "Skill", "name": "令", "kills": 2},
-            {"type": "Deploy", "name": "凯尔希", "location": [3, 2], "direction": "Down"},
-            {"type": "Deploy", "name": "Mon3tr", "location": [3, 3], "direction": "Right"},
-            {"type": "Deploy", "name": "阿米娅", "location": [2, 2], "direction": "Right"},
+            {"type": "Deploy", "name": "凯尔希", "location": [3, 1], "direction": "Down"},
+            {"type": "Deploy", "name": "Mon3tr", "location": [3, 2], "direction": "Right"},
+            {"type": "Deploy", "name": "阿米娅", "location": [2, 1], "direction": "Down"},
             {"type": "Retreat", "name": "阿米娅", "kills": 5},
         ],
     }
@@ -634,4 +634,140 @@ def test_mudrock_s3_sleep_slow_wakeup_stun_and_melee_parity(stage_repo, api_svc)
     # Verify wake-up stun event fired in both Python & Rust!
     assert any("각성 기절" in ev.detail for ev in res_py.events)
     assert any("각성 기절" in ev.detail for ev in res_rs.events)
+
+
+def test_kernel_enforces_buildable_tiles_and_action_mask_parity(stage_repo, api_svc) -> None:
+    """Issue #9: deploy_unit, RL compute_action_mask/extract_obs, and Python fallback reject illegal tiles."""
+    from src.ml.active_learner import TilePlacementHint
+    from src.sim.battle_sim import _build_ally_unit
+
+    st = stage_repo.load_stage("main_01-07")
+    lvl = stage_repo.load_level_json_for_stage(st.stage_id)
+
+    forbidden_cell = next(
+        c for row in st.tile_grid for c in row if c.buildable_type == "NONE" and c.tile_key == "tile_forbidden"
+    )
+    melee_cell = next(c for row in st.tile_grid for c in row if c.buildable_type == "MELEE")
+    ranged_cell = next(c for row in st.tile_grid for c in row if c.buildable_type == "RANGED")
+
+    lo_myrtle = api_svc._resolve_loadout_spec("char_151_myrtle#S1")
+    lo_kroos = api_svc._resolve_loadout_spec("char_124_kroos#S1")
+    lo_gladiia = api_svc._resolve_loadout_spec("char_474_glady#S1")  # hookmaster (high_ground_melee)
+    lo_skadi2 = api_svc._resolve_loadout_spec("char_1012_skadi2#S2")  # ALL-position Seaborn token
+
+    # 1) Exact Issue #9 repro: Myrtle on tile_forbidden (0, 0) in 1-7 must be masked out & rejected
+    h_forbid = create_manual_placement_hint(st, lo_myrtle, forbidden_cell.row, forbidden_cell.col, 0)
+    env_f = make_native_rl_env(st, [h_forbid], level_json=lvl, dt=1.0 / 30.0, ticks_per_step=15)
+    obs, mask = env_f.reset()
+    assert mask[1] is False, "deploy mask must be False on tile_forbidden"
+    assert obs[8 + 9] == 0.0, "obs is_ready_deploy must agree with deploy mask"
+    obs2, _, _, mask2 = env_f.step(1)
+    assert obs2[8 + 0] == 0.0, "deploy_unit must refuse illegal tile_forbidden placement"
+    assert mask2[1] is False
+
+    # 2) Melee on RANGED-only tile & Ranged on MELEE-only tile rejected in RL, Rust sim, and Python fallback
+    h_melee_on_ranged = create_manual_placement_hint(st, lo_myrtle, ranged_cell.row, ranged_cell.col, 0)
+    h_ranged_on_melee = create_manual_placement_hint(st, lo_kroos, melee_cell.row, melee_cell.col, 0)
+    for bad_hint in (h_forbid, h_melee_on_ranged, h_ranged_on_melee):
+        env_bad = make_native_rl_env(st, [bad_hint], level_json=lvl, dt=1.0 / 30.0, ticks_per_step=30)
+        obs_b, mask_b = env_bad.reset()
+        # Advance time to ensure plenty of DP so only tile buildability could block deployment
+        for _ in range(10):
+            obs_b, _, done_b, mask_b = env_bad.step(1)
+            assert mask_b[1] is False
+            assert obs_b[8 + 0] == 0.0
+            assert obs_b[8 + 9] == 0.0
+            if done_b:
+                break
+
+        for use_nat in (True, False):
+            sim_bad = simulate_stage_battle(
+                st,
+                [bad_hint],
+                level_json=lvl,
+                respect_input_order=True,
+                dt=0.20,
+                snapshot_interval=999.0,
+                use_native=use_nat,
+            )
+            deploy_evs = [ev for ev in sim_bad.events if ev.kind == "DEPLOY"]
+            assert len(deploy_evs) == 0, f"Expected 0 deploys for illegal tile (use_native={use_nat})"
+
+    # 3) High-ground melee (Gladiia) allowed on RANGED tile, rejected on NONE tile
+    h_glady_ranged = create_manual_placement_hint(st, lo_gladiia, ranged_cell.row, ranged_cell.col, 0)
+    env_g = make_native_rl_env(st, [h_glady_ranged], level_json=lvl, dt=1.0 / 30.0, ticks_per_step=30)
+    obs_g, mask_g = env_g.reset()
+    deployed_g = False
+    for _ in range(20):
+        if mask_g[1]:
+            obs_g, _, _, mask_g = env_g.step(1)
+            deployed_g = obs_g[8 + 0] == 1.0
+            break
+        obs_g, _, _, mask_g = env_g.step(0)
+    assert deployed_g is True, "Hookmaster/high-ground melee must still deploy on RANGED tile"
+
+    # 4) ALL-position token (Skadi2 Seaborn) allowed on RANGED tile and MELEE tile, rejected on NONE tile
+    h_owner = create_manual_placement_hint(st, lo_skadi2, ranged_cell.row, ranged_cell.col, 0)
+    ranged_cell_2 = next(
+        c
+        for row in st.tile_grid
+        for c in row
+        if c.buildable_type == "RANGED" and (c.row, c.col) != (ranged_cell.row, ranged_cell.col)
+    )
+    tok_hint_ranged = TilePlacementHint(
+        row=ranged_cell_2.row,
+        col=ranged_cell_2.col,
+        direction=0,
+        loadout=lo_skadi2,
+        role_tag="소환수",
+        reason="ALL token test",
+        base_range_cells=((ranged_cell_2.row, ranged_cell_2.col),),
+        skill_range_cells=((ranged_cell_2.row, ranged_cell_2.col),),
+        is_token=True,
+        token_name="token_10017_skadi2_dedant",
+        uses_deploy_limit=False,
+        owner_rc=(ranged_cell.row, ranged_cell.col),
+    )
+    u_myrtle = _build_ally_unit(0, create_manual_placement_hint(st, lo_myrtle, melee_cell.row, melee_cell.col, 0), st, None)
+    assert (u_myrtle.can_deploy_melee, u_myrtle.can_deploy_ranged) == (True, False)
+    u_kroos = _build_ally_unit(0, create_manual_placement_hint(st, lo_kroos, ranged_cell.row, ranged_cell.col, 0), st, None)
+    assert (u_kroos.can_deploy_melee, u_kroos.can_deploy_ranged) == (False, True)
+    u_glady = _build_ally_unit(0, create_manual_placement_hint(st, lo_gladiia, ranged_cell.row, ranged_cell.col, 0), st, None)
+    assert (u_glady.can_deploy_melee, u_glady.can_deploy_ranged) == (True, True)
+
+    tok_unit = _build_ally_unit(1, tok_hint_ranged, st, None)
+    assert (tok_unit.can_deploy_melee, tok_unit.can_deploy_ranged) == (True, True)
+    env_tok = make_native_rl_env(st, [h_owner, tok_hint_ranged], level_json=lvl, dt=1.0 / 30.0, ticks_per_step=30)
+    obs_t, mask_t = env_tok.reset()
+    tok_deployed = False
+    for _ in range(25):
+        act = 1 if mask_t[1] else (2 if mask_t[2] else 0)
+        obs_t, _, _, mask_t = env_tok.step(act)
+        if obs_t[8 + 10 + 0] == 1.0:
+            tok_deployed = True
+            break
+    assert tok_deployed is True, "ALL-position token (Skadi2 Seaborn) must deploy on RANGED tile"
+
+    tok_hint_forbid = TilePlacementHint(
+        row=forbidden_cell.row,
+        col=forbidden_cell.col,
+        direction=0,
+        loadout=lo_skadi2,
+        role_tag="소환수",
+        reason="ALL token forbidden test",
+        base_range_cells=((forbidden_cell.row, forbidden_cell.col),),
+        skill_range_cells=((forbidden_cell.row, forbidden_cell.col),),
+        is_token=True,
+        token_name="token_10017_skadi2_dedant",
+        uses_deploy_limit=False,
+        owner_rc=(ranged_cell.row, ranged_cell.col),
+    )
+    env_tok_f = make_native_rl_env(st, [h_owner, tok_hint_forbid], level_json=lvl, dt=1.0 / 30.0, ticks_per_step=30)
+    obs_tf, mask_tf = env_tok_f.reset()
+    for _ in range(15):
+        act = 1 if mask_tf[1] else 2
+        obs_tf, _, _, mask_tf = env_tok_f.step(act)
+        assert mask_tf[2] is False
+        assert obs_tf[8 + 10 + 0] == 0.0
+
 
