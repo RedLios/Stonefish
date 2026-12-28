@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from src.core.roster import RosterEntry, UserRoster, resolve_operator_spec
-from src.ml.active_learner import TilePlacementHint
+from src.ml.active_learner import TilePlacementHint, _classify_unit_role
 from src.operators.loadout import OperatorLoadout
 from src.sim.battle_sim import (
     _AllyUnit,
@@ -1600,7 +1600,7 @@ def compile_loadout_pool_native(
             col=0,
             direction=0,
             loadout=lo,
-            role_tag=ent.role_tag or ("소환수" if ent.is_token else ""),
+            role_tag=ent.role_tag or ("소환수" if ent.is_token else _classify_unit_role(lo)),
             reason="pool_template",
             base_range_cells=((0, 0),),
             skill_range_cells=((0, 0),),

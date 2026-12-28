@@ -2259,7 +2259,11 @@ pub fn materialize_gene_episode(
             a.tile_def_mult = cell.tile_def_mult;
             a.tile_regen_hps = cell.tile_regen_hps;
             a.tile_regen_pct_per_sec = cell.tile_regen_pct_per_sec;
-            a.tile_hazard_dps = cell.tile_hazard_dps;
+            a.tile_hazard_dps = if a.is_trap || a.is_skadi2_seaborn {
+                0.0
+            } else {
+                cell.tile_hazard_dps
+            };
             a.tile_volcano_dmg = cell.tile_volcano_dmg;
             a.tile_volcano_cd = cell.tile_volcano_cd;
             a.tile_aspd_bonus = cell.tile_aspd_bonus;
@@ -2364,16 +2368,24 @@ pub fn materialize_gene_episode(
         }
     }
 
-    // Build deploy_order_uids: operators first, then tokens (preserving input order)
+    // Build deploy_order_uids: each operator immediately followed by its owned tokens
+    // (matches `compile_episode_json` deploy_queue ordering).
     let mut deploy_order_uids: Vec<usize> = Vec::with_capacity(allies.len());
+    let mut used_tok: Vec<bool> = vec![false; allies.len()];
     for a in &allies {
         if !a.is_token {
             deploy_order_uids.push(a.uid);
+            for t in &allies {
+                if t.is_token && !used_tok[t.uid] && t.owner_uid == a.uid as i32 {
+                    deploy_order_uids.push(t.uid);
+                    used_tok[t.uid] = true;
+                }
+            }
         }
     }
-    for a in &allies {
-        if a.is_token {
-            deploy_order_uids.push(a.uid);
+    for t in &allies {
+        if t.is_token && !used_tok[t.uid] {
+            deploy_order_uids.push(t.uid);
         }
     }
 

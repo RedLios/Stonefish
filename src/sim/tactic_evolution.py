@@ -22,6 +22,7 @@ from typing import Any, Callable, Sequence
 from src.core.roster import UserRoster
 from src.ml.active_learner import (
     TilePlacementHint,
+    _classify_unit_role,
     can_place_loadout_on_cell,
     create_manual_placement_hint,
 )
@@ -468,7 +469,7 @@ def _build_templates(
                 loadout=lo,
                 is_token=False,
                 owner_slot_idx=None,
-                role_tag=(seed_h.role_tag if seed_h and seed_h.role_tag else ""),
+                role_tag=(seed_h.role_tag if seed_h and seed_h.role_tag else _classify_unit_role(lo)),
                 token_name="",
                 token_index=0,
                 token_total=0,
