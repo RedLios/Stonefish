@@ -599,4 +599,72 @@ def test_gene_eval_and_json_playback_parity_tokens_and_vanguards() -> None:
             ), f"Gene vs JSON mismatch on {stage_id} seed={seed}"
 
 
+def test_spec_evolution_opt_in_robust_dts_verifies_all_dts() -> None:
+    """Issue #13: opt-in `robust_dts` requires clears to hold across every requested dt,
+    while defaulting to off (empty tuple) for backward compatibility."""
+    from src.api.api_server import StonefishApiService
+    from src.sim.battle_sim import simulate_stage_battle
+    from src.sim.tactic_evolution import _overlay_genome_roster
+
+    svc = StonefishApiService()
+    eng = svc.loadout_engine
+    repo = svc._stage_repo
+    stage = repo.load_stage("1-7")
+    lvl = repo.load_level_json_for_stage(stage.stage_id)
+    base_los = [eng.resolve_loadout(q)[1] for q in ("실버애쉬#S3", "사리아#S1")]
+
+    # Default off: robust_dts stays empty
+    res_default = evolve_placements_with_simulator(
+        stage,
+        base_los,
+        level_json=lvl,
+        stage_repo=repo,
+        evolution_mode="spec",
+        population_size=20,
+        elite_count=4,
+        offspring_per_elite=4,
+        max_generations=3,
+        seed=5,
+    )
+    assert res_default.robust_dts == ()
+
+    # Opt-in multi-dt: every discovered clear must actually clear at BOTH 0.20 and 1/30
+    dts = (0.20, 1.0 / 30.0)
+    res_robust = evolve_placements_with_simulator(
+        stage,
+        base_los,
+        level_json=lvl,
+        stage_repo=repo,
+        evolution_mode="spec",
+        robust_dts=dts,
+        population_size=24,
+        elite_count=5,
+        offspring_per_elite=4,
+        max_generations=4,
+        seed=5,
+    )
+    assert len(res_robust.robust_dts) == 2
+    assert res_robust.sim_result.cleared is True
+    assert len(res_robust.discovered_clears) >= 1
+
+    winner = res_robust.discovered_clears[0]
+    w_roster = _overlay_genome_roster(None, winner.unit_specs)
+    for dt_chk in dts:
+        chk_sim = simulate_stage_battle(
+            stage,
+            winner.placements,
+            level_json=lvl,
+            roster=w_roster,
+            respect_input_order=True,
+            retreat_policies=winner.retreat_policies or None,
+            skill_timings=winner.skill_timings or None,
+            redeploy_specs=winner.redeploy_specs or None,
+            mine_timings=winner.mine_timings or None,
+            dt=dt_chk,
+            snapshot_interval=9999.0,
+        )
+        assert chk_sim.cleared is True, f"Robust clear failed at dt={dt_chk}"
+
+
+
 
