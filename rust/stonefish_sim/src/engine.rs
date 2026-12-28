@@ -161,6 +161,10 @@ pub struct AllyState {
     pub abyssal_bonus_atk_flat: f64,
     pub anchor_dashed: bool,
     pub first_hit_eids: Vec<usize>,
+    pub hot_hps: f64,
+    pub hot_elem_hps: f64,
+    pub hot_left: f64,
+    pub hot_stacks: i32,
     pub blocked_enemy_ids: Vec<usize>,
     pub is_auto_spawned: bool,
     pub despawn_on_owner_skill_end: bool,
@@ -275,6 +279,10 @@ impl AllyState {
             abyssal_bonus_atk_flat: 0.0,
             anchor_dashed: false,
             first_hit_eids: Vec::new(),
+            hot_hps: 0.0,
+            hot_elem_hps: 0.0,
+            hot_left: 0.0,
+            hot_stacks: 0,
             blocked_enemy_ids: Vec::new(),
             is_auto_spawned: false,
             despawn_on_owner_skill_end: false,
@@ -411,6 +419,10 @@ pub struct EnemyState {
     pub altar_enhanced: bool,
     pub devoured_once: bool,
     pub devoured_ally_uid: i32,
+    pub evade_left: f64,
+    pub evade_hp_triggered: bool,
+    pub dormant_left: f64,
+    pub dormant_awake: bool,
     // Fallback override when child split uses scaled parent spec
     pub atk_override: Option<f64>,
     pub speed_override: Option<f64>,
@@ -478,6 +490,8 @@ struct TickBuffs {
     insp_def: Vec<f64>,
     range_regen_hps: Vec<f64>,
     range_heal_hps: Vec<f64>,
+    range_elem_hps: Vec<f64>,
+    range_elem_dr: Vec<f64>,
 }
 
 impl TickBuffs {
@@ -492,6 +506,8 @@ impl TickBuffs {
             self.insp_def.resize(n, 0.0);
             self.range_regen_hps.resize(n, 0.0);
             self.range_heal_hps.resize(n, 0.0);
+            self.range_elem_hps.resize(n, 0.0);
+            self.range_elem_dr.resize(n, 0.0);
         }
     }
 
@@ -510,6 +526,8 @@ impl TickBuffs {
         self.insp_def[..n].fill(0.0);
         self.range_regen_hps[..n].fill(0.0);
         self.range_heal_hps[..n].fill(0.0);
+        self.range_elem_hps[..n].fill(0.0);
+        self.range_elem_dr[..n].fill(0.0);
     }
 }
 
@@ -542,6 +560,10 @@ pub struct SimWorld {
     pub snapshot_interval: f64,
     pub next_snap_t: f64,
     pub stage_ref_threat: f64,
+    pub sentinel_alerted: bool,
+    pub sentinel_alert_atk_pct: f64,
+    pub sentinel_alert_def_pct: f64,
+    pub has_tide_controller: bool,
 
     // Live simulation clocks & counters
     pub t: f64,
@@ -556,6 +578,7 @@ pub struct SimWorld {
     pub stalemate_triggered: bool,
     pub dp: f64,
     pub max_dp: f64,
+    pub next_deploy_cost_discount: f64,
     pub life_points: i32,
     pub killed: i32,
     pub total_enemies: i32,
@@ -627,15 +650,74 @@ impl SimWorld {
             .collect();
 
         let mut squad_respawn_mult = 1.0_f64;
+        let mut squad_init_dp_add = 0.0_f64;
+        let mut sq_prof_sp_adds: Vec<(String, f64)> = Vec::new();
+        let mut sq_prof_cost_adds: Vec<(String, f64)> = Vec::new();
+        let mut sq_prof_hp_adds: Vec<(String, f64)> = Vec::new();
         for a in &allies {
-            if !a.spec.is_token && a.spec.squad_respawn_mult < squad_respawn_mult {
+            if a.spec.is_token || a.spec.is_trap || a.spec.excluded {
+                continue;
+            }
+            if a.spec.squad_respawn_mult < squad_respawn_mult {
                 squad_respawn_mult = a.spec.squad_respawn_mult;
+            }
+            if a.spec.squad_init_dp_bonus > 0.0 {
+                squad_init_dp_add += a.spec.squad_init_dp_bonus;
+            }
+            if a.spec.squad_prof_init_sp > 0.0 && !a.spec.squad_prof_init_sp_target.is_empty() {
+                sq_prof_sp_adds.push((a.spec.squad_prof_init_sp_target.clone(), a.spec.squad_prof_init_sp));
+            }
+            if a.spec.squad_prof_cost_delta < 0.0 && !a.spec.squad_prof_cost_target.is_empty() {
+                sq_prof_cost_adds.push((a.spec.squad_prof_cost_target.clone(), a.spec.squad_prof_cost_delta));
+            }
+            if a.spec.squad_prof_hp_pct > 0.0 && !a.spec.squad_prof_hp_target.is_empty() {
+                sq_prof_hp_adds.push((a.spec.squad_prof_hp_target.clone(), a.spec.squad_prof_hp_pct));
+            }
+        }
+        if !sq_prof_sp_adds.is_empty() || !sq_prof_cost_adds.is_empty() || !sq_prof_hp_adds.is_empty() {
+            for a in &mut allies {
+                if a.spec.is_token || a.spec.is_trap || a.spec.profession.is_empty() {
+                    continue;
+                }
+                let mut sp_bon = 0.0_f64;
+                for (tgt, val) in &sq_prof_sp_adds {
+                    if tgt == &a.spec.profession {
+                        sp_bon += *val;
+                    }
+                }
+                if sp_bon > 0.0 && a.spec.sp_cost > 0.0 {
+                    a.spec.init_sp = (a.spec.init_sp + sp_bon).min(a.spec.sp_cost);
+                }
+                let mut c_del = 0.0_f64;
+                for (tgt, val) in &sq_prof_cost_adds {
+                    if tgt == &a.spec.profession {
+                        c_del += *val;
+                    }
+                }
+                if c_del < 0.0 {
+                    a.spec.deploy_cost = (a.spec.deploy_cost + c_del).max(0.0);
+                }
+                let mut hp_pct = 0.0_f64;
+                for (tgt, val) in &sq_prof_hp_adds {
+                    if tgt == &a.spec.profession {
+                        hp_pct += *val;
+                    }
+                }
+                if hp_pct > 0.0 {
+                    a.spec.max_hp *= 1.0 + hp_pct;
+                    a.max_hp = a.spec.max_hp;
+                    a.hp = a.max_hp;
+                }
             }
         }
 
-        // Pre-deployed allies start on field immediately
+        // Pre-deployed allies start on field immediately; bench_only passive bearers stay permanently retired
         let mut deploy_counter = 0;
         for a in &mut allies {
+            if a.spec.bench_only {
+                a.permanently_retired = true;
+                continue;
+            }
             if a.spec.pre_deployed {
                 a.deployed = true;
                 a.deploy_count = 1;
@@ -727,8 +809,8 @@ impl SimWorld {
         let n_allies = allies.len();
         let spawns_cap = stage.spawns.len() + 16;
         let branch_len = stage.branch_spawns.len();
-        let initial_dp = stage.initial_dp;
         let max_dp = stage.max_dp;
+        let initial_dp = (stage.initial_dp + squad_init_dp_add).min(max_dp);
         let max_lp = stage.max_lp;
         let mut buffs = TickBuffs::default();
         buffs.ensure_len(n_allies);
@@ -744,6 +826,7 @@ impl SimWorld {
 
         let (scripted_card_devices, pending_card_devices): (Vec<_>, Vec<_>) =
             input.card_devices.iter().cloned().partition(|c| c.scripted);
+        let has_tide_controller = stage.devices.iter().any(|d| d.device_id == "trap_042_tidectrl");
 
         let mut world = Self {
             stage,
@@ -774,6 +857,10 @@ impl SimWorld {
             snapshot_interval: snap_iv,
             next_snap_t: snap_iv,
             stage_ref_threat,
+            sentinel_alerted: false,
+            sentinel_alert_atk_pct: 0.0,
+            sentinel_alert_def_pct: 0.0,
+            has_tide_controller,
             t: 0.0,
             max_t,
             stalemate_next_check_t: 5.0,
@@ -786,6 +873,7 @@ impl SimWorld {
             stalemate_triggered: false,
             dp: initial_dp,
             max_dp,
+            next_deploy_cost_discount: 0.0,
             life_points: max_lp,
             killed: 0,
             total_enemies,
@@ -1236,6 +1324,28 @@ impl SimWorld {
         }
     }
 
+    #[inline]
+    pub fn effective_deploy_cost(&self, uid: usize) -> f64 {
+        let a = &self.allies[uid];
+        let base = a.current_deploy_cost();
+        if base <= 0.0 || a.spec.is_token || a.spec.is_trap {
+            return base;
+        }
+        let mut delta = self.next_deploy_cost_discount;
+        if !a.spec.profession.is_empty() {
+            for al in &self.allies {
+                if al.deployed
+                    && !al.spec.is_trap
+                    && al.spec.deployed_prof_cost_delta < 0.0
+                    && al.spec.deployed_prof_cost_target == a.spec.profession
+                {
+                    delta += al.spec.deployed_prof_cost_delta;
+                }
+            }
+        }
+        (base + delta).max(0.0)
+    }
+
     /// Single source of truth for deploy legality (shared by `deploy_unit` and RL `compute_action_mask`).
     pub fn can_deploy_unit(&self, uid: usize) -> bool {
         let Some(a) = self.allies.get(uid) else {
@@ -1256,7 +1366,7 @@ impl SimWorld {
         if a.spec.uses_deploy_limit && self.active_deploy_used() >= self.stage.char_limit {
             return false;
         }
-        let req_cost = a.current_deploy_cost();
+        let req_cost = self.effective_deploy_cost(uid);
         if self.dp < req_cost {
             return false;
         }
@@ -1325,6 +1435,13 @@ impl SimWorld {
         if !self.global_enemy_aura_sources.contains(&eid) {
             atk_m += self.global_enemy_atk_aura_pct;
             def_flat_add += self.global_enemy_def_aura_flat;
+        }
+        if self.sentinel_alerted {
+            atk_m += self.sentinel_alert_atk_pct;
+            def_m += self.sentinel_alert_def_pct;
+        }
+        if en.dormant_awake && sp.dormant_awake_speed_mult > 1.0 {
+            spd_v = (spd_v * sp.dormant_awake_speed_mult).max(0.05);
         }
 
         if en.devoured_ally_uid >= 0 {
@@ -1413,7 +1530,8 @@ impl SimWorld {
         if al.deploy_def_buff_left > 0.0 && al.deploy_def_buff_total > 0.0 && al.spec.on_deploy_def_pct > 0.0 {
             d_val *= 1.0 + al.spec.on_deploy_def_pct * (al.deploy_def_buff_left / al.deploy_def_buff_total);
         }
-        d_val *= 1.0 + self.buffs.def_pct[uid];
+        let prof_def_bon = self.compute_prof_def_bonus(&al.spec.profession);
+        d_val *= 1.0 + self.buffs.def_pct[uid] + prof_def_bon;
         d_val += self.buffs.def_flat[uid] + self.buffs.insp_def[uid];
         if al.def_debuff_left > 0.0 && al.def_debuff_pct > 0.0 {
             d_val *= (1.0 - al.def_debuff_pct).max(0.10);
@@ -1692,8 +1810,13 @@ impl SimWorld {
 
         // Elemental buildup & 1000-gauge burst
         if ep_buildup > 0.0 && ep_type != ElemType::None {
+            let ep_dr = if uid < self.buffs.range_elem_dr.len() {
+                self.buffs.range_elem_dr[uid]
+            } else {
+                0.0
+            };
             self.allies[uid].elem_type_active = ep_type;
-            self.allies[uid].elem_gauge += ep_buildup;
+            self.allies[uid].elem_gauge += ep_buildup * (1.0 - ep_dr).max(0.0);
             if self.allies[uid].elem_gauge >= 1000.0 {
                 self.allies[uid].elem_gauge = 0.0;
                 match ep_type {
@@ -1730,7 +1853,25 @@ impl SimWorld {
             }
         }
 
-        // Undying / Dollkeeper Substitute / Horn Second-Life Revive
+        // Emergency Defibrillation (Blaze T1) / Undying / Dollkeeper Substitute / Horn Second-Life Revive
+        if self.allies[uid].spec.talent_undying_heal_ratio > 0.0
+            && self.allies[uid].spec.talent_undying_duration > 0.0
+            && !self.allies[uid].undying_triggered
+            && self.allies[uid].hp <= self.allies[uid].max_hp * 0.25
+        {
+            let dur = self.allies[uid].spec.talent_undying_duration;
+            let heal_r = self.allies[uid].spec.talent_undying_heal_ratio;
+            let mhp = self.allies[uid].max_hp;
+            self.allies[uid].undying_triggered = true;
+            self.allies[uid].undying_left = dur;
+            self.allies[uid].hp = (self.allies[uid].hp.max(0.0) + mhp * heal_r).min(mhp);
+        }
+        if self.allies[uid].undying_left > 0.0 && self.allies[uid].spec.talent_undying_heal_ratio > 0.0 {
+            let floor_hp = (self.allies[uid].max_hp * 0.5).max(1.0);
+            if self.allies[uid].hp < floor_hp {
+                self.allies[uid].hp = floor_hp;
+            }
+        }
         if self.allies[uid].hp <= 0.0 {
             if (sk_on && self.allies[uid].spec.skill_undying) || self.allies[uid].undying_left > 0.0 {
                 self.allies[uid].hp = 1.0;
@@ -1828,10 +1969,26 @@ impl SimWorld {
         }
 
         let mut dmg_eff = raw_dmg;
+        let evade_active = {
+            let e_chk = &self.enemies[eid];
+            let status_disables = sp.dodge_disabled_by_status
+                && (e_chk.stun_left > 0.0
+                    || e_chk.frozen_left > 0.0
+                    || e_chk.bind_left > 0.0
+                    || e_chk.sleep_left > 0.0
+                    || e_chk.silenced_left > 0.0);
+            let unblk_off = sp.evade_only_unblocked && e_chk.blocked_by_uid >= 0;
+            let timed_off = sp.evade_duration_sec > 0.0 && e_chk.evade_left <= 0.0;
+            !status_disables && !unblk_off && !timed_off
+        };
         if dmg_type == DamageType::Physical {
-            dmg_eff *= phys_hr;
+            if evade_active {
+                dmg_eff *= phys_hr;
+            }
         } else if dmg_type == DamageType::Arts {
-            dmg_eff *= arts_hr;
+            if evade_active {
+                dmg_eff *= arts_hr;
+            }
         }
         if dmg_type != DamageType::True
             && dmg_red > 0.0
@@ -1857,19 +2014,54 @@ impl SimWorld {
                 }
             }
         }
-        let en = &mut self.enemies[eid];
-        if en.barrier_hp > 0.0 {
-            if en.barrier_hp >= dmg_eff {
-                en.barrier_hp -= dmg_eff;
-                return;
+        let mut trigger_sentinel_alert: Option<(f64, f64)> = None;
+        let (ev_dur, ev_hp_trig) = {
+            let sp_e = &self.stage.enemy_specs[self.enemies[eid].spec_idx];
+            (sp_e.evade_duration_sec, sp_e.evade_trigger_hp_ratio)
+        };
+        {
+            let sp_is_sent = self.stage.enemy_specs[self.enemies[eid].spec_idx].is_sentinel;
+            let sp_s_atk = self.stage.enemy_specs[self.enemies[eid].spec_idx].sentinel_atk_buff;
+            let sp_s_def = self.stage.enemy_specs[self.enemies[eid].spec_idx].sentinel_def_buff;
+            let en = &mut self.enemies[eid];
+            if en.barrier_hp > 0.0 {
+                if en.barrier_hp >= dmg_eff {
+                    en.barrier_hp -= dmg_eff;
+                    return;
+                }
+                dmg_eff -= en.barrier_hp;
+                en.barrier_hp = 0.0;
             }
-            dmg_eff -= en.barrier_hp;
-            en.barrier_hp = 0.0;
+            if en.sleep_left > 0.0 && dmg_eff > 0.0 {
+                en.sleep_left = 0.0;
+            }
+            if en.dormant_left > 0.0 && dmg_eff > 0.0 {
+                en.dormant_left = 0.0;
+                en.dormant_awake = true;
+            }
+            if sp_is_sent && dmg_eff > 0.0 && !self.sentinel_alerted {
+                trigger_sentinel_alert = Some((sp_s_atk, sp_s_def));
+            }
         }
-        if en.sleep_left > 0.0 && dmg_eff > 0.0 {
-            en.sleep_left = 0.0;
+        if let Some((sa_atk, sa_def)) = trigger_sentinel_alert {
+            self.sentinel_alerted = true;
+            self.sentinel_alert_atk_pct = self.sentinel_alert_atk_pct.max(sa_atk);
+            self.sentinel_alert_def_pct = self.sentinel_alert_def_pct.max(sa_def);
+            for en_w in &mut self.enemies {
+                if en_w.alive && en_w.dormant_left > 0.0 {
+                    en_w.dormant_left = 0.0;
+                    en_w.dormant_awake = true;
+                }
+            }
         }
         self.apply_enemy_hp_loss(eid, dmg_eff, 1.0, false);
+        if ev_dur > 0.0 && ev_hp_trig > 0.0 {
+            let en = &mut self.enemies[eid];
+            if !en.evade_hp_triggered && en.hp > 0.0 && (en.hp / en.max_hp.max(1.0)) <= ev_hp_trig {
+                en.evade_hp_triggered = true;
+                en.evade_left = ev_dur;
+            }
+        }
     }
 
     #[inline]
@@ -2093,6 +2285,8 @@ impl SimWorld {
         } else {
             0.0
         };
+        let (sr, sc) = enemy_tile_rc(row, col);
+        let on_spawn_box = self.stage.cell(sr, sc).map_or(false, |cl| cl.is_start);
         let eid = self.enemies.len();
         self.enemies.push(EnemyState {
             eid,
@@ -2106,7 +2300,7 @@ impl SimWorld {
             step_idx,
             wait_left,
             wait_until_play_time,
-            invisible: wait_left > 0.0 || wait_until_play_time > self.t,
+            invisible: on_spawn_box && (wait_left > 0.0 || wait_until_play_time > self.t),
             alive: true,
             leaked: false,
             blocked_by_uid: -1,
@@ -2172,6 +2366,14 @@ impl SimWorld {
             altar_enhanced: false,
             devoured_once: false,
             devoured_ally_uid: -1,
+            evade_left: if sp.evade_duration_sec > 0.0 && sp.evade_trigger_hp_ratio <= 0.0 {
+                sp.evade_duration_sec
+            } else {
+                0.0
+            },
+            evade_hp_triggered: false,
+            dormant_left: if is_child { 0.0 } else { sp.dormant_duration_sec },
+            dormant_awake: false,
             atk_override: None,
             speed_override: None,
             block_cost_override: None,
@@ -2604,13 +2806,20 @@ impl SimWorld {
         if !self.can_deploy_unit(uid) {
             return false;
         }
-        let req_cost = self.allies[uid].current_deploy_cost();
+        let req_cost = self.effective_deploy_cost(uid);
 
         self.dp -= req_cost;
         self.deploy_counter += 1;
         let dep_ord = self.deploy_counter;
         let is_token = self.allies[uid].spec.is_token;
         let is_trap = self.allies[uid].spec.is_trap;
+        if !is_token && !is_trap {
+            self.next_deploy_cost_discount = 0.0;
+            let nd_del = self.allies[uid].spec.next_deploy_cost_delta;
+            if nd_del < 0.0 {
+                self.next_deploy_cost_discount = nd_del;
+            }
+        }
 
         {
             let u = &mut self.allies[uid];
@@ -2662,7 +2871,7 @@ impl SimWorld {
             u.bind_left = 0.0;
             u.bind_dps = 0.0;
             u.status_res_left = 0.0;
-            u.liberator_charge = 0.0;
+            u.liberator_charge = u.spec.liberator_init_charge.clamp(0.0, 1.0);
             u.doll_left = 0.0;
             u.devoured_by_eid = -1;
             u.revived_second_life = false;
@@ -2676,6 +2885,10 @@ impl SimWorld {
             u.deploy_def_buff_left = 0.0;
             u.deploy_def_buff_total = 0.0;
             u.first_hit_eids.clear();
+            u.hot_hps = 0.0;
+            u.hot_elem_hps = 0.0;
+            u.hot_left = 0.0;
+            u.hot_stacks = 0;
             u.atk_cd = 0.0;
             u.blocked_enemy_ids.clear();
             u.deploy_order = dep_ord;
@@ -3183,6 +3396,21 @@ impl SimWorld {
     }
 
     #[inline]
+    fn compute_prof_def_bonus(&self, prof: &str) -> f64 {
+        if prof.is_empty() {
+            return 0.0;
+        }
+        let mut sum = 0.0;
+        for &du in &self.deployed_uids {
+            let al = &self.allies[du];
+            if !al.spec.is_trap && al.spec.squad_prof_def_pct > 0.0 && al.spec.squad_prof_atk_target == prof {
+                sum += al.spec.squad_prof_def_pct;
+            }
+        }
+        sum
+    }
+
+    #[inline]
     fn compute_prof_sp_aura(&self, prof: &str) -> f64 {
         if prof.is_empty() {
             return 0.0;
@@ -3469,7 +3697,7 @@ impl SimWorld {
         if !self.pending_card_devices.is_empty() {
             let op_dp_reserve = self
                 .next_waiting_unit()
-                .map_or(0.0, |u| self.allies[u].current_deploy_cost());
+                .map_or(0.0, |u| self.effective_deploy_cost(u));
             let mut still = Vec::new();
             let mut crate_added = false;
             let pending = std::mem::take(&mut self.pending_card_devices);
@@ -3589,11 +3817,13 @@ impl SimWorld {
                 s.range_ally_def_flat > 0.0
                     || s.range_ally_res_flat > 0.0
                     || s.is_bard
+                    || s.range_ally_elem_dr > 0.0
                     || (sk_on
                         && (s.skill_range_ally_def_pct > 0.0
                             || s.skill_range_ally_res_pct > 0.0
                             || s.skill_range_ally_arts_dodge > 0.0
-                            || s.skill_range_ally_heal_ratio > 0.0))
+                            || s.skill_range_ally_heal_ratio > 0.0
+                            || s.skill_range_ally_elem_ratio > 0.0))
             };
             if has_ally_buff {
                 let s = self.allies[auid].spec.clone();
@@ -3652,6 +3882,12 @@ impl SimWorld {
                     }
                     if sk_on && s.skill_range_ally_heal_ratio > 0.0 {
                         self.buffs.range_heal_hps[du] += s.base_atk * s.skill_range_ally_heal_ratio;
+                    }
+                    if sk_on && s.skill_range_ally_elem_ratio > 0.0 {
+                        self.buffs.range_elem_hps[du] += s.active_atk * s.skill_range_ally_elem_ratio;
+                    }
+                    if s.range_ally_elem_dr > 0.0 {
+                        self.buffs.range_elem_dr[du] = self.buffs.range_elem_dr[du].max(s.range_ally_elem_dr);
                     }
                 }
             }
@@ -3970,8 +4206,9 @@ impl SimWorld {
                 self.allies[uid].merchant_dp_timer -= dt;
                 if self.allies[uid].merchant_dp_timer <= 1e-6 {
                     self.allies[uid].merchant_dp_timer = 3.0;
-                    if self.dp >= 3.0 {
-                        self.dp -= 3.0;
+                    let m_cost = self.allies[uid].spec.merchant_dp_cost.max(0.0);
+                    if self.dp >= m_cost {
+                        self.dp -= m_cost;
                     } else {
                         self.dismiss_unit(uid, true, "상인 DP 부족 퇴각");
                         continue;
@@ -4024,6 +4261,22 @@ impl SimWorld {
                 } else {
                     self.buffs.range_heal_hps[uid]
                 };
+                let mut hot_h = 0.0;
+                let mut hot_el = 0.0;
+                if a.hot_left > 0.0 {
+                    hot_h = if a.spec.cannot_be_healed_by_allies { 0.0 } else { a.hot_hps };
+                    hot_el = a.hot_elem_hps;
+                    a.hot_left = (a.hot_left - dt).max(0.0);
+                    if a.hot_left <= 1e-6 {
+                        a.hot_hps = 0.0;
+                        a.hot_elem_hps = 0.0;
+                        a.hot_stacks = 0;
+                    }
+                }
+                let elem_rec = self.buffs.range_elem_hps[uid] + hot_el;
+                if elem_rec > 0.0 && a.elem_gauge > 0.0 {
+                    a.elem_gauge = (a.elem_gauge - elem_rec * dt).max(0.0);
+                }
                 let tile_pct_hps = a.max_hp * a.spec.tile_regen_pct_per_sec;
                 let abyssal_hps = if a.spec.is_abyssal_hunter && self.buffs.abyssal_regen_pct > 0.0 {
                     a.max_hp * self.buffs.abyssal_regen_pct
@@ -4038,6 +4291,7 @@ impl SimWorld {
                     + self.buffs.global_aura_hps
                     + range_reg
                     + range_heal
+                    + hot_h
                     + sk_hps;
                 if total_hps > 0.0 && a.doll_left <= 0.0 && a.devoured_by_eid < 0 {
                     a.hp = (a.hp + total_hps * dt).min(a.max_hp);
@@ -4084,7 +4338,7 @@ impl SimWorld {
                 }
                 if a.undying_left > 0.0 {
                     a.undying_left = (a.undying_left - dt).max(0.0);
-                    if a.undying_left <= 0.0 {
+                    if a.undying_left <= 0.0 && a.spec.talent_undying_heal_ratio <= 0.0 {
                         a.hp = 0.0;
                     }
                 }
@@ -4513,7 +4767,7 @@ impl SimWorld {
                             let owner_ok = !self.allies[uid].spec.is_token
                                 || (self.allies[uid].spec.owner_uid >= 0
                                     && self.allies[self.allies[uid].spec.owner_uid as usize].deployed);
-                            let req_cost = self.allies[uid].current_deploy_cost();
+                            let req_cost = self.effective_deploy_cost(uid);
                             let lim_ok = !self.allies[uid].spec.uses_deploy_limit
                                 || self.active_deploy_used() < self.stage.char_limit;
                             let tile_occ = !self.allies[uid].spec.is_trap
@@ -4649,6 +4903,12 @@ impl SimWorld {
                             .iter()
                             .enumerate()
                             .find(|(_, a)| a.deployed && !a.spec.is_trap && !a.spec.is_token && a.row == act.row && a.col == act.col)
+                            .or_else(|| {
+                                self.allies
+                                    .iter()
+                                    .enumerate()
+                                    .find(|(_, a)| a.deployed && !a.spec.is_trap && a.row == act.row && a.col == act.col)
+                            })
                             .map(|(i, _)| i)
                     } else {
                         None
@@ -4809,7 +5069,7 @@ impl SimWorld {
             };
             let w_uses_lim = self.allies[waiting_uid].spec.uses_deploy_limit;
             let need_slot = w_uses_lim && (self.active_deploy_used() >= self.stage.char_limit);
-            let w_cost = self.allies[waiting_uid].current_deploy_cost();
+            let w_cost = self.effective_deploy_cost(waiting_uid);
             let need_dp = self.dp < w_cost;
             if !need_slot && !need_dp {
                 break;
@@ -5318,7 +5578,8 @@ impl SimWorld {
             if u.spec.is_token && (u.spec.owner_uid < 0 || !self.allies[u.spec.owner_uid as usize].deployed) {
                 continue;
             }
-            let req_cost = u.current_deploy_cost();
+            let req_cost = self.effective_deploy_cost(uid);
+            let u = &self.allies[uid];
             let u_is_token = u.spec.is_token;
             let u_is_trap = u.spec.is_trap;
             let u_uses_lim = u.spec.uses_deploy_limit;
@@ -6165,6 +6426,12 @@ impl SimWorld {
         if esp.motion == MotionMode::Fly || e.invisible || blk_cost <= 0 {
             return false;
         }
+        if esp.unblockable_on_creep {
+            let (cr, cc) = enemy_tile_rc(e.row, e.col);
+            if self.stage.cell(cr, cc).map_or(false, |cl| cl.is_creep) {
+                return false;
+            }
+        }
         let min_x = x0.min(x1);
         let max_x = x0.max(x1);
         let min_y = y0.min(y1);
@@ -6344,6 +6611,8 @@ impl SimWorld {
             // Tick timers
             let mut dot_ticks: Vec<f64> = Vec::new();
             let mut necrosis_tick = false;
+            let mut drown_dmg_tick = 0.0;
+            let high_tide_now = self.has_tide_controller && ((self.t % 60.0) >= 35.0);
             {
                 let e = &mut self.enemies[eid];
                 if e.silenced_left > 0.0 { e.silenced_left = (e.silenced_left - dt).max(0.0); }
@@ -6360,6 +6629,23 @@ impl SimWorld {
                 if e.frozen_left > 0.0 { e.frozen_left = (e.frozen_left - dt).max(0.0); }
                 if e.levitate_left > 0.0 { e.levitate_left = (e.levitate_left - dt).max(0.0); }
                 if e.sleep_left > 0.0 { e.sleep_left = (e.sleep_left - dt).max(0.0); }
+                if e.dormant_left > 0.0 {
+                    e.dormant_left = (e.dormant_left - dt).max(0.0);
+                    if e.dormant_left <= 1e-6 {
+                        e.dormant_awake = true;
+                    }
+                }
+                if e.evade_left > 0.0 {
+                    e.evade_left = (e.evade_left - dt).max(0.0);
+                }
+                let sp_dw = &self.stage.enemy_specs[e.spec_idx];
+                if sp_dw.drown_dps > 0.0 && e.revive_invuln <= 0.0 && sp_dw.motion != MotionMode::Fly {
+                    let (dr_r, dr_c) = enemy_tile_rc(e.row, e.col);
+                    let on_dw = self.stage.cell(dr_r, dr_c).map_or(false, |cl| cl.is_deepwater);
+                    if on_dw || high_tide_now {
+                        drown_dmg_tick = sp_dw.drown_dps * dt;
+                    }
+                }
                 if e.fear_left > 0.0 { e.fear_left = (e.fear_left - dt).max(0.0); }
                 if e.shred_left > 0.0 {
                     e.shred_left = (e.shred_left - dt).max(0.0);
@@ -6429,6 +6715,9 @@ impl SimWorld {
             }
             if necrosis_tick {
                 self.apply_enemy_hp_loss(eid, 800.0 * dt, dt, true);
+            }
+            if drown_dmg_tick > 0.0 {
+                self.apply_enemy_hp_loss(eid, drown_dmg_tick, dt, true);
             }
 
             // Reviving invulnerable phase (e.g. Patriot Phase 1->2 burning aura!)
@@ -6734,6 +7023,7 @@ impl SimWorld {
                     || e.levitate_left > 0.0
                     || e.sleep_left > 0.0
                     || e.fear_left > 0.0
+                    || e.dormant_left > 0.0
                 {
                     e.charge_time = 0.0;
                     continue;
@@ -7097,11 +7387,28 @@ impl SimWorld {
                     let h_cnt_sc = self.allies[uid].spec.heal_counter_atk_scale;
                     let h_cnt_tgts = self.allies[uid].spec.heal_counter_targets.max(1) as usize;
                     let h_cnt_rad = self.allies[uid].spec.heal_counter_radius + 0.10;
+                    let h_hot_r = self.allies[uid].spec.heal_hot_atk_ratio;
+                    let h_hot_d = self.allies[uid].spec.heal_hot_dur;
+                    let h_hot_max = self.allies[uid].spec.heal_hot_max_stacks.max(1);
+                    let sk_cast_h = self.allies[uid].spec.skill_cast_heal_ratio;
+                    let is_hp_ratio_ps = self.allies[uid].spec.is_pure_heal
+                        && self.allies[uid].spec.is_power_strike
+                        && sk_cast_h > 0.0;
+                    let heal_ps_fire = ps_trigger
+                        && (!is_hp_ratio_ps
+                            || (self.allies[inj[0]].hp / self.allies[inj[0]].max_hp.max(1.0) < 0.55));
+                    let heal_act_on = sk_on || heal_ps_fire;
                     let h_max_t = (if is_cm { cur_targets.max(3) } else { cur_targets }).max(1) as usize;
                     let mut hc_events: Vec<(f64, f64, f64)> = Vec::new();
                     for (j_idx, &tgt_u) in inj.iter().take(h_max_t).enumerate() {
                         let jump_m = if is_cm { 0.75_f64.powi(j_idx as i32) } else { 1.0 };
                         let mut heal_amt = cur_atk * jump_m;
+                        if heal_ps_fire && is_hp_ratio_ps {
+                            let tgt_hp_r = self.allies[tgt_u].hp / self.allies[tgt_u].max_hp.max(1.0);
+                            if tgt_hp_r < 0.55 {
+                                heal_amt += self.allies[tgt_u].max_hp * sk_cast_h;
+                            }
+                        }
                         let mut consumed_status_ammo = false;
                         let has_ammo_now = self.allies[uid].ammo_left > 0;
                         {
@@ -7124,7 +7431,16 @@ impl SimWorld {
                             let tgt = &mut self.allies[tgt_u];
                             let was_hurt = tgt.hp < tgt.max_hp;
                             tgt.hp = (tgt.hp + heal_amt).min(tgt.max_hp);
-                            if use_active && h_bar_sc > 0.0 {
+                            if h_hot_r > 0.0 && h_hot_d > 0.0 {
+                                tgt.hot_stacks = (tgt.hot_stacks + 1).min(h_hot_max);
+                                let hot_v = cur_atk * h_hot_r * (tgt.hot_stacks as f64);
+                                tgt.hot_hps = tgt.hot_hps.max(hot_v);
+                                if is_wm {
+                                    tgt.hot_elem_hps = tgt.hot_elem_hps.max(hot_v);
+                                }
+                                tgt.hot_left = tgt.hot_left.max(h_hot_d);
+                            }
+                            if heal_act_on && h_bar_sc > 0.0 {
                                 tgt.barrier_hp = tgt.barrier_hp.max(cur_atk * h_bar_sc);
                             }
                             if is_wm && tgt.elem_gauge > 0.0 {
@@ -7152,10 +7468,10 @@ impl SimWorld {
                                 tz,
                                 "ally_heal",
                                 0.44,
-                                use_active,
+                                heal_act_on,
                             );
                         }
-                        if use_active && h_cnt_sc > 0.0 {
+                        if heal_act_on && h_cnt_sc > 0.0 {
                             hc_events.push((tgt_r, tgt_c, heal_amt * h_cnt_sc));
                         }
                     }
@@ -7187,14 +7503,14 @@ impl SimWorld {
                     }
                     let a = &mut self.allies[uid];
                     a.atk_cd = cur_bat;
-                    if ps_trigger {
+                    if heal_ps_fire {
                         a.sp = if a.spec.max_charges > 1 {
                             (a.sp - a.spec.sp_cost).max(0.0)
                         } else {
                             0.0
                         };
                     } else if a.spec.sp_type == SpType::IncreaseWhenAttack && !sk_on && a.spec.sp_cost > 0.0 {
-                        a.sp = (a.sp + 1.0).min(a.spec.sp_cost);
+                        a.sp = (a.sp + 1.0).min(a.spec.sp_cost * a.spec.max_charges.max(1) as f64);
                     }
                 }
                 continue;
@@ -7584,9 +7900,24 @@ impl SimWorld {
                         }
                     }
                 }
+                if a_spec.basic_bind_sec > 0.0 {
+                    self.enemies[teid].bind_left = self.enemies[teid].bind_left.max(a_spec.basic_bind_sec);
+                }
                 if a_spec.first_hit_bind_sec > 0.0 && !self.allies[uid].first_hit_eids.contains(&teid) {
                     self.allies[uid].first_hit_eids.push(teid);
                     self.enemies[teid].bind_left = self.enemies[teid].bind_left.max(a_spec.first_hit_bind_sec);
+                }
+                if use_active
+                    && (a_spec.first_hit_atk_mult > 1.0 || a_spec.first_hit_sluggish_sec > 0.0)
+                    && !self.allies[uid].first_hit_eids.contains(&teid)
+                {
+                    self.allies[uid].first_hit_eids.push(teid);
+                    if a_spec.first_hit_atk_mult > 1.0 {
+                        eff_atk *= a_spec.first_hit_atk_mult;
+                    }
+                    if a_spec.first_hit_sluggish_sec > 0.0 {
+                        self.enemies[teid].sluggish_left = self.enemies[teid].sluggish_left.max(a_spec.first_hit_sluggish_sec);
+                    }
                 }
                 if use_active {
                     let tsp = &self.stage.enemy_specs[self.enemies[teid].spec_idx];
@@ -7665,7 +7996,16 @@ impl SimWorld {
 
                 let was_alive = self.enemies[teid].hp > 0.0;
                 let hp_before = self.enemies[teid].hp;
-                for _ in 0..hits_n {
+                let eff_hits_n = if use_active
+                    && a_spec.focus_multi_target_on_single
+                    && cur_targets >= 2
+                    && hit_targets.len() == 1
+                {
+                    hits_n * cur_targets
+                } else {
+                    hits_n
+                };
+                for _ in 0..eff_hits_n {
                     if self.enemies[teid].hp <= 0.0 {
                         break;
                     }
@@ -7713,6 +8053,10 @@ impl SimWorld {
                     }
                     if a_spec.on_kill_aspd_step > 0.0 && self.allies[uid].kill_aspd_stacks < a_spec.on_kill_aspd_max_stacks {
                         self.allies[uid].kill_aspd_stacks += 1;
+                    }
+                    if a_spec.on_kill_sp > 0.0 && !sk_on && a_spec.sp_cost > 0.0 {
+                        let a = &mut self.allies[uid];
+                        a.sp = (a.sp + a_spec.on_kill_sp).min(a.spec.sp_cost * a.spec.max_charges.max(1) as f64);
                     }
                     self.award_ally_kill_stacks(uid);
                     if let Some(ref asp) = a_spec.auto_spawn {
@@ -7843,7 +8187,9 @@ impl SimWorld {
                         }
                     }
                 } else if a.spec.sp_type == SpType::IncreaseWhenAttack && !sk_on && a.spec.sp_cost > 0.0 {
-                    a.sp = (a.sp + 1.0).min(a.spec.sp_cost * a.spec.max_charges.max(1) as f64);
+                    a.sp = (a.sp + 1.0 + a.spec.on_attack_sp).min(a.spec.sp_cost * a.spec.max_charges.max(1) as f64);
+                } else if a.spec.on_attack_sp > 0.0 && !sk_on && a.spec.sp_cost > 0.0 {
+                    a.sp = (a.sp + a.spec.on_attack_sp).min(a.spec.sp_cost * a.spec.max_charges.max(1) as f64);
                 }
             }
             if let Some(rc) = ps_spawn_rc_out {
@@ -7913,6 +8259,55 @@ impl SimWorld {
             }
             if self.stage.global_kill_dp_gain > 0.0 {
                 self.dp = (self.dp + self.stage.global_kill_dp_gain).min(self.max_dp);
+            }
+            // Warfarin T1: enemy death in attack range grants +SP to self and 1 ally in range
+            for &auid in &dep_copy {
+                let k_sp = self.allies[auid].spec.kill_in_range_sp;
+                if k_sp <= 0.0 || self.allies[auid].spec.is_trap {
+                    continue;
+                }
+                let k_sk_on = self.allies[auid].is_skill_active();
+                let in_k_rng = {
+                    let k_mask = if k_sk_on {
+                        &self.allies[auid].skill_mask
+                    } else {
+                        &self.allies[auid].base_mask
+                    };
+                    self.enemy_in_ally_mask(&self.enemies[eid], &self.allies[auid], k_mask)
+                };
+                if in_k_rng {
+                    if !k_sk_on && self.allies[auid].spec.sp_cost > 0.0 {
+                        let a = &mut self.allies[auid];
+                        a.sp = (a.sp + k_sp).min(a.spec.sp_cost * a.spec.max_charges.max(1) as f64);
+                    }
+                    let mut best_u: Option<(usize, f64)> = None;
+                    for &ouid in &dep_copy {
+                        if ouid == auid || self.allies[ouid].spec.is_trap {
+                            continue;
+                        }
+                        let ot = &self.allies[ouid];
+                        let cap_sp = ot.spec.sp_cost * ot.spec.max_charges.max(1) as f64;
+                        if ot.spec.sp_cost <= 0.0 || ot.is_skill_active() || ot.sp >= cap_sp {
+                            continue;
+                        }
+                        let in_cells = if k_sk_on {
+                            self.allies[auid].skill_mask.contains(ot.row, ot.col)
+                        } else {
+                            self.allies[auid].base_mask.contains(ot.row, ot.col)
+                        };
+                        if !in_cells {
+                            continue;
+                        }
+                        let miss = ot.spec.sp_cost - ot.sp;
+                        if best_u.is_none() || miss > best_u.unwrap().1 {
+                            best_u = Some((ouid, miss));
+                        }
+                    }
+                    if let Some((tu, _)) = best_u {
+                        let ot = &mut self.allies[tu];
+                        ot.sp = (ot.sp + k_sp).min(ot.spec.sp_cost * ot.spec.max_charges.max(1) as f64);
+                    }
+                }
             }
             let old_blk = self.enemies[eid].blocked_by_uid;
             if old_blk >= 0 {
@@ -8023,6 +8418,7 @@ impl SimWorld {
                     || e.levitate_left > 0.0
                     || e.sleep_left > 0.0
                     || e.fear_left > 0.0
+                    || e.dormant_left > 0.0
                 {
                     continue;
                 }
@@ -8384,7 +8780,7 @@ impl SimWorld {
             if self.enemies[eid].blocked_by_uid >= 0 && self.allies[self.enemies[eid].blocked_by_uid as usize].deployed {
                 target_allies.push(self.enemies[eid].blocked_by_uid as usize);
             } else if eff_ranged_rad > 0.5 {
-                let r_rad = eff_ranged_rad + 0.35;
+                let r_rad = eff_ranged_rad + 0.15;
                 let mut cands: Vec<usize> = dep_copy
                     .iter()
                     .copied()
@@ -8715,7 +9111,7 @@ impl SimWorld {
         let (next_deploy_label, next_deploy_cost) = match self.next_waiting_unit() {
             Some(uid) => (
                 self.allies[uid].spec.label.clone(),
-                self.allies[uid].current_deploy_cost().round() as i32,
+                self.effective_deploy_cost(uid).round() as i32,
             ),
             None => (String::new(), 0),
         };

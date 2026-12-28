@@ -177,6 +177,17 @@ def _serialize_enemy_spec(
         "phys_hitrate": float(ent.phys_hitrate),
         "arts_hitrate": float(ent.arts_hitrate),
         "block_cost": int(ent.block_cost),
+        "unblockable_on_creep": bool(ent.unblockable_on_creep),
+        "dodge_disabled_by_status": bool(ent.dodge_disabled_by_status),
+        "evade_only_unblocked": bool(ent.evade_only_unblocked),
+        "evade_duration_sec": float(ent.evade_duration_sec),
+        "evade_trigger_hp_ratio": float(ent.evade_trigger_hp_ratio),
+        "drown_dps": float(ent.drown_dps),
+        "dormant_duration_sec": float(ent.dormant_duration_sec),
+        "dormant_awake_speed_mult": float(ent.dormant_awake_speed_mult),
+        "is_sentinel": bool(ent.is_sentinel),
+        "sentinel_atk_buff": float(ent.sentinel_atk_buff),
+        "sentinel_def_buff": float(ent.sentinel_def_buff),
         "barrier_hp": float(ent.barrier_hp),
         "blink_dist": float(ent.blink_dist),
         "blink_cooldown": float(ent.blink_cooldown),
@@ -392,6 +403,9 @@ def compile_stage_native(
                     "is_wall": tk in ("tile_wall", "tile_forbidden"),
                     "is_hole": tk == "tile_hole",
                     "is_endpoint": tk in ("tile_start", "tile_end"),
+                    "is_start": tk in ("tile_start", "tile_flystart", "tile_ftstart"),
+                    "is_creep": tk in ("tile_creep", "tile_creepf"),
+                    "is_deepwater": tk in ("tile_deepwater", "tile_deepsea"),
                     "is_ice": tk == "tile_icestr",
                     "is_forbidden": (r, c) in runes.forbid_locations,
                     "danger_threat": float(danger_map.threat_at(r, c)),
@@ -683,6 +697,7 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "direction": int(u.hint.direction),
         "skill_slot": int(u.hint.loadout.skill_slot),
         "pre_deployed": bool(u.hint.pre_deployed or pre_deployed_override),
+        "bench_only": bool(u.bench_only),
         "is_token": bool(u.is_token),
         "uses_deploy_limit": bool(u.uses_deploy_limit),
         "owner_uid": int(u.owner_uid),
@@ -776,6 +791,7 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "talent_def_ignore_flat": float(u.talent_def_ignore_flat),
         "talent_crit_mult": float(u.talent_crit_mult),
         "talent_undying_duration": float(u.talent_undying_duration),
+        "talent_undying_heal_ratio": float(u.talent_undying_heal_ratio),
         "skill_stops_attacking": bool(u.skill_stops_attacking),
         "skill_def_shred_flat": float(u.skill_def_shred_flat),
         "skill_def_shred_pct": float(u.skill_def_shred_pct),
@@ -800,6 +816,7 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "skill_cast_aoe_ground_only": bool(u.skill_cast_aoe_ground_only),
         "is_liberator": bool(u.is_liberator),
         "liberator_skill_trait_mult": float(u.liberator_skill_trait_mult),
+        "liberator_init_charge": float(u.liberator_init_charge),
         "is_phalanx": bool(u.is_phalanx),
         "is_dollkeeper": bool(u.is_dollkeeper),
         "doll_aura_dps_ratio": float(u.doll_aura_dps_ratio),
@@ -810,6 +827,7 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "bard_insp_atk_ratio": float(u.bard_insp_atk_ratio),
         "bard_insp_def_ratio": float(u.bard_insp_def_ratio),
         "is_merchant": bool(u.is_merchant),
+        "merchant_dp_cost": float(u.merchant_dp_cost),
         "is_geek": bool(u.is_geek),
         "is_therapist": bool(u.is_therapist),
         "is_fortress": bool(u.is_fortress),
@@ -826,7 +844,19 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "skill_sluggish_sec": float(u.skill_sluggish_sec),
         "basic_cold_sec": float(u.basic_cold_sec),
         "skill_cold_sec": float(u.skill_cold_sec),
+        "basic_bind_sec": float(u.basic_bind_sec),
         "first_hit_bind_sec": float(u.first_hit_bind_sec),
+        "first_hit_atk_mult": float(u.first_hit_atk_mult),
+        "first_hit_sluggish_sec": float(u.first_hit_sluggish_sec),
+        "focus_multi_target_on_single": bool(u.focus_multi_target_on_single),
+        "on_attack_sp": float(u.on_attack_sp),
+        "on_kill_sp": float(u.on_kill_sp),
+        "kill_in_range_sp": float(u.kill_in_range_sp),
+        "heal_hot_atk_ratio": float(u.heal_hot_atk_ratio),
+        "heal_hot_dur": float(u.heal_hot_dur),
+        "heal_hot_max_stacks": int(u.heal_hot_max_stacks),
+        "skill_range_ally_elem_ratio": float(u.skill_range_ally_elem_ratio),
+        "range_ally_elem_dr": float(u.range_ally_elem_dr),
         "skill_stun_sec": float(u.skill_stun_sec),
         "skill_stun_prob": float(u.skill_stun_prob),
         "skill_bind_sec": float(u.skill_bind_sec),
@@ -863,9 +893,20 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "skill_range_ally_arts_dodge": float(u.skill_range_ally_arts_dodge),
         "skill_range_ally_heal_ratio": float(u.skill_range_ally_heal_ratio),
         "squad_prof_atk_pct": float(u.squad_prof_atk_pct),
+        "squad_prof_def_pct": float(u.squad_prof_def_pct),
         "squad_prof_atk_target": u.squad_prof_atk_target or "",
         "squad_prof_sp_aura": float(u.squad_prof_sp_aura),
         "squad_prof_sp_target": u.squad_prof_sp_target or "",
+        "squad_init_dp_bonus": float(u.squad_init_dp_bonus),
+        "squad_prof_init_sp": float(u.squad_prof_init_sp),
+        "squad_prof_init_sp_target": u.squad_prof_init_sp_target or "",
+        "squad_prof_cost_delta": float(u.squad_prof_cost_delta),
+        "squad_prof_cost_target": u.squad_prof_cost_target or "",
+        "squad_prof_hp_pct": float(u.squad_prof_hp_pct),
+        "squad_prof_hp_target": u.squad_prof_hp_target or "",
+        "next_deploy_cost_delta": float(u.next_deploy_cost_delta),
+        "deployed_prof_cost_delta": float(u.deployed_prof_cost_delta),
+        "deployed_prof_cost_target": u.deployed_prof_cost_target or "",
         "heal_sp_bonus": float(u.heal_sp_bonus),
         "talent_dmg_threshold": float(u.talent_dmg_threshold),
         "skill_dmg_threshold_mult": float(u.skill_dmg_threshold_mult),
@@ -1028,26 +1069,37 @@ def compile_episode_json(
         uid = len(allies)
         unit = _build_ally_unit(uid, hint, stage, eff_roster)
         if not unit.is_trap:
-            if runes.char_hp_mul != 1.0:
-                unit.max_hp = max(100.0, unit.max_hp * runes.char_hp_mul)
+            if runes.char_hp_mul != 1.0 or runes.char_hp_add != 0.0:
+                unit.max_hp = max(100.0, unit.max_hp * runes.char_hp_mul + runes.char_hp_add)
                 unit.hp = unit.max_hp
-            if runes.char_atk_mul != 1.0:
-                unit.base_atk *= runes.char_atk_mul
-                unit.active_atk *= runes.char_atk_mul
-            if runes.char_def_mul != 1.0:
-                unit.base_def *= runes.char_def_mul
-                unit.active_def *= runes.char_def_mul
-            if runes.char_respawn_mul != 1.0:
-                unit.respawn_time = max(1.0, unit.respawn_time * runes.char_respawn_mul)
+            if runes.char_atk_mul != 1.0 or runes.char_atk_add != 0.0:
+                unit.base_atk = max(10.0, unit.base_atk * runes.char_atk_mul + runes.char_atk_add)
+                unit.active_atk = max(10.0, unit.active_atk * runes.char_atk_mul + runes.char_atk_add)
+            if runes.char_def_mul != 1.0 or runes.char_def_add != 0.0:
+                unit.base_def = max(0.0, unit.base_def * runes.char_def_mul + runes.char_def_add)
+                unit.active_def = max(0.0, unit.active_def * runes.char_def_mul + runes.char_def_add)
+            if runes.char_respawn_mul != 1.0 or runes.char_respawn_add != 0.0:
+                unit.respawn_time = max(1.0, unit.respawn_time * runes.char_respawn_mul + runes.char_respawn_add)
             b_side = "RANGED" if unit.is_ranged else "MELEE"
             for pm_r, bm_r, sc_r in runes.char_cost_rules:
                 if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
                     unit.deploy_cost = float(max(0, int(round(unit.deploy_cost * sc_r))))
+            for pm_r, bm_r, dc_r in runes.char_cost_add_rules:
+                if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
+                    unit.deploy_cost = float(max(0, int(round(unit.deploy_cost + dc_r))))
             for pm_r, bm_r, dv_r in runes.char_block_rules:
                 if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
                     unit.base_block = max(0, unit.base_block + dv_r)
                     unit.active_block = max(0, unit.active_block + dv_r)
             cid_u = hint.loadout.operator.char_id
+            for pm_r, bm_r, cf_r, sc_r in runes.char_skill_cd_rules:
+                if cf_r:
+                    if cid_u not in {x.strip() for x in cf_r.split("|") if x.strip()}:
+                        continue
+                elif not (_matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side)):
+                    continue
+                if unit.sp_cost > 0.0:
+                    unit.sp_cost = max(1.0, unit.sp_cost * sc_r)
             if cid_u in schedule.predef_unlock_times and any(
                 pu.char_id == cid_u and pu.hidden and not pu.pre_deployed for pu in stage.predefined_units
             ):
@@ -1079,21 +1131,21 @@ def compile_episode_json(
                 u.respawn_time = max(1.0, u.respawn_time + allies[resolved_uid].token_respawn_delta)
 
     if respect_input_order:
-        ops_q = [u for u in allies if not u.is_token]
-        toks_q = [u for u in allies if u.is_token]
+        ops_q = [u for u in allies if not u.is_token and not u.bench_only]
+        toks_q = [u for u in allies if u.is_token and not u.bench_only]
     else:
         first_arrival, _ = _estimate_unit_wave_windows(allies, schedule)
         valid_arrs = [v for v in first_arrival.values() if v < 9000.0]
         earliest_arr = min(valid_arrs) if valid_arrs else 0.0
         has_ranged_threat = (float(stage.enemies.ranged_enemy_count) / max(1, int(stage.enemies.total_enemies))) >= 0.12
         ops_q = sorted(
-            [u for u in allies if not u.is_token],
+            [u for u in allies if not u.is_token and not u.bench_only],
             key=lambda u: _auto_deploy_sort_key(
                 u, first_arrival=first_arrival, has_ranged_threat=has_ranged_threat, earliest_arrival=earliest_arr
             ),
         )
         toks_q = sorted(
-            [u for u in allies if u.is_token],
+            [u for u in allies if u.is_token and not u.bench_only],
             key=lambda u: _auto_deploy_sort_key(
                 u, first_arrival=first_arrival, has_ranged_threat=has_ranged_threat, earliest_arrival=earliest_arr
             ),
@@ -1614,25 +1666,36 @@ def compile_loadout_pool_native(
 
         # Apply stage-wide runes once into the template
         if not unit.is_trap:
-            if runes.char_hp_mul != 1.0:
-                unit.max_hp = max(100.0, unit.max_hp * runes.char_hp_mul)
+            if runes.char_hp_mul != 1.0 or runes.char_hp_add != 0.0:
+                unit.max_hp = max(100.0, unit.max_hp * runes.char_hp_mul + runes.char_hp_add)
                 unit.hp = unit.max_hp
-            if runes.char_atk_mul != 1.0:
-                unit.base_atk *= runes.char_atk_mul
-                unit.active_atk *= runes.char_atk_mul
-            if runes.char_def_mul != 1.0:
-                unit.base_def *= runes.char_def_mul
-                unit.active_def *= runes.char_def_mul
-            if runes.char_respawn_mul != 1.0:
-                unit.respawn_time = max(1.0, unit.respawn_time * runes.char_respawn_mul)
+            if runes.char_atk_mul != 1.0 or runes.char_atk_add != 0.0:
+                unit.base_atk = max(10.0, unit.base_atk * runes.char_atk_mul + runes.char_atk_add)
+                unit.active_atk = max(10.0, unit.active_atk * runes.char_atk_mul + runes.char_atk_add)
+            if runes.char_def_mul != 1.0 or runes.char_def_add != 0.0:
+                unit.base_def = max(0.0, unit.base_def * runes.char_def_mul + runes.char_def_add)
+                unit.active_def = max(0.0, unit.active_def * runes.char_def_mul + runes.char_def_add)
+            if runes.char_respawn_mul != 1.0 or runes.char_respawn_add != 0.0:
+                unit.respawn_time = max(1.0, unit.respawn_time * runes.char_respawn_mul + runes.char_respawn_add)
             b_side = "RANGED" if unit.is_ranged else "MELEE"
             for pm_r, bm_r, sc_r in runes.char_cost_rules:
                 if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
                     unit.deploy_cost = float(max(0, int(round(unit.deploy_cost * sc_r))))
+            for pm_r, bm_r, dc_r in runes.char_cost_add_rules:
+                if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
+                    unit.deploy_cost = float(max(0, int(round(unit.deploy_cost + dc_r))))
             for pm_r, bm_r, dv_r in runes.char_block_rules:
                 if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
                     unit.base_block = max(0, unit.base_block + dv_r)
                     unit.active_block = max(0, unit.active_block + dv_r)
+            for pm_r, bm_r, cf_r, sc_r in runes.char_skill_cd_rules:
+                if cf_r:
+                    if op.char_id not in {x.strip() for x in cf_r.split("|") if x.strip()}:
+                        continue
+                elif not (_matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side)):
+                    continue
+                if unit.sp_cost > 0.0:
+                    unit.sp_cost = max(1.0, unit.sp_cost * sc_r)
             if op.char_id in schedule.predef_unlock_times and any(
                 pu.char_id == op.char_id and pu.hidden and not pu.pre_deployed for pu in stage.predefined_units
             ):
@@ -1861,26 +1924,37 @@ def compile_full_action_episode_json(
     def _apply_runes_to_ally(unit: _AllyUnit) -> None:
         if unit.is_trap:
             return
-        if runes.char_hp_mul != 1.0:
-            unit.max_hp = max(100.0, unit.max_hp * runes.char_hp_mul)
+        if runes.char_hp_mul != 1.0 or runes.char_hp_add != 0.0:
+            unit.max_hp = max(100.0, unit.max_hp * runes.char_hp_mul + runes.char_hp_add)
             unit.hp = unit.max_hp
-        if runes.char_atk_mul != 1.0:
-            unit.base_atk *= runes.char_atk_mul
-            unit.active_atk *= runes.char_atk_mul
-        if runes.char_def_mul != 1.0:
-            unit.base_def *= runes.char_def_mul
-            unit.active_def *= runes.char_def_mul
-        if runes.char_respawn_mul != 1.0:
-            unit.respawn_time = max(1.0, unit.respawn_time * runes.char_respawn_mul)
+        if runes.char_atk_mul != 1.0 or runes.char_atk_add != 0.0:
+            unit.base_atk = max(10.0, unit.base_atk * runes.char_atk_mul + runes.char_atk_add)
+            unit.active_atk = max(10.0, unit.active_atk * runes.char_atk_mul + runes.char_atk_add)
+        if runes.char_def_mul != 1.0 or runes.char_def_add != 0.0:
+            unit.base_def = max(0.0, unit.base_def * runes.char_def_mul + runes.char_def_add)
+            unit.active_def = max(0.0, unit.active_def * runes.char_def_mul + runes.char_def_add)
+        if runes.char_respawn_mul != 1.0 or runes.char_respawn_add != 0.0:
+            unit.respawn_time = max(1.0, unit.respawn_time * runes.char_respawn_mul + runes.char_respawn_add)
         b_side = "RANGED" if unit.is_ranged else "MELEE"
         for pm_r, bm_r, sc_r in runes.char_cost_rules:
             if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
                 unit.deploy_cost = float(max(0, int(round(unit.deploy_cost * sc_r))))
+        for pm_r, bm_r, dc_r in runes.char_cost_add_rules:
+            if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
+                unit.deploy_cost = float(max(0, int(round(unit.deploy_cost + dc_r))))
         for pm_r, bm_r, dv_r in runes.char_block_rules:
             if _matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side):
                 unit.base_block = max(0, unit.base_block + dv_r)
                 unit.active_block = max(0, unit.active_block + dv_r)
         cid_u = unit.hint.loadout.operator.char_id
+        for pm_r, bm_r, cf_r, sc_r in runes.char_skill_cd_rules:
+            if cf_r:
+                if cid_u not in {x.strip() for x in cf_r.split("|") if x.strip()}:
+                    continue
+            elif not (_matches_profession_mask(pm_r, unit.profession) and (bm_r == "ALL" or bm_r == b_side)):
+                continue
+            if unit.sp_cost > 0.0:
+                unit.sp_cost = max(1.0, unit.sp_cost * sc_r)
         if cid_u in schedule.predef_unlock_times and any(
             pu.char_id == cid_u and pu.hidden and not pu.pre_deployed for pu in stage.predefined_units
         ):
@@ -1910,6 +1984,35 @@ def compile_full_action_episode_json(
         op_loadout_by_cid[cid] = lo
         b_off, s_off, _, _ = get_loadout_range_offsets(lo)
         op_offsets_by_cid[cid] = (b_off, s_off)
+
+    # 1b) Include undeployed squad-passive bearers (Texas +2 DP, Bagpipe +VG SP, Zima -VG cost, Nian +DEF HP, SilverAsh -respawn)
+    for cid_b, mb in squad_meta.items():
+        if cid_b in op_uid_by_cid:
+            continue
+        lo_b = _get_loadout(cid_b, int(mb.get("skill_slot", 1)))
+        if lo_b is None:
+            continue
+        if not any(
+            ("편성 시" in (t.description or "") or "모든 아군" in (t.description or ""))
+            for t in lo_b.operator.talents
+        ):
+            continue
+        bhint = TilePlacementHint(
+            row=0,
+            col=0,
+            direction=0,
+            loadout=lo_b,
+            role_tag="편성패시브",
+            reason="",
+            base_range_cells=((0, 0),),
+            skill_range_cells=((0, 0),),
+            bench_only=True,
+        )
+        buid = len(allies)
+        bunit = _build_ally_unit(buid, bhint, stage, eff_roster)
+        bunit.bench_only = True
+        bunit.permanently_retired = True
+        allies.append(bunit)
 
     # Single-instance tokens (reuse same uid across retreats/redeploys)
     _SINGLE_INSTANCE_TOKENS = {
@@ -2070,7 +2173,13 @@ def compile_full_action_episode_json(
                 continue
             target_uid = -1
             if is_tok:
-                target_uid = single_tok_uid.get((owner_cid, uid_s), last_tok_uid_by_id.get(uid_s, -1))
+                if uid_s in _SINGLE_INSTANCE_TOKENS:
+                    target_uid = single_tok_uid.get((owner_cid, uid_s), -1)
+                elif rr >= 0 and cc >= 0:
+                    # Multi-instance tokens (e.g., Ling dragons): match exact (row, col) tile instead of last deployed UID
+                    target_uid = -1
+                else:
+                    target_uid = last_tok_uid_by_id.get(uid_s, -1)
             elif uid_s:
                 target_uid = op_uid_by_cid.get(uid_s, -1)
             if target_uid < 0 and (rr < 0 or cc < 0):
@@ -2093,7 +2202,13 @@ def compile_full_action_episode_json(
         elif kind == "skill":
             if is_trp:
                 continue
-            target_uid = op_uid_by_cid.get(uid_s, -1) if (uid_s and not is_tok) else -1
+            if is_tok:
+                if uid_s in _SINGLE_INSTANCE_TOKENS and (rr < 0 or cc < 0):
+                    target_uid = single_tok_uid.get((owner_cid, uid_s), -1)
+                else:
+                    target_uid = -1
+            else:
+                target_uid = op_uid_by_cid.get(uid_s, -1) if uid_s else -1
             if target_uid < 0 and (rr < 0 or cc < 0):
                 continue
             script_actions.append(
@@ -2166,7 +2281,7 @@ def compile_full_action_episode_json(
     rec_frames = bool(0.0 < float(snapshot_interval) < 900.0)
     payload = {
         "allies": allies_json,
-        "deploy_order_uids": [int(u.uid) for u in allies],
+        "deploy_order_uids": [int(u.uid) for u in allies if not u.bench_only],
         "card_devices": card_devices,
         "script_actions": script_actions,
         "respect_input_order": True,
@@ -2175,7 +2290,7 @@ def compile_full_action_episode_json(
         "record_frames": rec_frames,
         "manual_control": False,
     }
-    labels = [u.label for u in allies if not u.is_token]
+    labels = [u.label for u in allies if not u.is_token and not u.bench_only]
     return json.dumps(payload, ensure_ascii=False), labels
 
 
