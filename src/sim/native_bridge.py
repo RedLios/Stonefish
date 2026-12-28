@@ -1704,6 +1704,22 @@ def simulate_batch_genes_native(
     return out
 
 
+RL_EVENT_MASK_CHANGE: int = 1 << 0
+RL_EVENT_ENEMY_SPAWN: int = 1 << 1
+RL_EVENT_ALLY_DOWN: int = 1 << 2
+RL_EVENT_LEAK: int = 1 << 3
+RL_EVENT_SKILL_READY: int = 1 << 4
+RL_EVENT_ALLY_LOW_HP: int = 1 << 5
+RL_EVENT_ALL: int = (
+    RL_EVENT_MASK_CHANGE
+    | RL_EVENT_ENEMY_SPAWN
+    | RL_EVENT_ALLY_DOWN
+    | RL_EVENT_LEAK
+    | RL_EVENT_SKILL_READY
+    | RL_EVENT_ALLY_LOW_HP
+)
+
+
 def make_native_rl_env(
     stage: StageProfile,
     placements: Sequence[TilePlacementHint],

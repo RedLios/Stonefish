@@ -6,6 +6,20 @@ use rayon::prelude::*;
 use crate::engine::SimWorld;
 use crate::types::{CompiledStage, EpisodeInput, LevelType, SimResultOut, StageData};
 
+/// Bitmask flags controlling early-stop events for `step_until` / `step_until_all`.
+pub const RL_EVENT_MASK_CHANGE: u32 = 1 << 0;
+pub const RL_EVENT_ENEMY_SPAWN: u32 = 1 << 1;
+pub const RL_EVENT_ALLY_DOWN: u32 = 1 << 2;
+pub const RL_EVENT_LEAK: u32 = 1 << 3;
+pub const RL_EVENT_SKILL_READY: u32 = 1 << 4;
+pub const RL_EVENT_ALLY_LOW_HP: u32 = 1 << 5;
+pub const RL_EVENT_ALL: u32 = RL_EVENT_MASK_CHANGE
+    | RL_EVENT_ENEMY_SPAWN
+    | RL_EVENT_ALLY_DOWN
+    | RL_EVENT_LEAK
+    | RL_EVENT_SKILL_READY
+    | RL_EVENT_ALLY_LOW_HP;
+
 /// Compact dense RL observation vector extracted from `SimWorld`:
 /// - Global (8 floats): [t/300, dp/99, lp/max_lp, killed/total, leaked/max_lp, deploy_used/char_limit, active_enemies/20, boss_hp_ratio]
 /// - Per-ally (K x 10 floats): [deployed, hp_ratio, sp_ratio, skill_active, cd_ratio, cost/40, blocked_cnt/4, row/12, col/16, is_ready_deploy]
@@ -132,6 +146,7 @@ pub struct RlEnvCore {
     prev_killed: i32,
     prev_lp: i32,
     prev_ally_deaths: i32,
+    terminal_scored: bool,
 }
 
 impl RlEnvCore {
@@ -148,6 +163,7 @@ impl RlEnvCore {
             prev_killed: 0,
             prev_lp: lp,
             prev_ally_deaths: 0,
+            terminal_scored: false,
         }
     }
 
@@ -156,10 +172,11 @@ impl RlEnvCore {
         self.prev_killed = 0;
         self.prev_lp = self.world.life_points;
         self.prev_ally_deaths = 0;
+        self.terminal_scored = false;
         (extract_obs(&self.world), compute_action_mask(&self.world))
     }
 
-    pub fn step(&mut self, action: usize) -> (Vec<f32>, f32, bool, Vec<bool>) {
+    fn apply_action(&mut self, action: usize) {
         let k = self.world.allies.len();
         if action >= 1 && action <= k {
             self.world.deploy_unit(action - 1);
@@ -168,14 +185,9 @@ impl RlEnvCore {
         } else if action > 2 * k && action <= 3 * k {
             self.world.dismiss_unit(action - 1 - 2 * k, true, "RL 퇴각");
         }
+    }
 
-        for _ in 0..self.ticks_per_step {
-            if self.world.is_done() {
-                break;
-            }
-            self.world.step_tick(self.dt);
-        }
-
+    fn compute_step_reward(&mut self) -> (f32, bool) {
         let dk = self.world.killed - self.prev_killed;
         let dlp = self.world.life_points - self.prev_lp; // <= 0
         let ddeath = self.world.ally_deaths - self.prev_ally_deaths;
@@ -186,19 +198,148 @@ impl RlEnvCore {
         let total_e = self.world.total_enemies.max(1) as f64;
         let mut reward = (dk as f64 / total_e) * 10.0 + (dlp as f64) * 4.0 - (ddeath as f64) * 0.5;
         let done = self.world.is_done();
-        if done {
+        if done && !self.terminal_scored {
             let res = self.world.build_result();
             if res.cleared {
                 reward += if res.stars == 3 { 15.0 } else { 8.0 };
             } else {
                 reward -= 10.0;
             }
+            self.terminal_scored = true;
         }
+        (reward as f32, done)
+    }
+
+    pub fn step(&mut self, action: usize) -> (Vec<f32>, f32, bool, Vec<bool>) {
+        if !self.world.is_done() {
+            self.apply_action(action);
+            for _ in 0..self.ticks_per_step {
+                if self.world.is_done() {
+                    break;
+                }
+                self.world.step_tick(self.dt);
+            }
+        }
+        let (reward, done) = self.compute_step_reward();
         (
             extract_obs(&self.world),
-            reward as f32,
+            reward,
             done,
             compute_action_mask(&self.world),
+        )
+    }
+
+    /// Event-driven step: applies `action`, then advances tick-by-tick until the episode ends,
+    /// `max_ticks` is reached, or any event bit enabled in `event_mask` triggers.
+    /// Returns `(obs, reward, done, mask, elapsed_ticks)`.
+    pub fn step_until(
+        &mut self,
+        action: usize,
+        max_ticks: usize,
+        event_mask: u32,
+    ) -> (Vec<f32>, f32, bool, Vec<bool>, usize) {
+        if self.world.is_done() {
+            let (reward, done) = self.compute_step_reward();
+            return (
+                extract_obs(&self.world),
+                reward,
+                done,
+                compute_action_mask(&self.world),
+                0,
+            );
+        }
+
+        self.apply_action(action);
+
+        let k = self.world.allies.len();
+        let watch_mask = (event_mask & RL_EVENT_MASK_CHANGE) != 0;
+        let watch_skill = (event_mask & RL_EVENT_SKILL_READY) != 0;
+        let watch_spawn = (event_mask & RL_EVENT_ENEMY_SPAWN) != 0;
+        let watch_down = (event_mask & RL_EVENT_ALLY_DOWN) != 0;
+        let watch_leak = (event_mask & RL_EVENT_LEAK) != 0;
+        let watch_low_hp = (event_mask & RL_EVENT_ALLY_LOW_HP) != 0;
+
+        let base_mask = if watch_mask || watch_skill {
+            Some(compute_action_mask(&self.world))
+        } else {
+            None
+        };
+        let base_enemies_len = self.world.enemies.len();
+        let base_ally_deaths = self.world.ally_deaths;
+        let base_leaked = self.world.leaked;
+        let base_low_hp: Vec<bool> = if watch_low_hp {
+            self.world
+                .allies
+                .iter()
+                .map(|a| a.deployed && a.hp < a.max_hp * 0.35)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let cap = max_ticks.max(1);
+        let mut elapsed_ticks = 0usize;
+        let mut cached_mask: Option<Vec<bool>> = None;
+
+        for tick_i in 1..=cap {
+            if self.world.is_done() {
+                break;
+            }
+            self.world.step_tick(self.dt);
+            elapsed_ticks = tick_i;
+            if self.world.is_done() {
+                cached_mask = None;
+                break;
+            }
+
+            let mut triggered = false;
+            if watch_down && self.world.ally_deaths > base_ally_deaths {
+                triggered = true;
+            } else if watch_leak && self.world.leaked > base_leaked {
+                triggered = true;
+            } else if watch_spawn && self.world.enemies.len() > base_enemies_len {
+                triggered = true;
+            } else if watch_low_hp {
+                for (i, a) in self.world.allies.iter().enumerate() {
+                    if a.deployed && a.hp < a.max_hp * 0.35 && !base_low_hp.get(i).copied().unwrap_or(false) {
+                        triggered = true;
+                        break;
+                    }
+                }
+            }
+
+            if !triggered && (watch_mask || watch_skill) {
+                let cur_mask = compute_action_mask(&self.world);
+                if let Some(ref bm) = base_mask {
+                    if watch_mask && cur_mask != *bm {
+                        triggered = true;
+                    } else if watch_skill {
+                        for idx in (1 + k)..=(2 * k) {
+                            if cur_mask[idx] && !bm[idx] {
+                                triggered = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if triggered || tick_i == cap {
+                    cached_mask = Some(cur_mask);
+                }
+            }
+
+            if triggered {
+                break;
+            }
+        }
+
+        let (reward, done) = self.compute_step_reward();
+        let final_mask = cached_mask.unwrap_or_else(|| compute_action_mask(&self.world));
+        (
+            extract_obs(&self.world),
+            reward,
+            done,
+            final_mask,
+            elapsed_ticks,
         )
     }
 
@@ -236,6 +377,16 @@ impl NativeBattleEnv {
 
     pub fn step(&mut self, action: usize) -> (Vec<f32>, f32, bool, Vec<bool>) {
         self.core.step(action)
+    }
+
+    #[pyo3(signature = (action, max_ticks = 300, event_mask = RL_EVENT_MASK_CHANGE))]
+    pub fn step_until(
+        &mut self,
+        action: usize,
+        max_ticks: usize,
+        event_mask: u32,
+    ) -> (Vec<f32>, f32, bool, Vec<bool>, usize) {
+        self.core.step_until(action, max_ticks, event_mask)
     }
 
     pub fn action_space_size(&self) -> usize {
@@ -327,5 +478,42 @@ impl NativeVecEnv {
             masks.push(m);
         }
         Ok((obs, rewards, dones, masks))
+    }
+
+    #[pyo3(signature = (actions, max_ticks = 300, event_mask = RL_EVENT_MASK_CHANGE))]
+    pub fn step_until_all(
+        &mut self,
+        py: Python<'_>,
+        actions: Vec<usize>,
+        max_ticks: usize,
+        event_mask: u32,
+    ) -> PyResult<(Vec<Vec<f32>>, Vec<f32>, Vec<bool>, Vec<Vec<bool>>, Vec<usize>)> {
+        if actions.len() != self.envs.len() {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "actions len {} != num_envs {}",
+                actions.len(),
+                self.envs.len()
+            )));
+        }
+        let results: Vec<(Vec<f32>, f32, bool, Vec<bool>, usize)> = py.allow_threads(|| {
+            self.envs
+                .par_iter_mut()
+                .zip(actions.par_iter())
+                .map(|(env, &act)| env.step_until(act, max_ticks, event_mask))
+                .collect()
+        });
+        let mut obs = Vec::with_capacity(results.len());
+        let mut rewards = Vec::with_capacity(results.len());
+        let mut dones = Vec::with_capacity(results.len());
+        let mut masks = Vec::with_capacity(results.len());
+        let mut elapsed = Vec::with_capacity(results.len());
+        for (o, r, d, m, t) in results {
+            obs.push(o);
+            rewards.push(r);
+            dones.push(d);
+            masks.push(m);
+            elapsed.push(t);
+        }
+        Ok((obs, rewards, dones, masks, elapsed))
     }
 }

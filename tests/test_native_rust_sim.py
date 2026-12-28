@@ -771,3 +771,106 @@ def test_kernel_enforces_buildable_tiles_and_action_mask_parity(stage_repo, api_
         assert obs_tf[8 + 10 + 0] == 0.0
 
 
+def test_native_rl_step_until_vec_env_and_terminal_reward_guard(stage_repo, api_svc) -> None:
+    """Issue #14: Event-driven step_until / step_until_all reduces decisions and guards terminal reward."""
+    from src.sim.native_bridge import (
+        RL_EVENT_ALL,
+        RL_EVENT_ENEMY_SPAWN,
+        RL_EVENT_LEAK,
+        RL_EVENT_MASK_CHANGE,
+    )
+
+    st = stage_repo.load_stage("main_01-07")
+    lvl = stage_repo.load_level_json_for_stage(st.stage_id)
+    melee = [(c.row, c.col) for r in st.tile_grid for c in r if c.buildable_type in ("MELEE", "ALL")]
+    ranged = [(c.row, c.col) for r in st.tile_grid for c in r if c.buildable_type in ("RANGED", "ALL")]
+    hints = [
+        create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_151_myrtle#S1"), melee[0][0], melee[0][1], 0),
+        create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_017_huang#S2"), melee[1][0], melee[1][1], 0),
+        create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_1035_wisdel#S3"), ranged[0][0], ranged[0][1], 0),
+    ]
+    k = len(hints)
+
+    def _greedy_act(mask: list[bool]) -> int:
+        for a_idx in range(1, 1 + 2 * k):
+            if mask[a_idx]:
+                return a_idx
+        return 0
+
+    # 1) Fixed-grid baseline (ticks_per_step=15, 0.5s) vs event-driven step_until (RL_EVENT_MASK_CHANGE)
+    env_grid = make_native_rl_env(st, hints, level_json=lvl, dt=1.0 / 30.0, ticks_per_step=15)
+    _, mask_g = env_grid.reset()
+    grid_steps = 0
+    done_g = False
+    while not done_g and grid_steps < 1000:
+        _, _, done_g, mask_g = env_grid.step(_greedy_act(mask_g))
+        grid_steps += 1
+    assert done_g is True
+
+    # Terminal reward double-counting guard on fixed step()
+    _, rew_after_1, done_after_1, _ = env_grid.step(0)
+    _, rew_after_2, done_after_2, _ = env_grid.step(0)
+    assert done_after_1 is True and done_after_2 is True
+    assert rew_after_1 == pytest.approx(0.0)
+    assert rew_after_2 == pytest.approx(0.0)
+
+    env_ev = make_native_rl_env(st, hints, level_json=lvl, dt=1.0 / 30.0, ticks_per_step=15)
+    _, mask_e = env_ev.reset()
+    ev_steps = 0
+    ev_total_ticks = 0
+    done_e = False
+    while not done_e and ev_steps < 500:
+        _, _, done_e, mask_e, elapsed = env_ev.step_until(_greedy_act(mask_e), max_ticks=900, event_mask=RL_EVENT_MASK_CHANGE)
+        assert 1 <= elapsed <= 900
+        ev_total_ticks += elapsed
+        ev_steps += 1
+    assert done_e is True
+    assert ev_steps < grid_steps / 3, f"Expected step_until ({ev_steps}) << grid ({grid_steps}) decisions"
+
+    # Terminal reward guard on step_until() after done
+    _, rew_e_post, done_e_post, _, el_post = env_ev.step_until(0, max_ticks=300, event_mask=RL_EVENT_ALL)
+    assert done_e_post is True
+    assert rew_e_post == pytest.approx(0.0)
+    assert el_post == 0
+
+    # Reset clears terminal_scored guard so the next episode receives terminal reward again
+    _, mask_r = env_ev.reset()
+    done_r = False
+    last_rew = 0.0
+    while not done_r:
+        _, last_rew, done_r, mask_r, _ = env_ev.step_until(_greedy_act(mask_r), max_ticks=900, event_mask=RL_EVENT_MASK_CHANGE)
+    assert abs(last_rew) >= 5.0, "Reset episode must receive terminal bonus/penalty again"
+
+    # 2) Event flag sensitivity: ENEMY_SPAWN / LEAK stops earlier than pure MASK_CHANGE when idle
+    env_idle_spawn = make_native_rl_env(st, hints[:1], level_json=lvl, dt=1.0 / 30.0, ticks_per_step=15)
+    env_idle_spawn.reset()
+    _, _, _, _, ticks_spawn = env_idle_spawn.step_until(0, max_ticks=600, event_mask=RL_EVENT_ENEMY_SPAWN)
+    assert 1 <= ticks_spawn < 600
+
+    env_idle_leak = make_native_rl_env(st, hints[:1], level_json=lvl, dt=1.0 / 30.0, ticks_per_step=15)
+    env_idle_leak.reset()
+    _, _, _, _, ticks_leak = env_idle_leak.step_until(0, max_ticks=3000, event_mask=RL_EVENT_LEAK)
+    assert ticks_spawn < ticks_leak < 3000
+
+    # 3) NativeVecEnv.step_until_all runs heterogeneous envs in parallel with independent elapsed_ticks
+    vec = make_native_vec_env(st, [hints, hints[:1], hints, hints[:2]], level_json=lvl, dt=1.0 / 30.0, ticks_per_step=15)
+    _, masks_v = vec.reset_all()
+    dones_v = [False] * 4
+    vec_steps = 0
+    saw_hetero_ticks = False
+    while not all(dones_v) and vec_steps < 500:
+        acts = [0 if dones_v[i] else (next((a for a in range(1, len(masks_v[i])) if masks_v[i][a]), 0)) for i in range(4)]
+        _, rews_v, dones_v, masks_v, elapsed_v = vec.step_until_all(acts, max_ticks=900, event_mask=RL_EVENT_MASK_CHANGE)
+        if len(set(elapsed_v)) > 1:
+            saw_hetero_ticks = True
+        vec_steps += 1
+    assert all(dones_v)
+    assert saw_hetero_ticks, "Heterogeneous VecEnv episodes should stop at different elapsed_ticks"
+    # Post-done step_until_all must return 0 reward and 0 elapsed_ticks for every env
+    _, rews_post, dones_post, _, el_post_v = vec.step_until_all([0] * 4, max_ticks=300, event_mask=RL_EVENT_ALL)
+    assert all(dones_post)
+    assert all(r == pytest.approx(0.0) for r in rews_post)
+    assert el_post_v == [0, 0, 0, 0]
+
+
+
