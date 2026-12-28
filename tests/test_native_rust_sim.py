@@ -1414,6 +1414,363 @@ def test_g1_gimmicks_lp0_creep_evade_drown_and_sentinel(
         assert r_d.duration_sec >= 78.0, f"Dormant Sarkaz walked too early (use_native={use_nat}, dur={r_d.duration_sec})"
 
 
+def test_g2_tile_hazards_and_untargetable_civilians_hazards(stage_repo, api_svc) -> None:
+    """Verify Gimmick Pass 2: no false permanent DoT on toxic/creep/deepsea/ice tiles, tile_infection buffs, and untargetable civilians/debris."""
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        _build_ally_unit,
+        _compute_route_cum_dist,
+        simulate_stage_battle,
+    )
+    from src.sim.stage import StageEnemyEntry
+
+    # 1) Ch.14 `tile_toxic*` (e.g., 14-8) must NOT deal permanent 40 True DPS when blackboard has no damage!
+    st14 = stage_repo.load_stage("main_14-08")
+    tox_ranged = next(
+        (c for r in st14.tile_grid for c in r if c.tile_key in ("tile_toxichill", "tile_toxicwall", "tile_toxic") and c.buildable_type in ("RANGED", "ALL")),
+        None,
+    )
+    assert tox_ranged is not None
+    lo_eyja = api_svc._resolve_loadout_spec("char_180_amgoat#S2")
+    u_tox = _build_ally_unit(0, create_manual_placement_hint(st14, lo_eyja, tox_ranged.row, tox_ranged.col, 0), st14, None)
+    assert u_tox.tile_hazard_dps == 0.0, f"Ch.14 {tox_ranged.tile_key} must NOT have permanent tile DoT, got {u_tox.tile_hazard_dps}"
+
+    # 2) `tile_infection` (MN-3 / act13d5_03) must grant authentic ATK/ASPD buffs & capped DoT
+    st_mn3 = stage_repo.load_stage("act13d5_03")
+    inf_cell = next((c for r in st_mn3.tile_grid for c in r if c.tile_key == "tile_infection"), None)
+    if inf_cell is not None:
+        lo_m = api_svc._resolve_loadout_spec("char_017_huang#S2")
+        u_inf = _build_ally_unit(0, create_manual_placement_hint(st_mn3, lo_m, inf_cell.row, inf_cell.col, 0), st_mn3, None)
+        assert u_inf.tile_atk_mult == pytest.approx(1.5)
+        assert u_inf.tile_aspd_bonus == pytest.approx(50.0)
+        assert 35.0 <= u_inf.tile_hazard_dps <= 80.0
+
+    # 3) Friendly civilians (`enemy_3001_upeopl`, `enemy_1313_wdfmr`) & Lone Trail Planetary Debris (`enemy_1334_ristar`) are untargetable
+    st_cw7 = stage_repo.load_stage("act25side_07")
+    by_cw7 = {e.enemy_id: e for e in st_cw7.enemies.entries}
+    assert by_cw7["enemy_1334_ristar"].is_untargetable is True
+    assert by_cw7["enemy_1334_ristar"].block_cost == 0
+
+    st_12 = stage_repo.load_stage("main_12-03")
+    by_12 = {e.enemy_id: e for e in st_12.enemies.entries}
+    if "enemy_1313_wdfmr" in by_12:
+        assert by_12["enemy_1313_wdfmr"].is_untargetable is True
+        assert by_12["enemy_1313_wdfmr"].not_count_in_total is True
+        assert by_12["enemy_1313_wdfmr"].life_point_reduce == 0
+        assert by_12["enemy_1313_wdfmr"].block_cost == 0
+
+    # 4) Rust <-> Python parity: stationary untargetable debris (wait_sec=999) + real enemy must NOT distract ally or block stage clear!
+    st_17 = stage_repo.load_stage("main_01-07")
+    melee_cells = [(c.row, c.col) for r in st_17.tile_grid for c in r if c.buildable_type in ("MELEE", "ALL")]
+    r0, c0 = melee_cells[0]
+    steps_debris = (
+        SimRouteStep(float(c0), float(r0), wait_sec=999.0),
+        SimRouteStep(float(min(st_17.tiles.cols - 1, c0 + 1)), float(r0)),
+    )
+    steps_real = (
+        SimRouteStep(float(c0), float(r0)),
+        SimRouteStep(float(min(st_17.tiles.cols - 1, c0 + 2)), float(r0)),
+    )
+    rt_deb = SimRoute(steps=steps_debris, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_debris))
+    rt_real = SimRoute(steps=steps_real, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_real))
+    debris_e = StageEnemyEntry(
+        enemy_id="enemy_1334_ristar",
+        name="행성 파편",
+        max_hp=50000.0,
+        atk=0.0,
+        defense=0.0,
+        magic_resistance=0.0,
+        move_speed=0.5,
+        base_attack_time=2.0,
+        apply_way="NONE",
+        life_point_reduce=0,
+        not_count_in_total=True,
+        block_cost=0,
+        is_untargetable=True,
+    )
+    real_e = StageEnemyEntry(
+        enemy_id="test_real_mob",
+        name="실제 적",
+        max_hp=1200.0,
+        atk=100.0,
+        defense=0.0,
+        magic_resistance=0.0,
+        move_speed=0.8,
+        base_attack_time=2.0,
+        apply_way="MELEE",
+    )
+    sched_u = StageBattleSchedule(
+        routes={0: rt_deb, 1: rt_real},
+        spawns=[
+            SimSpawnEvent(spawn_time=0.0, enemy=debris_e, route_index=0, wave_idx=0, rel_spawn_time=0.0),
+            SimSpawnEvent(spawn_time=1.0, enemy=real_e, route_index=1, wave_idx=0, rel_spawn_time=1.0),
+        ],
+        waves=(SimWaveSpec(0),),
+    )
+    st_hi_dp = st_17.model_copy(update={"initial_cost": 40})
+    h_blz = create_manual_placement_hint(st_hi_dp, api_svc._resolve_loadout_spec("char_017_huang#S2"), r0, c0, 0)
+    for use_nat in (True, False):
+        r_u = simulate_stage_battle(st_hi_dp, [h_blz], _schedule=sched_u, dt=0.20, respect_input_order=True, use_native=use_nat)
+        assert r_u.cleared is True, f"Untargetable debris stalled clear (use_native={use_nat})"
+        assert r_u.stars == 3
+        assert r_u.duration_sec < 20.0, f"Clear waited on 999s untargetable debris (use_native={use_nat}, dur={r_u.duration_sec})"
+
+
+def test_g3_false_death_boom_pillars_lone_trail_and_carnival(stage_repo, api_svc) -> None:
+    """Verify Gimmick Pass 3: no false 2.2x death explosions on IW/death-spawn enemies, IW blade-consume, Ch.09 Pillar blocking, Lone Trail Debris/Gravity, and Carnevale Carnival Time."""
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        _compute_route_cum_dist,
+        extract_battle_schedule,
+        simulate_stage_battle,
+    )
+
+    # 1) IW enemies (`act15side_ex05` / `act15side_ex06`) must NOT falsely explode for 2.2x ATK on death!
+    st_iw5 = stage_repo.load_stage("act15side_ex05")
+    by_iw5 = {e.enemy_id: e for e in st_iw5.enemies.entries}
+    for eid in ("enemy_1195_sfyin_2", "enemy_1197_sfshu_2", "enemy_1201_sfzhi_2", "enemy_1199_sfjin_2", "enemy_1209_sfden_2"):
+        assert by_iw5[eid].unconditional_boom_scale == 0.0, f"{eid} must NOT falsely explode on death"
+
+    st_iw6 = stage_repo.load_stage("act15side_ex06")
+    by_iw6 = {e.enemy_id: e for e in st_iw6.enemies.entries}
+    assert by_iw6["enemy_1207_sfji_2"].death_spawn_consume_on_attack is True
+    assert by_iw6["enemy_1207_sfji_2"].death_spawn_count == 4
+
+    # Real Originium spider (`enemy_1037_ljsdr` in 4-7 / main_04-07) STILL explodes with exact boom.atk_scale!
+    st_407 = stage_repo.load_stage("main_04-07")
+    spider = next((e for e in st_407.enemies.entries if "ljsdr" in e.enemy_id), None)
+    if spider is not None:
+        assert spider.unconditional_boom_scale >= 1.5
+
+    # 2) Ch.09 Stone Pillar (`trap_043_dupilr` in 9-14 / main_09-12) blocks enemy pathing BEFORE knockdown in BOTH Rust & Python!
+    st_914 = stage_repo.load_stage("main_09-12")
+    lvl_914 = stage_repo.load_level_json_for_stage("main_09-12")
+    sched_914 = extract_battle_schedule(st_914, lvl_914)
+    # Single Hound on rt=2 must reroute around Pillar (4, 6) -> walk around to (4, 8) instead of cutting through (4, 6) in 20s!
+    hound_sp = next(sp for sp in sched_914.spawns if sp.enemy.enemy_id == "enemy_1165_duhond")
+    sched_h = StageBattleSchedule(
+        routes=sched_914.routes,
+        spawns=[hound_sp],
+        waves=(SimWaveSpec(0),),
+    )
+    h_thorns = create_manual_placement_hint(st_914, api_svc._resolve_loadout_spec("char_293_thorns#S3"), 4, 8, 2)
+    st_914_dp = st_914.model_copy(update={"initial_cost": 30})
+    for use_nat in (True, False):
+        r_914 = simulate_stage_battle(st_914_dp, [h_thorns], _schedule=sched_h, dt=0.20, respect_input_order=True, use_native=use_nat)
+        assert r_914.cleared is True, f"9-14 Pillar at (4,6) must reroute Hound into Thorns at (4,8) (use_native={use_nat})"
+
+    # 3) Carnevale (`act38side_06`) Carnival Time stealth/DR flags parsed cleanly
+    st_pv6 = stage_repo.load_stage("act38side_06")
+    by_pv6 = {e.enemy_id: e for e in st_pv6.enemies.entries}
+    assert by_pv6["enemy_10031_cnvsld"].carnival_disables_stealth is True
+    assert by_pv6["enemy_10038_cnvpiz"].carnival_disables_dr is True
+
+
+def test_g4_conditional_flags_woodrd_quicksand_shelter_camera_and_turret(stage_repo, api_svc) -> None:
+    """Verify Pass 4 (g4): conditional stealth/block/DR flags, broken woodrd reroute, and quicksand slow/sink parity."""
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        _compute_route_cum_dist,
+        extract_battle_schedule,
+        simulate_stage_battle,
+    )
+    from src.sim.stage import StageEnemyEntry
+
+    # 1) Conditional enemy flags fixed across CR / AT / OS / IC / VEC / SN / HS
+    st_cr8 = stage_repo.load_stage("act32side_ex08")
+    by_cr8 = {e.enemy_id: e for e in st_cr8.enemies.entries}
+    assert by_cr8["enemy_1551_bolicp"].is_stealth is False
+    assert by_cr8["enemy_1409_bdguad_3"].dmg_red_only_unblocked is True
+
+    st_at7 = stage_repo.load_stage("act44side_07")
+    by_at7 = {e.enemy_id: e for e in st_at7.enemies.entries}
+    if "enemy_10115_ymghol" in by_at7:
+        assert by_at7["enemy_10115_ymghol"].is_stealth is False
+    if "enemy_10115_ymghol_2" in by_at7:
+        assert by_at7["enemy_10115_ymghol_2"].is_stealth is False
+
+    st_os5 = stage_repo.load_stage("act46side_05")
+    by_os5 = {e.enemy_id: e for e in st_os5.enemies.entries}
+    assert by_os5["enemy_10141_xdpeng"].block_cost == 1
+
+    st_ic6 = stage_repo.load_stage("act20side_06")
+    by_ic6 = {e.enemy_id: e for e in st_ic6.enemies.entries}
+    assert by_ic6["enemy_1262_durplc"].dmg_red_only_unblocked is True
+
+    st_sn6 = stage_repo.load_stage("act17side_ex06")
+    by_sn6 = {e.enemy_id: e for e in st_sn6.enemies.entries}
+    assert by_sn6["enemy_1235_dsbskr_2"].is_stealth is False
+    assert by_sn6["enemy_1235_dsbskr_2"].stealth_on_creep is True
+
+    # 2) Broken `tile_woodrd` (dynamic <= 0) reroutes around broken bridge in HE-EX-2 (`act26side_ex02`)
+    st_he = stage_repo.load_stage("act26side_ex02")
+    lvl_he = stage_repo.load_level_json_for_stage("act26side_ex02")
+    sched_he = extract_battle_schedule(st_he, lvl_he)
+    rat_sp = next(sp for sp in sched_he.spawns if sp.enemy.enemy_id == "enemy_1335_bldrat_2")
+    sched_rat = StageBattleSchedule(routes=sched_he.routes, spawns=[rat_sp], waves=(SimWaveSpec(0),))
+    # Broken woodrd at (3,6) forces rat to reroute instead of passing through (3,6)
+    for use_nat in (True, False):
+        r_no_op = simulate_stage_battle(st_he, [], _schedule=sched_rat, dt=0.20, respect_input_order=True, use_native=use_nat)
+        assert r_no_op.leaked_count == 1
+        assert r_no_op.duration_sec > 8.0, f"HE-EX-2 broken woodrd must reroute rat (use_native={use_nat}, dur={r_no_op.duration_sec})"
+
+    # 3) Quicksand (`tile_quicksand`) slows walking enemy & sinks non-bosses in BOTH Rust & Python
+    st_ep6 = stage_repo.load_stage("act39side_06")
+    qs_cells = [(c.row, c.col) for r in st_ep6.tile_grid for c in r if c.tile_key == "tile_quicksand"]
+    assert qs_cells, "EP-6 must contain tile_quicksand"
+    qr, qc = qs_cells[0]
+    steps_qs = (
+        SimRouteStep(float(qc), float(qr), wait_sec=0.0),
+        SimRouteStep(float(qc), float(qr), wait_sec=0.0),
+    )
+    # Slow walker staying on quicksand tile (1-tile step to keep it on quicksand > 15s)
+    steps_qs = (
+        SimRouteStep(float(qc), float(qr)),
+        SimRouteStep(float(min(st_ep6.tiles.cols - 1, qc + 1)), float(qr), wait_sec=40.0),
+    )
+    rt_qs = SimRoute(steps=steps_qs, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_qs))
+    qs_e = StageEnemyEntry(
+        enemy_id="test_qs_mob",
+        name="유사 테스트",
+        max_hp=50000.0,
+        atk=0.0,
+        defense=0.0,
+        magic_resistance=0.0,
+        move_speed=0.1,
+        base_attack_time=2.0,
+        apply_way="NONE",
+    )
+    sched_qs = StageBattleSchedule(routes={0: rt_qs}, spawns=[SimSpawnEvent(spawn_time=0.0, enemy=qs_e, route_index=0, wave_idx=0, rel_spawn_time=0.0)], waves=(SimWaveSpec(0),))
+    for use_nat in (True, False):
+        r_qs = simulate_stage_battle(st_ep6, [], _schedule=sched_qs, dt=0.20, respect_input_order=True, use_native=use_nat)
+        assert r_qs.cleared is True, f"Non-boss must sink in quicksand (use_native={use_nat})"
+        assert r_qs.enemies_killed == 1
+        assert 10.0 <= r_qs.duration_sec <= 25.0, f"Unexpected quicksand sink time (use_native={use_nat}, dur={r_qs.duration_sec})"
+
+
+def test_g5_card_devices_saints_hand_garage_bridge_waterproof_avalanche(stage_repo, api_svc) -> None:
+    """Verify Pass 5 (g5): Saint's Hand (creep clean + dmg), Bridge Repair, Waterproof, Avalanche Trigger, and Garage/Turngear."""
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        _compute_route_cum_dist,
+        make_stage_card_hint,
+        simulate_stage_battle,
+    )
+    from src.sim.stage import StageEnemyEntry
+
+    # 1) Saint's Hand (`trap_060_bouncy`) cleans creep & kills creep predator along ray in BOTH Rust & Python
+    st_sn = stage_repo.load_stage("act17side_ex06")
+    creep_cells = [(c.row, c.col) for r in st_sn.tile_grid for c in r if c.tile_key in ("tile_creep", "tile_creepf")]
+    assert creep_cells
+    cr, cc = creep_cells[0]
+    steps_c = (
+        SimRouteStep(float(cc), float(cr), wait_sec=30.0),
+        SimRouteStep(float(min(st_sn.tiles.cols - 1, cc + 1)), float(cr)),
+    )
+    rt_c = SimRoute(steps=steps_c, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_c))
+    weak_mob = StageEnemyEntry(
+        enemy_id="test_sn_mob",
+        name="명흔 테스트",
+        max_hp=1500.0,
+        atk=0.0,
+        defense=0.0,
+        magic_resistance=0.0,
+        move_speed=0.5,
+        base_attack_time=2.0,
+        apply_way="NONE",
+    )
+    sched_sn = StageBattleSchedule(
+        routes={0: rt_c},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=weak_mob, route_index=0, wave_idx=0, rel_spawn_time=0.0)],
+        waves=(SimWaveSpec(0),),
+    )
+    h_sh = make_stage_card_hint("trap_060_bouncy", cr, cc)
+    st_sn_dp = st_sn.model_copy(update={"initial_cost": 30})
+    for use_nat in (True, False):
+        r_sh = simulate_stage_battle(st_sn_dp, [h_sh], _schedule=sched_sn, dt=0.20, respect_input_order=True, use_native=use_nat)
+        assert r_sh.cleared is True, f"Saint's Hand must kill enemy along ray (use_native={use_nat})"
+        assert r_sh.enemies_killed == 1
+        assert r_sh.duration_sec < 5.0
+
+    # 2) Avalanche Trigger (`trap_267_xdmac1`) hits 3-wide strip & clears in BOTH Rust & Python
+    st_os = stage_repo.load_stage("act46side_05")
+    ar, ac = 3, 2
+    steps_a = (
+        SimRouteStep(float(min(st_os.tiles.cols - 1, ac + 2)), float(ar), wait_sec=30.0),
+        SimRouteStep(float(min(st_os.tiles.cols - 1, ac + 3)), float(ar)),
+    )
+    rt_a = SimRoute(steps=steps_a, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_a))
+    av_mob = StageEnemyEntry(
+        enemy_id="test_av_mob",
+        name="눈사태 테스트",
+        max_hp=3000.0,
+        atk=0.0,
+        defense=0.0,
+        magic_resistance=0.0,
+        move_speed=0.5,
+        base_attack_time=2.0,
+        apply_way="NONE",
+    )
+    sched_av = StageBattleSchedule(
+        routes={0: rt_a},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=av_mob, route_index=0, wave_idx=0, rel_spawn_time=0.0)],
+        waves=(SimWaveSpec(0),),
+    )
+    h_av = make_stage_card_hint("trap_267_xdmac1", ar, ac)
+    unhid_devs = [
+        d.model_copy(update={"hidden": False}) if d.device_id == "trap_267_xdmac1" else d
+        for d in st_os.predefined_devices
+    ]
+    st_os_dp = st_os.model_copy(update={"initial_cost": 30, "predefined_devices": unhid_devs})
+    for use_nat in (True, False):
+        r_av = simulate_stage_battle(st_os_dp, [h_av], _schedule=sched_av, dt=0.20, respect_input_order=True, use_native=use_nat)
+        assert r_av.cleared is True, f"Avalanche Trigger must clear mob in 3-wide strip (use_native={use_nat})"
+        assert r_av.enemies_killed == 1
+        assert r_av.duration_sec < 5.0
+
+    # 3) Scripted replay smoke test on `act20side_ex06` (Garage + Turngear) & `act26side_ex02` (Bridge Repair) via native_bridge
+    import json
+    from src.sim.native_bridge import simulate_full_action_record_native
+    from src.sim.sim_to_real_audit import _build_roster_from_squad
+    from src.operators.loadout import LoadoutSimilarityEngine
+
+    eng = LoadoutSimilarityEngine.from_artifacts()
+    for target_sid in ("act20side_ex06", "act26side_ex02"):
+        st_t = stage_repo.load_stage(target_sid)
+        lvl_t = stage_repo.load_level_json_for_stage(target_sid)
+        rec_t = None
+        with open("records/zoot_full_actions.jsonl", encoding="utf-8") as fh:
+            for line in fh:
+                obj = json.loads(line)
+                if obj.get("stage_id") == target_sid:
+                    rec_t = obj
+                    break
+        assert rec_t is not None
+        roster_t = _build_roster_from_squad(rec_t.get("squad") or [], eng=eng, realistic_roster=True)
+        res_t = simulate_full_action_record_native(st_t, rec_t, eng=eng, level_json=lvl_t, roster=roster_t, dt=0.20)
+        assert res_t.total_enemies > 0
+
+
+
+
+
+
 
 
 

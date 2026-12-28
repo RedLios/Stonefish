@@ -234,7 +234,12 @@ class StageEnemyEntry(BaseModel):
     phys_hitrate: float = Field(default=1.0, ge=0.1, le=1.0)
     arts_hitrate: float = Field(default=1.0, ge=0.1, le=1.0)
     block_cost: int = Field(default=1, ge=0, le=5)  # 0 = unblockable (Wraith), 2/3 = heavy multi-block
+    is_untargetable: bool = False  # Friendly NPCs (civilians) & non-combat env hazards/storms/debris
     unblockable_on_creep: bool = False  # SN Predators: unblockable ONLY while standing on tile_creep/tile_creepf
+    stealth_on_creep: bool = False  # SN Reapers: stealthed ONLY while standing on uncleaned tile_creep/tile_creepf
+    stealth_on_polluted: bool = False  # HS act31side: stealthed ONLY while standing on tile_ftplant_*
+    camera_zone_disables_dr: bool = False  # AD act43side: camera zone strips DR
+    camera_zone_freezes: bool = False  # AD act43side: camera zone immobilizes & applies Fragile
     dodge_disabled_by_status: bool = False  # SN Predators: evasion disabled while Stunned/Frozen/Bound/Sleeping/Silenced
     evade_only_unblocked: bool = False  # DH Outlaws: physical dodge only while unblocked
     evade_duration_sec: float = Field(default=0.0, ge=0.0)  # IC Durins: timed physical dodge duration
@@ -264,6 +269,9 @@ class StageEnemyEntry(BaseModel):
     dmg_red_only_unblocked: bool = False
     grants_blocker_block: bool = False
     death_spawn_count: int = Field(default=0, ge=0, le=4)
+    death_spawn_consume_on_attack: bool = False  # IW Shinxing (DeadSpawn.cnt_add < 0): consumes 1 stack per attack (min 1)
+    carnival_disables_stealth: bool = False  # act38side Carnival Time disables stealth
+    carnival_disables_dr: bool = False  # act38side Carnival Time disables damage reduction
     self_destruct_on_attack: bool = False
     # Full data-driven enemy attributes, stances, elemental/cold/heal/bind/summon skills
     attack_speed: float = Field(default=100.0, gt=0.0)
@@ -340,10 +348,10 @@ class StageEnemyEntry(BaseModel):
 
     @property
     def unconditional_boom_scale(self) -> float:
-        # BoomAura only explodes on contact. An ordinary kill must also bypass the tag fallback.
+        # BoomAura only explodes on contact. Only data-driven death explosion scales explode on death!
         if self.boom_aura is not None:
             return 0.0
-        return self.death_boom_atk_scale or (2.2 if "사망효과" in self.gimmick_tags else 0.0)
+        return self.death_boom_atk_scale
 
 
 class StageEnemySummary(BaseModel):
@@ -1218,8 +1226,10 @@ def _resolve_stage_enemy_entry(
     bb_keys = set(bb_map.keys()) | set(bb_str_map.keys())
 
     has_sil_ability = any(a.text_format == "SILENCE" for a in abilities)
+    stealth_on_creep = "명흔 위에서 은신 효과 획득" in ability_text
+    stealth_on_polluted = "논밭에서 은신 효과 획득" in ability_text
     # Match genuine permanent self-stealth from official abilityList (avoiding lore text, anti-stealth scouts,
-    # temporary InvisibleShield buffs like Tanghuang, and conditional/post-death ember stealth!)
+    # temporary InvisibleShield buffs like Tanghuang, smoke/timed stealth like Mateo, and conditional creep/polluted stealth!)
     is_stealth = any(
         k in ("invisible", "stealth") or k.endswith(".invisible") or k.endswith(".stealth")
         for k in bb_keys
@@ -1231,7 +1241,20 @@ def _resolve_stage_enemy_entry(
                 continue
             if any(
                 neg in ab_clean
-                for neg in ("일시적인", "초기 일정 시간", "주변 적군에", "잔불", "물속에서", "드론 유닛이 존재하면")
+                for neg in (
+                    "일시적인",
+                    "초기 일정 시간",
+                    "주변 적군에",
+                    "잔불",
+                    "물속에서",
+                    "드론 유닛이 존재하면",
+                    "연막탄",
+                    "초간 은신",
+                    "초 동안 은신",
+                    "명흔 위에서 은신",
+                    "논밭에서 은신",
+                    "적으로 변한 후 은신 효과 무효화",
+                )
             ):
                 continue
             if ("은신 상태 무효화" in ab_clean or "은신 무효화" in ab_clean or "은신 효과 무효화" in ab_clean) and not re.search(
@@ -1245,6 +1268,8 @@ def _resolve_stage_enemy_entry(
         db_clean = re.sub(r"<[^>]+>", "", db_desc)
         if re.search(r"은신\s*(?:효과[를]?\s*)?획득|은신\s*상태\s*유지|항상\s*은신", db_clean):
             is_stealth = True
+    if stealth_on_creep or stealth_on_polluted or "적으로 변한 후 은신 효과 무효화" in ability_text:
+        is_stealth = False
     # Originium Altar (`trap_011_ore`) shockwave-triggered enemy buffs (Ch.7 Guerrilla units)
     altar_immune_and_arts = (
         "sotidm" in eid.lower()
@@ -1533,7 +1558,12 @@ def _resolve_stage_enemy_entry(
     stun_on_hit_sec = 0.0
     stun_skill_cooldown = 0.0
     multi_target_count = 1
-    death_boom_atk_scale = max(float(bb_map.get("boom.atk_scale") or 0.0), float(bb_map.get("boomb.atk_scale") or 0.0))
+    death_boom_atk_scale = max(
+        float(bb_map.get("boom.atk_scale") or 0.0),
+        float(bb_map.get("boomb.atk_scale") or 0.0),
+        float(bb_map.get("killed.atk_scale") or 0.0),
+        float(bb_map.get("deadboom.atk_scale") or 0.0),
+    )
     death_boom_radius = float(bb_map.get("boom.range_radius") or 1.45)
     boom_aura = None
     if bb_map.get("boomaura.range_radius", 0.0) > 0.0:
@@ -1766,15 +1796,66 @@ def _resolve_stage_enemy_entry(
     devour_def_bonus = max(0.0, min(3000.0, float(bb_map.get("stronger.def") or 0.0))) if can_devour_blocker else 0.0
     devour_move_speed_delta = max(-0.85, min(1.0, float(bb_map.get("stronger.move_speed") or 0.0))) if can_devour_blocker else 0.0
 
-    # Block cost: 0 = unblockable (Wraiths & lp=0 non-combat hazards), 2 or 3 = heavy multi-block enemies
+    # Block cost: 0 = unblockable (Wraiths, friendly NPCs & lp=0 non-combat hazards), 2 or 3 = heavy multi-block enemies
+    _friendly_prefixes = (
+        "enemy_3001_upeopl",
+        "enemy_3002_ftrtal",
+        "enemy_3003_alymot",
+        "enemy_3004_speople",
+        "enemy_3005_lpeopl",
+        "enemy_3006_tersia",
+        "enemy_3007_lrssia",
+        "enemy_3008_lramiy",
+        "enemy_3009_mpprss",
+        "enemy_3010_mcreep",
+        "enemy_3011_dyegrd",
+        "enemy_3012_tjgcb",
+        "enemy_3013_tjglb",
+        "enemy_3014_wangw",
+        "enemy_3015_ubstb",
+        "enemy_3016_ubstg",
+        "enemy_1313_wdfmr",
+        "enemy_10232_aglina",
+        "enemy_10021_vtcar",
+        "enemy_18001_lhship",
+        "enemy_2062_smcar",
+        "enemy_7059_xbrokz",
+        "enemy_9038_achest",
+    )
+    _is_friendly_npc = eid.startswith(_friendly_prefixes) or (
+        any(
+            a.text.startswith(("우호 유닛", "비행 우호 유닛", "友好单位", "飞行友好单位", "友方单位"))
+            for a in abilities
+        )
+        and "초기에는 우호 유닛" not in ability_text
+        and "初始为友好单位" not in ability_text
+    )
+    if _is_friendly_npc:
+        not_count = True
+        lp_reduce = 0
+        e_apply = "NONE"
+
+    _is_noncombat_env = (
+        not_count
+        and lp_reduce == 0
+        and (
+            e_apply == "NONE"
+            or "stormaura.damage" in bb_map
+            or eid in ("enemy_1420_lrmm", "enemy_1421_lrchld", "enemy_1334_ristar")
+            or any(k in ability_text for k in ("공격 불가", "공격할 수 없", "无法被攻击", "永久无敌"))
+        )
+    )
+    is_untargetable = _is_friendly_npc or _is_noncombat_env
+
     block_cost = 1
     unblockable_on_creep = "명흔 위에서 저지 불가" in ability_text
     _cond_unblk_only = (
         unblockable_on_creep
         or ("존재할 시 자신은 저지되지 않고" in ability_text)
         or ("일정 시간 동안 저지 불가" in ability_text)
+        or ("강제 이동 시" in ability_text and "저지 불가로 변경" in ability_text)
     )
-    if not_count and lp_reduce == 0 and (e_apply == "NONE" or "stormaura.damage" in bb_map or eid in ("enemy_1420_lrmm", "enemy_1421_lrchld")):
+    if is_untargetable:
         block_cost = 0
     elif (not _cond_unblk_only) and any(k in ability_text for k in ("저지 불가", "저지할 수 없", "저지되지 않")):
         block_cost = 0
@@ -1822,7 +1903,15 @@ def _resolve_stage_enemy_entry(
         aura_radius = 1.6
     refraction_res = max(0.0, float(bb_map.get("refracting.magic_resistance") or 0.0))
     grants_blocker_block = float(bb_map.get("buff_to_blocker.block_cnt") or 0.0) > 0.0
-    dmg_red_only_unblocked = grants_blocker_block or ("저지당하고 있지 않을 시" in ability_text)
+    dmg_red_only_unblocked = (
+        grants_blocker_block
+        or ("저지당하고 있지 않을 시" in ability_text)
+        or ("저지당하고 있지 않을 때" in ability_text)
+    )
+    camera_zone_disables_dr = (
+        ("카메라 존 밖의" in ability_text) or ("카메라를 마주 보지 못함" in ability_text)
+    )
+    camera_zone_freezes = "카메라 존에 있을 시 이동 불가" in ability_text
     dmg_red = min(0.80, max(0.0, float(bb_map.get("weakness.damage_resistance") or 0.0)))
     for bk, bv in bb_map.items():
         if bk.endswith(".damage_resistance") and 0.0 < bv < 0.95:
@@ -1834,6 +1923,13 @@ def _resolve_stage_enemy_entry(
         and any(k in ability_text for k in ("무효화", "특정 방향", "방화벽", "휴식 상태"))
     ):
         dmg_red = 0.40
+    if (
+        not dmg_red_only_unblocked
+        and not camera_zone_disables_dr
+        and dmg_red > 0.30
+        and any(k in ability_text for k in ("실드 방향으로부터", "지휘관의 명령을 받을 시"))
+    ):
+        dmg_red = 0.30
 
     death_spawn_enemy_id = (
         bb_str_map.get("deadspawn.enemy_key")
@@ -1850,6 +1946,9 @@ def _resolve_stage_enemy_entry(
     if death_spawn_cnt == 0 and death_spawn_enemy_id:
         m_dc = re.search(r"([2-4])\s*(?:마리|체|기|개)", ability_text)
         death_spawn_cnt = int(m_dc.group(1)) if m_dc else 1
+    death_spawn_consume_on_attack = float(bb_map.get("deadspawn.cnt_add") or 0.0) < 0.0
+    carnival_disables_stealth = "광란의 시간이 되면 은신 무효화" in ability_text
+    carnival_disables_dr = ("광란의 시간이 되면 무효화" in ability_text) and not carnival_disables_stealth
     self_destruct_on_attack = (
         "접근 시 자폭" in ability_text
         or "접촉 시 자폭" in ability_text
@@ -1951,7 +2050,12 @@ def _resolve_stage_enemy_entry(
         phys_hitrate=round(phys_hitrate, 3),
         arts_hitrate=round(arts_hitrate, 3),
         block_cost=block_cost,
+        is_untargetable=is_untargetable,
         unblockable_on_creep=unblockable_on_creep,
+        stealth_on_creep=stealth_on_creep,
+        stealth_on_polluted=stealth_on_polluted,
+        camera_zone_disables_dr=camera_zone_disables_dr,
+        camera_zone_freezes=camera_zone_freezes,
         dodge_disabled_by_status=dodge_disabled_by_status,
         evade_only_unblocked=evade_only_unblocked,
         evade_duration_sec=round(evade_dur, 1),
@@ -1981,6 +2085,9 @@ def _resolve_stage_enemy_entry(
         dmg_red_only_unblocked=dmg_red_only_unblocked,
         grants_blocker_block=grants_blocker_block,
         death_spawn_count=death_spawn_cnt,
+        death_spawn_consume_on_attack=death_spawn_consume_on_attack,
+        carnival_disables_stealth=carnival_disables_stealth,
+        carnival_disables_dr=carnival_disables_dr,
         self_destruct_on_attack=self_destruct_on_attack,
         attack_speed=round(e_aspd, 1),
         not_count_in_total=not_count,

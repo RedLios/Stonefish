@@ -82,6 +82,20 @@ def _device_kind_str(device_id: str) -> str:
         "trap_001_crate": "crate",
         "trap_043_dupilr": "pillar",
         "trap_111_wdfarm": "supply",
+        "trap_121_gractrl": "gravity_ctrl",
+        "trap_141_sheltr": "shelter",
+        "trap_247_crfilm": "camera",
+        "trap_236_hlnpcs": "npc_turret",
+        "trap_186_cnvfwks": "fireworks",
+        "trap_060_bouncy": "saints_hand",
+        "trap_080_garage": "garage",
+        "trap_081_turngear": "turngear",
+        "trap_119_rdrepair": "bridge_repair",
+        "trap_046_oxygen": "waterproof",
+        "trap_267_xdmac1": "avalanche_trig",
+        "trap_268_xdmac2": "avalanche_trig",
+        "trap_269_xdmac3": "avalanche_trig",
+        "trap_145_edd": "bomb",
     }.get(device_id, "other")
 
 
@@ -177,7 +191,12 @@ def _serialize_enemy_spec(
         "phys_hitrate": float(ent.phys_hitrate),
         "arts_hitrate": float(ent.arts_hitrate),
         "block_cost": int(ent.block_cost),
+        "is_untargetable": bool(ent.is_untargetable),
         "unblockable_on_creep": bool(ent.unblockable_on_creep),
+        "stealth_on_creep": bool(ent.stealth_on_creep),
+        "stealth_on_polluted": bool(ent.stealth_on_polluted),
+        "camera_zone_disables_dr": bool(ent.camera_zone_disables_dr),
+        "camera_zone_freezes": bool(ent.camera_zone_freezes),
         "dodge_disabled_by_status": bool(ent.dodge_disabled_by_status),
         "evade_only_unblocked": bool(ent.evade_only_unblocked),
         "evade_duration_sec": float(ent.evade_duration_sec),
@@ -208,6 +227,9 @@ def _serialize_enemy_spec(
         "dmg_red_only_unblocked": bool(ent.dmg_red_only_unblocked),
         "grants_blocker_block": bool(ent.grants_blocker_block),
         "death_spawn_count": int(ent.death_spawn_count),
+        "death_spawn_consume_on_attack": bool(ent.death_spawn_consume_on_attack),
+        "carnival_disables_stealth": bool(ent.carnival_disables_stealth),
+        "carnival_disables_dr": bool(ent.carnival_disables_dr),
         "self_destruct_on_attack": bool(ent.self_destruct_on_attack),
         "death_spawn_spec_idx": death_spawn_spec_idx,
         "not_count_in_total": bool(ent.not_count_in_total),
@@ -369,27 +391,30 @@ def compile_stage_native(
                 if tile_volc_dmg > 0.0
                 else 0.0
             )
-            if tk in ("tile_toxic", "tile_toxichill", "tile_toxicroad", "tile_toxicwall"):
-                tile_haz = max(15.0, float(tbb_cell.get("damage", 40.0)))
-            elif tile_volc_dmg > 0.0:
+            if tile_volc_dmg > 0.0:
                 tile_haz = 0.0
-            elif tk in HAZARD_TILE_KEYS and tk not in (
-                "tile_corrosion",
-                "tile_corrosion_2",
-                "tile_defbreak",
-                "tile_mire",
-                "tile_quicksand",
-            ):
-                tile_haz = 35.0
+            elif tk == "tile_infection":
+                _inf_dmg = float(tbb_cell.get("damage", 0.0))
+                tile_haz = min(80.0, _inf_dmg) if _inf_dmg > 0.0 else 35.0
+            elif tk == "tile_poison":
+                _p_dmg = float(tbb_cell.get("damage", 0.0))
+                _p_int = max(0.1, float(tbb_cell.get("interval", 1.0)))
+                tile_haz = (_p_dmg / _p_int) if _p_dmg > 0.0 else 30.0
             else:
-                tile_haz = 0.0
+                _raw_tdmg = float(tbb_cell.get("damage", 0.0)) if tk not in ("tile_volcano", "tile_volspread") else 0.0
+                _raw_tint = max(0.1, float(tbb_cell.get("interval", 1.0)))
+                tile_haz = (_raw_tdmg / _raw_tint) if _raw_tdmg > 0.0 else 0.0
             tile_air_m = max(1.0, float(tbb_cell.get("atk_scale", 1.20))) if tk == "tile_gazebo" else 1.0
             tile_aspd_b = (
                 float(tbb_cell.get("attack_speed", 0.0))
-                if tk == "tile_gazebo"
+                if tk in ("tile_gazebo", "tile_infection")
                 else (-30.0 if tk in ("tile_deepwater", "tile_deepsea") else 0.0)
             )
-            tile_atk_m = 1.0
+            tile_atk_m = (
+                1.0 + max(0.0, float(tbb_cell.get("atk", 0.0)))
+                if tk == "tile_infection"
+                else 1.0
+            )
             tile_camo = tk in CAMOUFLAGE_TILE_KEYS
             tile_force_b = 1 if tk == "tile_bigforce" else 0
             tiles.append(
@@ -407,6 +432,30 @@ def compile_stage_native(
                     "is_creep": tk in ("tile_creep", "tile_creepf"),
                     "is_deepwater": tk in ("tile_deepwater", "tile_deepsea"),
                     "is_ice": tk == "tile_icestr",
+                    "is_polluted_farm": tk in ("tile_ftplant_road", "tile_ftplant_roadf", "tile_ftplant_wall"),
+                    "is_broken_woodrd": tk == "tile_woodrd" and float(tbb_cell.get("dynamic", 1.0)) <= 0.0,
+                    "tile_slow_pct": (
+                        max(0.0, min(0.80, float(tbb_cell.get("move_speed", 0.7))))
+                        if tk == "tile_quicksand"
+                        else (0.50 if tk == "tile_mire" else 0.0)
+                    ),
+                    "quicksand_sink_sec": (
+                        max(5.0, float(tbb_cell.get("falldown_stack_count", 75.0)) * max(0.05, float(tbb_cell.get("interval", 0.2))))
+                        if tk == "tile_quicksand"
+                        else 0.0
+                    ),
+                    "is_ristar_road": tk in ("tile_ristar_road", "tile_ristar_road_forbidden"),
+                    "is_cnvfuse": tk in ("tile_cnvfuse", "tile_cnvfuse_fbd"),
+                    "gravity_btn_dir": (
+                        {0: 3, 1: 0, 2: 1, 3: 2}.get(int(round(float(tbb_cell.get("source_direction", 2.0)))), 1)
+                        if tk == "tile_grvtybtn"
+                        else -1
+                    ),
+                    "gravity_btn_block": (
+                        max(1, int(round(float(tbb_cell.get("activate_block_cnt", 1.0)))))
+                        if tk == "tile_grvtybtn"
+                        else 0
+                    ),
                     "is_forbidden": (r, c) in runes.forbid_locations,
                     "danger_threat": float(danger_map.threat_at(r, c)),
                     "tile_def_mult": float(tile_def_m),
@@ -1044,21 +1093,38 @@ def compile_episode_json(
     redep_map = redeploy_specs or {}
     mine_t_map = mine_timings or {}
 
+    _SUPPORTED_CARD_COSTS = {
+        "trap_012_mine": (5.0, 25.0),
+        "trap_018_bomb": (5.0, 0.0),
+        "trap_145_edd": (5.0, 0.0),
+        "trap_001_crate": (5.0, 0.0),
+        "trap_060_bouncy": (5.0, 0.0),
+        "trap_081_turngear": (5.0, 0.0),
+        "trap_119_rdrepair": (10.0, 0.0),
+        "trap_046_oxygen": (5.0, 0.0),
+        "trap_267_xdmac1": (10.0, 0.0),
+        "trap_268_xdmac2": (10.0, 0.0),
+        "trap_269_xdmac3": (10.0, 0.0),
+        "trap_186_cnvfwks": (5.0, 0.0),
+    }
+
     for hint in placements:
         h_cid = hint.loadout.operator.char_id
-        if h_cid in ("trap_012_mine", "trap_018_bomb", "trap_001_crate"):
+        if h_cid in _SUPPORTED_CARD_COSTS:
             stock_left = stage_card_stock.get(h_cid, 0)
             if stock_left > 0 and 0 <= hint.row < rows and 0 <= hint.col < cols:
                 stage_card_stock[h_cid] = stock_left - 1
                 m_min_t, m_min_k = mine_t_map.get((hint.row, hint.col), (0.0, 0))
+                c_cost, c_arm = _SUPPORTED_CARD_COSTS[h_cid]
                 card_devices.append(
                     {
                         "kind": _device_kind_str(h_cid),
                         "device_id": h_cid,
                         "row": int(hint.row),
                         "col": int(hint.col),
-                        "cost": 5.0,
-                        "arm_sec": 25.0 if h_cid == "trap_012_mine" else 0.0,
+                        "direction": int(hint.direction) % 4,
+                        "cost": float(c_cost),
+                        "arm_sec": float(c_arm),
                         "min_time_sec": float(m_min_t),
                         "min_kills": int(m_min_k),
                     }
@@ -2045,10 +2111,26 @@ def compile_full_action_episode_json(
             if not (0 <= rr < rows and 0 <= cc < cols):
                 continue
             if is_trp:
-                if uid_s in ("trap_012_mine", "trap_018_bomb", "trap_001_crate"):
+                _card_specs = {
+                    "trap_012_mine": (5.0, 25.0, False),
+                    "trap_018_bomb": (5.0, 0.0, False),
+                    "trap_145_edd": (5.0, 0.0, True),
+                    "trap_001_crate": (5.0, 0.0, False),
+                    "trap_060_bouncy": (5.0, 0.0, True),
+                    "trap_081_turngear": (5.0, 0.0, True),
+                    "trap_119_rdrepair": (10.0, 0.0, True),
+                    "trap_046_oxygen": (5.0, 0.0, True),
+                    "trap_267_xdmac1": (10.0, 0.0, True),
+                    "trap_268_xdmac2": (10.0, 0.0, True),
+                    "trap_269_xdmac3": (10.0, 0.0, True),
+                    "trap_186_cnvfwks": (5.0, 0.0, True),
+                }
+                if uid_s in _card_specs:
+                    c_cost, c_arm, allow_zero_stock = _card_specs[uid_s]
                     stock_left = stage_card_stock.get(uid_s, 0)
-                    if stock_left > 0:
-                        stage_card_stock[uid_s] = stock_left - 1
+                    if stock_left > 0 or allow_zero_stock:
+                        if stock_left > 0:
+                            stage_card_stock[uid_s] = stock_left - 1
                         c_idx = len(card_devices)
                         card_devices.append(
                             {
@@ -2056,8 +2138,9 @@ def compile_full_action_episode_json(
                                 "device_id": uid_s,
                                 "row": rr,
                                 "col": cc,
-                                "cost": 5.0,
-                                "arm_sec": 25.0 if uid_s == "trap_012_mine" else 0.0,
+                                "direction": dd,
+                                "cost": float(c_cost),
+                                "arm_sec": float(c_arm),
                                 "scripted": True,
                             }
                         )
@@ -2201,6 +2284,22 @@ def compile_full_action_episode_json(
             )
         elif kind == "skill":
             if is_trp:
+                if uid_s == "trap_080_garage":
+                    script_actions.append(
+                        {
+                            "kind": "skill",
+                            "uid": -1,
+                            "card_idx": -1,
+                            "row": rr,
+                            "col": cc,
+                            "direction": dd,
+                            "min_kills": min_kills,
+                            "min_dp": min_dp,
+                            "cost_changes": cost_changes,
+                            "pre_delay": pre_delay,
+                            "rear_delay": rear_delay,
+                        }
+                    )
                 continue
             if is_tok:
                 if uid_s in _SINGLE_INSTANCE_TOKENS and (rr < 0 or cc < 0):

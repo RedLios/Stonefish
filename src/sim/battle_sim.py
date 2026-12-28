@@ -1475,6 +1475,8 @@ class _EnemyUnit:
     evade_hp_triggered: bool = False
     dormant_left: float = 0.0
     dormant_awake: bool = False
+    death_spawn_cnt_left: int = 0
+    quicksand_sec: float = 0.0
 
     @property
     def remaining_steps(self) -> float:
@@ -2041,23 +2043,36 @@ def _build_ally_unit(
         if tile_volc_dmg > 0.0
         else 0.0
     )
-    if tk in ("tile_toxic", "tile_toxichill", "tile_toxicroad", "tile_toxicwall"):
-        tile_haz = max(15.0, float(tbb_cell.get("damage", 40.0)))
-    elif tile_volc_dmg > 0.0:
+    if tile_volc_dmg > 0.0:
         tile_haz = 0.0  # Handled via periodic volcanic eruption burst instead of flat DoT!
-    elif tk in HAZARD_TILE_KEYS and tk not in ("tile_corrosion", "tile_corrosion_2", "tile_defbreak", "tile_mire", "tile_quicksand"):
-        tile_haz = 35.0
+    elif tk == "tile_infection":
+        _inf_dmg = float(tbb_cell.get("damage", 0.0))
+        tile_haz = min(80.0, _inf_dmg) if _inf_dmg > 0.0 else 35.0
+    elif tk == "tile_poison":
+        _p_dmg = float(tbb_cell.get("damage", 0.0))
+        _p_int = max(0.1, float(tbb_cell.get("interval", 1.0)))
+        tile_haz = (_p_dmg / _p_int) if _p_dmg > 0.0 else 30.0
     else:
-        tile_haz = 0.0
+        # Only tiles with explicit positive blackboard `damage` deal permanent tile DoT
+        # (Ch.14 `tile_toxic*`, SN `tile_creep*`, DH `tile_deepsea`, BI `tile_ice*`, Ch.13 `tile_pollution*`, Shu `tile_ftplant*` have NO permanent DoT!)
+        _raw_tdmg = float(tbb_cell.get("damage", 0.0)) if tk not in ("tile_volcano", "tile_volspread") else 0.0
+        _raw_tint = max(0.1, float(tbb_cell.get("interval", 1.0)))
+        tile_haz = (_raw_tdmg / _raw_tint) if _raw_tdmg > 0.0 else 0.0
     tile_air_m = (
         max(1.0, float(tbb_cell.get("atk_scale", 1.20)))
         if tk == "tile_gazebo"
         else 1.0
     )
-    tile_aspd_b = float(tbb_cell.get("attack_speed", 0.0)) if tk == "tile_gazebo" else (
-        -30.0 if tk in ("tile_deepwater", "tile_deepsea") else 0.0
+    tile_aspd_b = (
+        float(tbb_cell.get("attack_speed", 0.0))
+        if tk in ("tile_gazebo", "tile_infection")
+        else (-30.0 if tk in ("tile_deepwater", "tile_deepsea") else 0.0)
     )
-    tile_atk_m = 1.0
+    tile_atk_m = (
+        1.0 + max(0.0, float(tbb_cell.get("atk", 0.0)))
+        if tk == "tile_infection"
+        else 1.0
+    )
     tile_camo = tk in CAMOUFLAGE_TILE_KEYS
 
     if hint.is_token:
@@ -4243,17 +4258,31 @@ def _relocate_ally_to_hint(a: _AllyUnit, new_hint: TilePlacementHint, stage: Sta
         a.tile_volcano_cd = max(2.0, 0.5 * (cd_lo + cd_hi))
         a.tile_volcano_timer = a.tile_volcano_cd * 0.5
         a.tile_hazard_dps = 0.0
-    elif tk in HAZARD_TILE_KEYS and tk not in ("tile_corrosion", "tile_corrosion_2", "tile_defbreak", "tile_mire", "tile_quicksand", "tile_icestr", "tile_deepsea"):
+    elif tk == "tile_infection":
+        _inf_dmg = float(tbb.get("damage", 0.0))
+        a.tile_hazard_dps = min(80.0, _inf_dmg) if _inf_dmg > 0.0 else 35.0
+    elif tk == "tile_poison":
         dmg_bb = float(tbb.get("damage", 0.0))
         int_bb = max(0.1, float(tbb.get("interval", 1.0)))
-        a.tile_hazard_dps = (dmg_bb / int_bb) if dmg_bb > 0.0 else 35.0
+        a.tile_hazard_dps = (dmg_bb / int_bb) if dmg_bb > 0.0 else 30.0
     else:
-        a.tile_hazard_dps = 0.0
+        dmg_bb = float(tbb.get("damage", 0.0))
+        int_bb = max(0.1, float(tbb.get("interval", 1.0)))
+        a.tile_hazard_dps = (dmg_bb / int_bb) if dmg_bb > 0.0 else 0.0
     a.tile_air_atk_mult = float(tbb.get("atk_scale", 1.20)) if tk == "tile_gazebo" else 1.0
     a.tile_aspd_bonus = (
         float(tbb.get("attack_speed", 30.0))
         if tk == "tile_gazebo"
-        else (-abs(float(tbb.get("attack_speed", 30.0))) if tk == "tile_deepsea" else 0.0)
+        else (
+            float(tbb.get("attack_speed", 0.0))
+            if tk == "tile_infection"
+            else (-abs(float(tbb.get("attack_speed", 30.0))) if tk in ("tile_deepwater", "tile_deepsea") else 0.0)
+        )
+    )
+    a.tile_atk_mult = (
+        1.0 + max(0.0, float(tbb.get("atk", 0.0)))
+        if tk == "tile_infection"
+        else 1.0
     )
     a.tile_force_bonus = int(round(float(tbb.get("base_force_level", 1.0)))) if tk == "tile_bigforce" else 0
     a.tile_camouflage = tk in CAMOUFLAGE_TILE_KEYS
@@ -4423,7 +4452,20 @@ def compute_default_deploy_order(
         ),
     )
     # Strictly place each summon/trap AFTER its owning operator (never before owner, and never orphan!)
-    stage_card_ids = ("trap_012_mine", "trap_018_bomb", "trap_001_crate")
+    stage_card_ids = (
+        "trap_012_mine",
+        "trap_018_bomb",
+        "trap_145_edd",
+        "trap_001_crate",
+        "trap_060_bouncy",
+        "trap_081_turngear",
+        "trap_119_rdrepair",
+        "trap_046_oxygen",
+        "trap_267_xdmac1",
+        "trap_268_xdmac2",
+        "trap_269_xdmac3",
+        "trap_186_cnvfwks",
+    )
     result: list[TilePlacementHint] = []
     used_tok_uids: set[int] = set()
     for op_u in ordered_ops:
@@ -4657,7 +4699,8 @@ def simulate_stage_battle(
                 blackboard=dict(pdev.blackboard),
             )
         )
-    pending_card_devices: list[tuple[str, int, int, int, float]] = []  # (device_id, row, col, cost, arm_sec)
+    pending_card_devices: list[tuple[str, int, int, int, int, float]] = []  # (device_id, row, col, dir, cost, arm_sec)
+    pending_instant_devices: list[_BattleDevice] = []
     triggered_branches: set[str] = set()
     pending_branch_spawns: list[tuple[float, SimSpawnEvent]] = []
 
@@ -4702,12 +4745,26 @@ def simulate_stage_battle(
     redep_map = redeploy_targets or {}
     for hint in placements:
         h_cid = hint.loadout.operator.char_id
-        if h_cid in ("trap_012_mine", "trap_018_bomb", "trap_001_crate"):
+        if h_cid in (
+            "trap_012_mine",
+            "trap_018_bomb",
+            "trap_145_edd",
+            "trap_001_crate",
+            "trap_060_bouncy",
+            "trap_081_turngear",
+            "trap_119_rdrepair",
+            "trap_046_oxygen",
+            "trap_267_xdmac1",
+            "trap_268_xdmac2",
+            "trap_269_xdmac3",
+            "trap_186_cnvfwks",
+        ):
             stock_left = stage_card_stock.get(h_cid, 0)
             if stock_left > 0 and 0 <= hint.row < rows and 0 <= hint.col < cols:
                 stage_card_stock[h_cid] = stock_left - 1
                 arm_sec = 25.0 if h_cid == "trap_012_mine" else 0.0
-                pending_card_devices.append((h_cid, hint.row, hint.col, 5, arm_sec))
+                c_cost = 10 if h_cid in ("trap_119_rdrepair", "trap_267_xdmac1", "trap_268_xdmac2", "trap_269_xdmac3") else 5
+                pending_card_devices.append((h_cid, hint.row, hint.col, int(hint.direction) % 4, c_cost, arm_sec))
             continue
         # Never deploy static pre-placed copies of return markers or skill auto-spawned tokens;
         # they are dynamically spawned at runtime when their owner's skill/attack/kill triggers!
@@ -5750,7 +5807,7 @@ def simulate_stage_battle(
             step_idx=step_idx,
             wait_left=wait_left,
             wait_until_play_time=wait_until_play_time,
-            invisible=on_spawn_box and (wait_left > 0.0 or wait_until_play_time > 0.0),
+            invisible=ent.is_untargetable or (on_spawn_box and (wait_left > 0.0 or wait_until_play_time > 0.0)),
             aoe_skill_cd=aoe_init,
             power_skill_cd=pwr_init,
             dot_skill_cd=dot_init,
@@ -5765,6 +5822,7 @@ def simulate_stage_battle(
             evade_hp_triggered=False,
             dormant_left=float(ent.dormant_duration_sec) if not is_child else 0.0,
             dormant_awake=False,
+            death_spawn_cnt_left=int(ent.death_spawn_count),
         )
         next_eid += 1
         enemies.append(en_u)
@@ -6047,15 +6105,109 @@ def simulate_stage_battle(
                 out_steps.extend(sub[1:])
         return tuple(out_steps) if len(out_steps) >= 2 else None
 
+    # Lone Trail (`act25side`): Gravity Controller (`trap_121_gractrl`), Planetary Debris (`enemy_1334_ristar`) roadblocks & Gravity Sensors (`tile_grvtybtn`)
+    _GRAV_VECS = ((0, 1), (1, 0), (0, -1), (-1, 0))  # 0=RIGHT, 1=DOWN, 2=LEFT, 3=UP
+    _AK_TO_SIM_DIR = {0: 3, 1: 0, 2: 1, 3: 2}
+    gravity_dir = -1
+    for _gd in battle_devices:
+        if _gd.device_id == "trap_121_gractrl" and _gd.active:
+            gravity_dir = int(_gd.direction) % 4
+            break
+    debris_positions: list[tuple[int, int]] = []
+    if gravity_dir >= 0:
+        for _sp_r in schedule.spawns:
+            if _sp_r.spawn_time <= 1.0 and _sp_r.enemy.enemy_id == "enemy_1334_ristar":
+                _rt_r = schedule.routes.get(_sp_r.route_index)
+                if _rt_r and _rt_r.steps:
+                    _dr0 = max(0, min(rows - 1, int(round(_rt_r.steps[0].row))))
+                    _dc0 = max(0, min(cols - 1, int(round(_rt_r.steps[0].col))))
+                    debris_positions.append((_dr0, _dc0))
+
+    def _slide_debris(gdir: int) -> None:
+        if gdir < 0 or not debris_positions:
+            return
+        gdr, gdc = _GRAV_VECS[gdir % 4]
+        order = sorted(
+            range(len(debris_positions)),
+            key=lambda i: -(debris_positions[i][0] * gdr + debris_positions[i][1] * gdc),
+        )
+        occupied: set[tuple[int, int]] = set()
+        new_pos: list[tuple[int, int]] = list(debris_positions)
+        for idx_d in order:
+            r_d, c_d = new_pos[idx_d]
+            while True:
+                nr_d, nc_d = r_d + gdr, c_d + gdc
+                if (
+                    0 <= nr_d < rows
+                    and 0 <= nc_d < cols
+                    and grid[nr_d][nc_d].tile_key in ("tile_ristar_road", "tile_ristar_road_forbidden")
+                    and (nr_d, nc_d) not in occupied
+                ):
+                    r_d, c_d = nr_d, nc_d
+                else:
+                    break
+            new_pos[idx_d] = (r_d, c_d)
+            occupied.add((r_d, c_d))
+        debris_positions[:] = new_pos
+
+    has_carnival_env = any(
+        cell.tile_key in ("tile_cnvfuse", "tile_cnvfuse_fbd")
+        for row_cells in grid
+        for cell in row_cells
+    ) or any(d.device_id == "trap_186_cnvfwks" for d in battle_devices)
+    has_camera_dev = any(d.device_id == "trap_247_crfilm" for d in battle_devices)
+    cleaned_creep_tiles: set[tuple[int, int]] = set()
+    waterproof_tiles: set[tuple[int, int]] = set()
+    camera_zone_tiles: set[tuple[int, int]] = set()
+    broken_woodrd_tiles: set[tuple[int, int]] = {
+        (r_w, c_w)
+        for r_w in range(rows)
+        for c_w in range(cols)
+        if grid[r_w][c_w].tile_key == "tile_woodrd"
+        and float((grid[r_w][c_w].blackboard or {}).get("dynamic", 1.0)) <= 0.0
+    }
+
+    def _is_active_creep(r_c: int, c_c: int) -> bool:
+        return (
+            0 <= r_c < rows
+            and 0 <= c_c < cols
+            and grid[r_c][c_c].tile_key in ("tile_creep", "tile_creepf")
+            and (r_c, c_c) not in cleaned_creep_tiles
+        )
+
     def _reroute_for_crates() -> None:
         crate_tiles = {
             (d.row, d.col)
             for d in battle_devices
-            if d.active and (not d.triggered) and d.device_id == "trap_001_crate"
+            if d.active and (not d.triggered) and d.device_id in ("trap_001_crate", "trap_043_dupilr", "trap_141_sheltr")
         }
+        if debris_positions:
+            crate_tiles.update(debris_positions)
+        if broken_woodrd_tiles:
+            crate_tiles.update(broken_woodrd_tiles)
+        # 1) Reroute template routes from ORIGINAL base routes so opened pillars/moved debris unblock cleanly!
+        for r_idx, rt_base in schedule.routes.items():
+            if rt_base.motion_mode != "WALK" or len(rt_base.steps) < 2:
+                routes_live[r_idx] = rt_base
+                continue
+            if (not crate_tiles) or (
+                not any((int(round(st_p.row)), int(round(st_p.col))) in crate_tiles for st_p in rt_base.steps)
+            ):
+                routes_live[r_idx] = rt_base
+                continue
+            new_steps = _reroute_steps_around_crates(rt_base.steps, 0, None, crate_tiles)
+            if new_steps is not None:
+                routes_live[r_idx] = SimRoute(
+                    motion_mode="WALK",
+                    steps=new_steps,
+                    cum_dist_from_end=_compute_route_cum_dist(new_steps),
+                    ends_at_defense_goal=rt_base.ends_at_defense_goal,
+                )
+            else:
+                routes_live[r_idx] = rt_base
         if not crate_tiles:
             return
-        # 1) Reroute live enemies FIRST against their current routes, preserving remaining wait/teleport checkpoints!
+        # 2) Reroute live enemies against their current routes, preserving remaining wait/teleport checkpoints!
         for en_r in enemies:
             if not en_r.alive or en_r.route.motion_mode != "WALK" or en_r.invisible:
                 continue
@@ -6074,22 +6226,14 @@ def simulate_stage_battle(
                     ends_at_defense_goal=en_r.route.ends_at_defense_goal,
                 )
                 en_r.step_idx = 0
-        # 2) Reroute template routes for future spawns, preserving all intermediate checkpoints & waits!
-        for r_idx, rt_orig in list(routes_live.items()):
-            if rt_orig.motion_mode != "WALK" or len(rt_orig.steps) < 2:
-                continue
-            if not any((int(round(st_p.row)), int(round(st_p.col))) in crate_tiles for st_p in rt_orig.steps):
-                continue
-            new_steps = _reroute_steps_around_crates(rt_orig.steps, 0, None, crate_tiles)
-            if new_steps is not None:
-                routes_live[r_idx] = SimRoute(
-                    motion_mode="WALK",
-                    steps=new_steps,
-                    cum_dist_from_end=_compute_route_cum_dist(new_steps),
-                    ends_at_defense_goal=rt_orig.ends_at_defense_goal,
-                )
 
-    if any(d.active and d.device_id == "trap_001_crate" for d in battle_devices):
+    if gravity_dir >= 0 and debris_positions:
+        _slide_debris(gravity_dir)
+    if (
+        any(d.active and (not d.triggered) and d.device_id in ("trap_001_crate", "trap_043_dupilr", "trap_141_sheltr") for d in battle_devices)
+        or bool(debris_positions)
+        or bool(broken_woodrd_tiles)
+    ):
         _reroute_for_crates()
 
     while t <= max_t and life_points > 0:
@@ -6197,31 +6341,42 @@ def simulate_stage_battle(
         if pending_card_devices:
             nxt_op_wait = _next_waiting_unit()
             op_dp_reserve = float(_effective_deploy_cost(nxt_op_wait)) if nxt_op_wait is not None else 0.0
-            still_card: list[tuple[str, int, int, int, float]] = []
+            still_card: list[tuple[str, int, int, int, int, float]] = []
             crate_added_now = False
-            for c_id, c_r, c_c, c_cost, c_arm in pending_card_devices:
+            for c_id, c_r, c_c, c_dir, c_cost, c_arm in pending_card_devices:
                 occupied_mine = any(
-                    d.active and (not d.triggered) and d.row == c_r and d.col == c_c
+                    d.active and (not d.triggered) and d.row == c_r and d.col == c_c and d.device_id == c_id
                     for d in battle_devices
                 )
-                eff_reserve = 0.0 if c_id == "trap_001_crate" else op_dp_reserve
+                eff_reserve = 0.0 if c_id in ("trap_001_crate", "trap_119_rdrepair", "trap_046_oxygen") else op_dp_reserve
                 if dp >= float(c_cost) + eff_reserve and not occupied_mine:
                     dp -= float(c_cost)
-                    battle_devices.append(
-                        _BattleDevice(
-                            device_id=c_id,
-                            alias=f"{c_id}@{c_r},{c_c}",
-                            row=c_r,
-                            col=c_c,
-                            direction=0,
-                            active=True,
-                            arm_left=c_arm,
-                            arm_total=c_arm,
-                            is_player_card=True,
-                        )
+                    new_dev = _BattleDevice(
+                        device_id=c_id,
+                        alias=f"{c_id}@{c_r},{c_c}",
+                        row=c_r,
+                        col=c_c,
+                        direction=c_dir % 4,
+                        active=True,
+                        arm_left=c_arm,
+                        arm_total=c_arm,
+                        is_player_card=True,
                     )
+                    battle_devices.append(new_dev)
                     if c_id == "trap_001_crate":
                         crate_added_now = True
+                    elif c_id in ("trap_060_bouncy", "trap_267_xdmac1", "trap_268_xdmac2", "trap_269_xdmac3"):
+                        pending_instant_devices.append(new_dev)
+                    elif c_id == "trap_119_rdrepair":
+                        new_dev.triggered = True
+                        new_dev.active = False
+                        broken_woodrd_tiles.discard((c_r, c_c))
+                        crate_added_now = True
+                    elif c_id == "trap_046_oxygen":
+                        waterproof_tiles.add((c_r, c_c))
+                        for _al_w in allies:
+                            if _al_w.deployed and _al_w.hint.row == c_r and _al_w.hint.col == c_c and _al_w.tile_aspd_bonus < 0.0:
+                                _al_w.tile_aspd_bonus = 0.0
                     events.append(
                         SimEvent(
                             round(t, 1),
@@ -6232,7 +6387,7 @@ def simulate_stage_battle(
                         )
                     )
                 else:
-                    still_card.append((c_id, c_r, c_c, c_cost, c_arm))
+                    still_card.append((c_id, c_r, c_c, c_dir, c_cost, c_arm))
             pending_card_devices = still_card
             if crate_added_now:
                 _reroute_for_crates()
@@ -6687,6 +6842,8 @@ def simulate_stage_battle(
                                     w_red_dep = 1 if any(al_w.deployed and al_w.shift_global_weightless and (al_w.skill_left > 0.0 or al_w.infinite_on) for al_w in allies) else 0
                                     _apply_shift_impulse(u, en_d, weight_reduction=w_red_dep, cur_t=t)
                 u.atk_cd = 0.0
+                if (u.hint.row, u.hint.col) in waterproof_tiles and u.tile_aspd_bonus < 0.0:
+                    u.tile_aspd_bonus = 0.0
                 u.blocked_enemy_ids.clear()
                 deploy_counter += 1
                 u.deploy_order = deploy_counter
@@ -6720,6 +6877,45 @@ def simulate_stage_battle(
         # 4) Ally tile effects, team/range buff auras (Shining/Nightingale/Skadi Alt/Suzuran/Horn), shields & skills
         stealth_reveal_cells: set[tuple[int, int]] = set()
         deployed_allies = [a for a in allies if a.deployed]
+        if has_camera_dev:
+            camera_zone_tiles.clear()
+            for _cam_d in battle_devices:
+                if not _cam_d.active or _cam_d.triggered or _cam_d.device_id != "trap_247_crfilm":
+                    continue
+                _cr_p, _cc_p = _cam_d.row, _cam_d.col
+                for _al_cm in deployed_allies:
+                    if _al_cm.is_trap:
+                        continue
+                    _ar_m, _ac_m = _al_cm.hint.row, _al_cm.hint.col
+                    if abs(_ar_m - _cr_p) + abs(_ac_m - _cc_p) != 1:
+                        continue
+                    _fdr, _fdc = _GRAV_VECS[_al_cm.hint.direction % 4]
+                    if _ar_m + _fdr == _cr_p and _ac_m + _fdc == _cc_p:
+                        _pdr, _pdc = -_fdc, _fdr
+                        _sr_m, _sc_m = _cr_p, _cc_p
+                        while 0 <= _sr_m < rows and 0 <= _sc_m < cols:
+                            for _po in (-1, 0, 1):
+                                _zr, _zc = _sr_m + _pdr * _po, _sc_m + _pdc * _po
+                                if 0 <= _zr < rows and 0 <= _zc < cols:
+                                    camera_zone_tiles.add((_zr, _zc))
+                            _sr_m += _fdr
+                            _sc_m += _fdc
+        if gravity_dir >= 0:
+            _held_dirs: set[int] = set()
+            for _al_g in deployed_allies:
+                if _al_g.is_trap:
+                    continue
+                _cell_g = grid[_al_g.hint.row][_al_g.hint.col]
+                if _cell_g.tile_key == "tile_grvtybtn":
+                    _req_b = max(1, int(round(float((_cell_g.blackboard or {}).get("activate_block_cnt", 1.0)))))
+                    _cur_b = _al_g.active_block if (_al_g.skill_left > 0.0 or _al_g.infinite_on) else _al_g.base_block
+                    if _cur_b >= _req_b:
+                        _ak_d = int(round(float((_cell_g.blackboard or {}).get("source_direction", 2.0))))
+                        _held_dirs.add(_AK_TO_SIM_DIR.get(_ak_d, 1))
+            if _held_dirs and gravity_dir not in _held_dirs:
+                gravity_dir = next(iter(_held_dirs))
+                _slide_debris(gravity_dir)
+                _reroute_for_crates()
         global_aura_hps = 0.0
         max_abyssal_regen_pct = 0.0
         max_abyssal_dmg_red = 0.0
@@ -8266,13 +8462,19 @@ def simulate_stage_battle(
             elif dmg_type == "ARTS":
                 if _evade_active:
                     dmg_eff *= float(en.spec.arts_hitrate)
+            _en_rc_dm = _enemy_tile_rc(en)
+            _in_cam_dm = bool(camera_zone_tiles) and (_en_rc_dm in camera_zone_tiles)
             if (
                 dmg_type != "TRUE"
                 and en.spec.damage_reduction > 0.0
                 and en.silenced_left <= 0.0
                 and not (en.spec.dmg_red_only_unblocked and en.blocked_by_uid >= 0)
+                and not (has_carnival_env and t >= 20.0 and en.spec.carnival_disables_dr)
+                and not (en.spec.camera_zone_disables_dr and _in_cam_dm)
             ):
                 dmg_eff *= max(0.10, 1.0 - float(en.spec.damage_reduction))
+            if en.spec.camera_zone_freezes and _in_cam_dm:
+                dmg_eff *= 1.50
             if (
                 en.spec.reflect_damage_scale > 0.0
                 and en.silenced_left <= 0.0
@@ -8318,6 +8520,45 @@ def simulate_stage_battle(
                 en.evade_left = float(en.spec.evade_duration_sec)
 
         # 4.5) Tick battlefield gimmick devices (Ballista, Mine/Bomb, Gramophone, Blizzard, Electric) & pending branch spawns
+        if pending_instant_devices:
+            for _idev in pending_instant_devices:
+                _idev.triggered = True
+                _idev.active = False
+                _ir, _ic, _idir = _idev.row, _idev.col, _idev.direction % 4
+                _idr, _idc = _GRAV_VECS[_idir]
+                if _idev.device_id == "trap_060_bouncy":
+                    _sr_b, _sc_b = _ir, _ic
+                    _hit_b: set[int] = set()
+                    while 0 <= _sr_b < rows and 0 <= _sc_b < cols:
+                        cleaned_creep_tiles.add((_sr_b, _sc_b))
+                        for _eb in live_enemies:
+                            if _eb.alive and (not _eb.invisible) and _eb.revive_invuln <= 0.0 and _eb.eid not in _hit_b:
+                                if math.hypot(_eb.row - _sr_b, _eb.col - _sc_b) <= 0.85:
+                                    _hit_b.add(_eb.eid)
+                                    _damage_enemy(_eb, 2000.0, "TRUE")
+                                    if not _eb.spec.stun_immune:
+                                        _eb.stun_left = max(_eb.stun_left, 3.0)
+                        _sr_b += _idr
+                        _sc_b += _idc
+                elif _idev.device_id in ("trap_267_xdmac1", "trap_268_xdmac2", "trap_269_xdmac3"):
+                    _apdr, _apdc = -_idc, _idr
+                    _sr_a, _sc_a = _ir, _ic
+                    _hit_a: set[int] = set()
+                    while 0 <= _sr_a < rows and 0 <= _sc_a < cols:
+                        for _po_a in (-1, 0, 1):
+                            _zr_a, _zc_a = _sr_a + _apdr * _po_a, _sc_a + _apdc * _po_a
+                            if 0 <= _zr_a < rows and 0 <= _zc_a < cols:
+                                for _ea in live_enemies:
+                                    if _ea.alive and (not _ea.invisible) and _ea.revive_invuln <= 0.0 and _ea.eid not in _hit_a:
+                                        if math.hypot(_ea.row - _zr_a, _ea.col - _zc_a) <= 0.85:
+                                            _hit_a.add(_ea.eid)
+                                            _, _ea_def, _ea_res, _, _ = _enemy_eff_stats(_ea)
+                                            _damage_enemy(_ea, _calc_damage(5000.0, "PHYSICAL", _ea_def, _ea_res), "PHYSICAL")
+                                            if not _ea.spec.stun_immune:
+                                                _ea.stun_left = max(_ea.stun_left, 10.0)
+                        _sr_a += _idr
+                        _sc_a += _idc
+            pending_instant_devices.clear()
         if pending_branch_spawns:
             still_pend: list[tuple[float, SimSpawnEvent]] = []
             for fire_t, b_ev in pending_branch_spawns:
@@ -8390,7 +8631,7 @@ def simulate_stage_battle(
                         )
                         if on_ray:
                             _apply_damage_to_ally(al_d, b_dmg, "PHYSICAL", cur_t=t)
-            elif dev.device_id in ("trap_012_mine", "trap_018_bomb"):
+            elif dev.device_id in ("trap_012_mine", "trap_018_bomb", "trap_145_edd"):
                 # Authentic `trap_012_mine`: arms for 25s after placement; triggers on its tile (`0-1`),
                 # detonates in a 0.55-tile radius circle -> 2000 TRUE dmg + 15s +50% Fragile!
                 if dev.arm_left > 0.0:
@@ -8506,6 +8747,20 @@ def simulate_stage_battle(
                             dr_a, dc_a = abs(al_g.hint.row - gr_i), abs(al_g.hint.col - gc_i)
                             if dr_a <= 2 and dc_a <= 2 and (dr_a + dc_a) <= 3:
                                 _apply_damage_to_ally(al_g, 3000.0, "TRUE", cur_t=t)
+            elif dev.device_id == "trap_236_hlnpcs":
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    _npc_tgts = [
+                        en_n for en_n in live_enemies
+                        if en_n.alive and (not en_n.invisible) and en_n.revive_invuln <= 0.0
+                        and math.hypot(en_n.row - dev.row, en_n.col - dev.col) <= 3.2
+                    ]
+                    if _npc_tgts:
+                        _npc_tgts.sort(key=lambda en_n: (0 if en_n.spec.motion == "FLY" else 1, en_n.remaining_steps))
+                        _nt = _npc_tgts[0]
+                        _, _nt_def, _nt_res, _, _ = _enemy_eff_stats(_nt)
+                        _damage_enemy(_nt, _calc_damage(400.0, "PHYSICAL", _nt_def, _nt_res), "PHYSICAL")
+                        dev.cd_left = 1.0
             elif dev.device_id in ("trap_050_blizzard", "trap_019_electric"):
                 dev.cd_left -= dt
                 if dev.cd_left <= 1e-6:
@@ -8892,7 +9147,7 @@ def simulate_stage_battle(
                     return False
                 if en_obj.spec.unblockable_on_creep:
                     _cr_r, _cr_c = _enemy_tile_rc(en_obj)
-                    if 0 <= _cr_r < rows and 0 <= _cr_c < cols and grid[_cr_r][_cr_c].tile_key in ("tile_creep", "tile_creepf"):
+                    if _is_active_creep(_cr_r, _cr_c):
                         return False
                 best_hit: tuple[float, float, float, _AllyUnit] | None = None
                 for a_blk_u in deployed_allies:
@@ -9007,8 +9262,8 @@ def simulate_stage_battle(
             if _try_block_along_segment(e, e.col, e.row, e.col, e.row):
                 continue
 
-            # Immobilized by Ally CC (Stun / Bind / Frozen / Levitate / Sleep / Fear) or Dormant -> cannot advance along route
-            if e.stun_left > 0.0 or e.bind_left > 0.0 or e.frozen_left > 0.0 or e.levitate_left > 0.0 or e.sleep_left > 0.0 or e.fear_left > 0.0 or e.dormant_left > 0.0:
+            # Immobilized by Ally CC (Stun / Bind / Frozen / Levitate / Sleep / Fear) or Dormant or Camera Zone -> cannot advance along route
+            if e.stun_left > 0.0 or e.bind_left > 0.0 or e.frozen_left > 0.0 or e.levitate_left > 0.0 or e.sleep_left > 0.0 or e.fear_left > 0.0 or e.dormant_left > 0.0 or (e.spec.camera_zone_freezes and bool(camera_zone_tiles) and _enemy_tile_rc(e) in camera_zone_tiles):
                 e.charge_time = 0.0
                 continue
 
@@ -9022,11 +9277,11 @@ def simulate_stage_battle(
                 if t < e.wait_until_play_time - 1e-6:
                     continue
                 e.wait_until_play_time = 0.0
-                if e.wait_left <= 0.0:
+                if e.wait_left <= 0.0 and not e.spec.is_untargetable:
                     e.invisible = False
             if e.wait_left > 0.0:
                 e.wait_left = max(0.0, e.wait_left - dt)
-                if e.wait_left <= 0.0:
+                if e.wait_left <= 0.0 and not e.spec.is_untargetable:
                     e.invisible = False
                 continue
 
@@ -9050,8 +9305,38 @@ def simulate_stage_battle(
                 )
             )
             erc_spd = _enemy_tile_rc(e)
-            if 0 <= erc_spd[0] < rows and 0 <= erc_spd[1] < cols and grid[erc_spd[0]][erc_spd[1]].tile_key == "tile_icestr":
-                spd_mult *= 1.50
+            if 0 <= erc_spd[0] < rows and 0 <= erc_spd[1] < cols:
+                _tk_spd = grid[erc_spd[0]][erc_spd[1]].tile_key
+                _tbb_spd = grid[erc_spd[0]][erc_spd[1]].blackboard or {}
+                if _tk_spd == "tile_icestr":
+                    spd_mult *= 1.50
+                elif _tk_spd == "tile_quicksand" and e.route.motion_mode == "WALK":
+                    _qs_sl = max(0.0, min(0.80, float(_tbb_spd.get("move_speed", 0.7))))
+                    spd_mult *= max(0.20, 1.0 - _qs_sl)
+                    if e.spec.level_type != "BOSS":
+                        _qs_sink = max(5.0, float(_tbb_spd.get("falldown_stack_count", 75.0)) * max(0.05, float(_tbb_spd.get("interval", 0.2))))
+                        e.quicksand_sec += dt
+                        if e.quicksand_sec >= _qs_sink:
+                            e.hp = 0.0
+                            e.pit_killed = True
+                            continue
+                elif _tk_spd == "tile_mire" and e.route.motion_mode == "WALK":
+                    spd_mult *= 0.50
+                elif e.quicksand_sec > 0.0:
+                    e.quicksand_sec = max(0.0, e.quicksand_sec - dt * 2.0)
+            if gravity_dir >= 0 and e.route.motion_mode == "WALK" and e.step_idx < len(e.route.steps) - 1:
+                _nxt_g = e.route.steps[e.step_idx + 1]
+                if not _nxt_g.teleport_jump:
+                    _gdx = _nxt_g.col - e.col
+                    _gdy = _nxt_g.row - e.row
+                    _gd = math.hypot(_gdx, _gdy)
+                    if _gd > 1e-6:
+                        _gdr, _gdc = _GRAV_VECS[gravity_dir % 4]
+                        _dot = (_gdy * _gdr + _gdx * _gdc) / _gd
+                        if _dot > 0.3:
+                            spd_mult *= 1.50
+                        elif _dot < -0.3:
+                            spd_mult *= 0.50
             speed = (max(0.08, eff_move_spd * 0.5) + charge_spd) * spd_mult
             move_total = speed * dt
             move_rem = move_total
@@ -9063,7 +9348,7 @@ def simulate_stage_battle(
                     e.step_idx += 1
                     e.wait_left = nxt.wait_sec
                     e.wait_until_play_time = nxt.wait_until_play_time
-                    e.invisible = (nxt.wait_sec > 0.0) or (nxt.wait_until_play_time > t)
+                    e.invisible = e.spec.is_untargetable or (nxt.wait_sec > 0.0) or (nxt.wait_until_play_time > t)
                     if boom_tr is not None:
                         boom_tr["sx"] = e.col
                         boom_tr["sy"] = e.row
@@ -9172,6 +9457,14 @@ def simulate_stage_battle(
             else:
                 base_live_atk = eff_active_atk_u if use_active else a.base_atk
             cur_atk = base_live_atk * a.talent_crit_mult * a.tile_atk_mult
+            if has_carnival_env and t >= 20.0:
+                _fw_b = sum(
+                    0.50 for _fd in battle_devices
+                    if _fd.active and (not _fd.triggered) and _fd.device_id == "trap_186_cnvfwks"
+                    and math.hypot(a.hint.row - _fd.row, a.hint.col - _fd.col) <= 1.6
+                )
+                if _fw_b > 0.0:
+                    cur_atk *= 1.0 + _fw_b
             # Liberator ramped trait bonus (+200% ATK over 40s, doubled on Mlynar S3 trait_up=2.0!)
             # Note: `a.active_atk` from `combat.py` already represents full-charge (40s) Liberator ATK,
             # so scale proportionally by `cur_mult / full_mult` to avoid double-counting!
@@ -9318,7 +9611,12 @@ def simulate_stage_battle(
                 if not _enemy_in_ally_cells(e, a, cur_cells):
                     continue
                 erc = _enemy_tile_rc(e)
-                if e.spec.is_stealth and e.blocked_by_uid < 0 and erc not in stealth_reveal_cells:
+                _eff_stealth = (
+                    (e.spec.is_stealth and not (has_carnival_env and t >= 20.0 and e.spec.carnival_disables_stealth))
+                    or (e.spec.stealth_on_creep and _is_active_creep(erc[0], erc[1]))
+                    or (e.spec.stealth_on_polluted and 0 <= erc[0] < rows and 0 <= erc[1] < cols and grid[erc[0]][erc[1]].tile_key in ("tile_ftplant_road", "tile_ftplant_roadf", "tile_ftplant_wall"))
+                )
+                if _eff_stealth and e.blocked_by_uid < 0 and erc not in stealth_reveal_cells:
                     continue
                 in_range.append(e)
 
@@ -9799,7 +10097,8 @@ def simulate_stage_battle(
                             _apply_cold_to_ally(al, float(e.spec.freeze_on_death_sec))
 
             # Death-split / summon on death: use EXACT `enemy_database.json` child from `spawn_pool` when available!
-            if e.spec.death_spawn_count > 0 and not e.is_spawned_child and e.silenced_left <= 0.0 and not e.pit_killed:
+            _ds_spawn_n = e.death_spawn_cnt_left if e.spec.death_spawn_consume_on_attack else e.spec.death_spawn_count
+            if _ds_spawn_n > 0 and not e.is_spawned_child and e.silenced_left <= 0.0 and not e.pit_killed:
                 real_child = spawn_pool_runed.get(e.spec.death_spawn_enemy_id) if e.spec.death_spawn_enemy_id else None
                 if real_child is not None:
                     child_spec = real_child.model_copy(
@@ -9817,7 +10116,7 @@ def simulate_stage_battle(
                             "block_cost": 1,
                         }
                     )
-                for _ci in range(e.spec.death_spawn_count):
+                for _ci in range(_ds_spawn_n):
                     _spawn_enemy_unit(
                         child_spec,
                         e.route,
@@ -10223,6 +10522,8 @@ def simulate_stage_battle(
                         e.stun_cd = max(4.0, float(e.spec.stun_skill_cooldown or 8.0))
 
                 e.atk_cd = eff_e_bat
+                if e.spec.death_spawn_consume_on_attack and e.death_spawn_cnt_left > 1:
+                    e.death_spawn_cnt_left -= 1
                 if e.spec.self_destruct_on_attack and e.silenced_left <= 0.0:
                     sd_r = max(1.25, float(e.spec.death_boom_radius or 1.25)) + 0.08
                     already_hit = set(id(x) for x in target_allies)
@@ -10278,19 +10579,22 @@ def simulate_stage_battle(
         if life_points <= 0:
             break
 
-        # Stop early once all scheduled & branch enemies have spawned and all live enemies have been resolved
+        # Stop early once all scheduled & branch enemies have spawned and all combat enemies have been resolved
         if (
             next_spawn_idx >= scheduled_spawns_count
             and not pending_branch_spawns
             and not pending_booms
-            and all(not e.alive for e in enemies)
+            and all((not e.alive) or (e.spec.is_untargetable and e.spec.not_count_in_total) for e in enemies)
         ):
             break
 
         # Periodic Stalemate Detection (replaces short hard timeout cutoff; catches true deadlocks cleanly)
         if t >= stalemate_next_check_t:
             stalemate_next_check_t += 5.0
-            live_now = [e for e in enemies if e.alive]
+            live_now = [
+                e for e in enemies
+                if e.alive and not (e.spec.is_untargetable and e.spec.not_count_in_total)
+            ]
             cur_hp_sum = sum(max(0.0, e.hp) + max(0.0, e.barrier_hp) for e in live_now)
             cur_dist_sum = sum(e.remaining_steps for e in live_now)
             progressed = False
@@ -10336,7 +10640,7 @@ def simulate_stage_battle(
         next_spawn_idx >= scheduled_spawns_count
         and not pending_branch_spawns
         and not pending_booms
-        and all(not e.alive for e in enemies)
+        and all((not e.alive) or (e.spec.is_untargetable and e.spec.not_count_in_total) for e in enemies)
     )
     cleared = life_points > 0 and all_resolved
     if not cleared:

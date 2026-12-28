@@ -270,6 +270,17 @@ pub enum DeviceKind {
     Crate,
     Pillar,
     Supply,
+    GravityCtrl,
+    Shelter,
+    Camera,
+    NpcTurret,
+    Fireworks,
+    SaintsHand,
+    Garage,
+    Turngear,
+    BridgeRepair,
+    Waterproof,
+    AvalancheTrig,
 }
 
 #[inline]
@@ -298,6 +309,11 @@ fn default_one_f64() -> f64 {
     1.0
 }
 
+#[inline]
+fn default_neg_one_i32() -> i32 {
+    -1
+}
+
 fn default_true_bool() -> bool {
     true
 }
@@ -322,6 +338,22 @@ pub struct TileCellSpec {
     #[serde(default)]
     pub is_deepwater: bool,
     pub is_ice: bool,
+    #[serde(default)]
+    pub is_polluted_farm: bool,
+    #[serde(default)]
+    pub is_broken_woodrd: bool,
+    #[serde(default)]
+    pub tile_slow_pct: f64,
+    #[serde(default)]
+    pub quicksand_sink_sec: f64,
+    #[serde(default)]
+    pub is_ristar_road: bool,
+    #[serde(default)]
+    pub is_cnvfuse: bool,
+    #[serde(default = "default_neg_one_i32")]
+    pub gravity_btn_dir: i32,
+    #[serde(default)]
+    pub gravity_btn_block: i32,
     pub is_forbidden: bool,
     pub danger_threat: f64,
     #[serde(default = "default_one_f64")]
@@ -467,7 +499,12 @@ pub struct EnemySpec {
     pub phys_hitrate: f64,
     pub arts_hitrate: f64,
     pub block_cost: i32,
+    pub is_untargetable: bool,
     pub unblockable_on_creep: bool,
+    pub stealth_on_creep: bool,
+    pub stealth_on_polluted: bool,
+    pub camera_zone_disables_dr: bool,
+    pub camera_zone_freezes: bool,
     pub dodge_disabled_by_status: bool,
     pub evade_only_unblocked: bool,
     pub evade_duration_sec: f64,
@@ -498,6 +535,9 @@ pub struct EnemySpec {
     pub dmg_red_only_unblocked: bool,
     pub grants_blocker_block: bool,
     pub death_spawn_count: i32,
+    pub death_spawn_consume_on_attack: bool,
+    pub carnival_disables_stealth: bool,
+    pub carnival_disables_dr: bool,
     pub self_destruct_on_attack: bool,
     pub death_spawn_spec_idx: Option<usize>,
     pub not_count_in_total: bool,
@@ -621,7 +661,12 @@ impl EnemySpec {
             phys_hitrate: jf(v, "phys_hitrate", 1.0),
             arts_hitrate: jf(v, "arts_hitrate", 1.0),
             block_cost: ji(v, "block_cost", 1),
+            is_untargetable: jb(v, "is_untargetable", false),
             unblockable_on_creep: jb(v, "unblockable_on_creep", false),
+            stealth_on_creep: jb(v, "stealth_on_creep", false),
+            stealth_on_polluted: jb(v, "stealth_on_polluted", false),
+            camera_zone_disables_dr: jb(v, "camera_zone_disables_dr", false),
+            camera_zone_freezes: jb(v, "camera_zone_freezes", false),
             dodge_disabled_by_status: jb(v, "dodge_disabled_by_status", false),
             evade_only_unblocked: jb(v, "evade_only_unblocked", false),
             evade_duration_sec: jf(v, "evade_duration_sec", 0.0),
@@ -653,6 +698,9 @@ impl EnemySpec {
             dmg_red_only_unblocked: jb(v, "dmg_red_only_unblocked", false),
             grants_blocker_block: jb(v, "grants_blocker_block", false),
             death_spawn_count: ji(v, "death_spawn_count", 0),
+            death_spawn_consume_on_attack: jb(v, "death_spawn_consume_on_attack", false),
+            carnival_disables_stealth: jb(v, "carnival_disables_stealth", false),
+            carnival_disables_dr: jb(v, "carnival_disables_dr", false),
             self_destruct_on_attack: jb(v, "self_destruct_on_attack", false),
             death_spawn_spec_idx: v.get("death_spawn_spec_idx").and_then(Value::as_u64).map(|x| x as usize),
             not_count_in_total: jb(v, "not_count_in_total", false),
@@ -868,6 +916,8 @@ pub struct CardDeviceDeploySpec {
     pub device_id: String,
     pub row: i32,
     pub col: i32,
+    #[serde(default)]
+    pub direction: i32,
     pub cost: f64,
     pub arm_sec: f64,
     #[serde(default)]
@@ -2271,6 +2321,7 @@ pub fn materialize_gene_episode(
                             device_id: tmpl.card_device_id.clone(),
                             row: gu.row,
                             col: gu.col,
+                            direction: gu.direction.rem_euclid(4),
                             cost: tmpl.card_cost,
                             arm_sec: tmpl.card_arm_sec,
                             scripted: false,
