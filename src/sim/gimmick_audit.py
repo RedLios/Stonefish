@@ -37,7 +37,6 @@ SPECIAL_UNSUPPORTED_ENEMY_SCRIPTS: dict[str, str] = {
     "enemy_1504_cqbw": "보스 W(지뢰/C4 특수 패턴 미구현)",
     "enemy_1508_faust": "보스 파우스트(보라 발리스타 소환/은신 저격 미구현)",
     "enemy_1266_nhapos": "나흐체러르 추종자(유충 포식 기믹 미구현)",
-    "enemy_10072_mpprhd": "PRTS 침입 호출(15지 특수 기믹 미구현)",
     "enemy_10211_murad": "누출원(17지 균열 기믹 미구현)",
 }
 

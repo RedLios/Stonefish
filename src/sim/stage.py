@@ -273,6 +273,9 @@ class StageEnemyEntry(BaseModel):
     death_spawn_consume_on_attack: bool = False  # IW Shinxing (DeadSpawn.cnt_add < 0): consumes 1 stack per attack (min 1)
     carnival_disables_stealth: bool = False  # act38side Carnival Time disables stealth
     carnival_disables_dr: bool = False  # act38side Carnival Time disables damage reduction
+    p1_immobile: bool = False  # act38side cnvlap: Phase 1 does not move until revive
+    ember_hits: int = Field(default=0, ge=0)  # act22side duskls/duskld: hit-count ember revive
+    ember_duration_sec: float = Field(default=0.0, ge=0.0)
     self_destruct_on_attack: bool = False
     # Wave g6 P0 event/chapter traits
     is_soul_vortex: bool = False  # Ch.14 enemy_1428_lrsoul
@@ -309,6 +312,13 @@ class StageEnemyEntry(BaseModel):
     enemy_stop_to_reload: bool = False  # act42side hlsnip reloads in place
     yin_yang: int = Field(default=-1, ge=-1, le=1)  # act16d5 yinyang.dynamic (-1 none, 0 hui, 1 ming)
     block_same_yinyang_only: bool = False  # act16d5 same-color block rule
+    # Wave g9 boss & event enemy traits
+    has_black_fog: bool = False  # WD-EX Emperor's Blade Dominion
+    black_fog_radius: float = Field(default=1.8, ge=0.0)
+    black_fog_aspd: float = Field(default=-50.0, le=0.0)
+    black_fog_dmg_res: float = Field(default=0.5, ge=0.0, le=0.95)
+    barrier_refresh_cd: float = Field(default=0.0, ge=0.0)  # Mudrock RefreshShield
+    barrier_aspd_bonus: float = Field(default=0.0, ge=0.0)  # Mudrock shield ASPD bonus
     # Full data-driven enemy attributes, stances, elemental/cold/heal/bind/summon skills
     attack_speed: float = Field(default=100.0, gt=0.0)
     not_count_in_total: bool = False
@@ -531,6 +541,7 @@ class StagePredefinedUnit(BaseModel):
     col: int = Field(default=-1, ge=-1)
     direction: int = Field(default=0, ge=0, le=3)  # 0=RIGHT, 1=DOWN, 2=LEFT, 3=UP
     hidden: bool = False
+    alias: str = ""
 
 
 class StageProfile(BaseModel):
@@ -762,6 +773,15 @@ def _find_ground_path(
     is_endpoint = [
         [tile_grid[r][c].tile_key in ("tile_start", "tile_end") for c in range(cols)] for r in range(rows)
     ]
+    is_pw = [
+        [tile_grid[r][c].tile_key in ("tile_passable_wall", "tile_passable_wall_forbidden") for c in range(cols)]
+        for r in range(rows)
+    ]
+    is_stairs = [
+        [tile_grid[r][c].tile_key == "tile_stairs" for c in range(cols)]
+        for r in range(rows)
+    ]
+    has_pw = any(any(row) for row in is_pw)
     penalties = [
         [_tile_step_penalty(tile_grid[r][c]) for c in range(cols)] for r in range(rows)
     ]
@@ -772,46 +792,66 @@ def _find_ground_path(
     diag_dirs = ((1, 1), (1, -1), (-1, 1), (-1, -1))
     diag_cost = math.sqrt(2.0)
 
-    dist: dict[tuple[int, int], float] = {(sr, sc): 0.0}
-    parent: dict[tuple[int, int], tuple[int, int]] = {}
-    pq: list[tuple[float, int, int, int]] = [(0.0, sr, sc, -1)]
+    def _run_dijkstra(enforce_elev: bool) -> dict[tuple[int, int], tuple[int, int]]:
+        def _elev_ok(r0: int, c0: int, r1: int, c1: int) -> bool:
+            if not enforce_elev:
+                return True
+            return is_pw[r0][c0] == is_pw[r1][c1] or is_stairs[r0][c0] or is_stairs[r1][c1]
 
-    while pq:
-        d_cur, r, c, prev_d = heapq.heappop(pq)
-        if d_cur > dist.get((r, c), 1e18) + 1e-9:
-            continue
-        if r == gr and c == gc:
-            break
+        dist_l: dict[tuple[int, int], float] = {(sr, sc): 0.0}
+        parent_l: dict[tuple[int, int], tuple[int, int]] = {}
+        pq_l: list[tuple[float, int, int, int]] = [(0.0, sr, sc, -1)]
 
-        for d_idx, (dr, dc) in enumerate(ortho_dirs):
-            nr, nc = r + dr, c + dc
-            if not (0 <= nr < rows and 0 <= nc < cols) or not walkable[nr][nc]:
+        while pq_l:
+            d_cur, r, c, prev_d = heapq.heappop(pq_l)
+            if d_cur > dist_l.get((r, c), 1e18) + 1e-9:
                 continue
-            turn_pen = 0.002 if (prev_d != -1 and prev_d != d_idx) else 0.0
-            nd = d_cur + 1.0 + penalties[nr][nc] + turn_pen
-            if nd < dist.get((nr, nc), 1e18) - 1e-9:
-                dist[(nr, nc)] = nd
-                parent[(nr, nc)] = (r, c)
-                heapq.heappush(pq, (nd, nr, nc, d_idx))
+            if r == gr and c == gc:
+                break
 
-        if allow_diagonal:
-            for j, (dr, dc) in enumerate(diag_dirs):
+            for d_idx, (dr, dc) in enumerate(ortho_dirs):
                 nr, nc = r + dr, c + dc
                 if not (0 <= nr < rows and 0 <= nc < cols) or not walkable[nr][nc]:
                     continue
-                if not (walkable[r + dr][c] and walkable[r][c + dc]):
+                if not _elev_ok(r, c, nr, nc):
                     continue
-                if is_hole[r + dr][c] or is_hole[r][c + dc] or is_hole[nr][nc]:
-                    continue
-                if is_endpoint[r + dr][c] or is_endpoint[r][c + dc]:
-                    continue
-                d_idx = 4 + j
                 turn_pen = 0.002 if (prev_d != -1 and prev_d != d_idx) else 0.0
-                nd = d_cur + diag_cost + penalties[nr][nc] + turn_pen
-                if nd < dist.get((nr, nc), 1e18) - 1e-9:
-                    dist[(nr, nc)] = nd
-                    parent[(nr, nc)] = (r, c)
-                    heapq.heappush(pq, (nd, nr, nc, d_idx))
+                nd = d_cur + 1.0 + penalties[nr][nc] + turn_pen
+                if nd < dist_l.get((nr, nc), 1e18) - 1e-9:
+                    dist_l[(nr, nc)] = nd
+                    parent_l[(nr, nc)] = (r, c)
+                    heapq.heappush(pq_l, (nd, nr, nc, d_idx))
+
+            if allow_diagonal:
+                for j, (dr, dc) in enumerate(diag_dirs):
+                    nr, nc = r + dr, c + dc
+                    if not (0 <= nr < rows and 0 <= nc < cols) or not walkable[nr][nc]:
+                        continue
+                    if not (walkable[r + dr][c] and walkable[r][c + dc]):
+                        continue
+                    if is_hole[r + dr][c] or is_hole[r][c + dc] or is_hole[nr][nc]:
+                        continue
+                    if is_endpoint[r + dr][c] or is_endpoint[r][c + dc]:
+                        continue
+                    if not (
+                        _elev_ok(r, c, r + dr, c)
+                        and _elev_ok(r, c, r, c + dc)
+                        and _elev_ok(r + dr, c, nr, nc)
+                        and _elev_ok(r, c + dc, nr, nc)
+                    ):
+                        continue
+                    d_idx = 4 + j
+                    turn_pen = 0.002 if (prev_d != -1 and prev_d != d_idx) else 0.0
+                    nd = d_cur + diag_cost + penalties[nr][nc] + turn_pen
+                    if nd < dist_l.get((nr, nc), 1e18) - 1e-9:
+                        dist_l[(nr, nc)] = nd
+                        parent_l[(nr, nc)] = (r, c)
+                        heapq.heappush(pq_l, (nd, nr, nc, d_idx))
+        return parent_l
+
+    parent = _run_dijkstra(has_pw)
+    if (gr, gc) not in parent and has_pw:
+        parent = _run_dijkstra(False)
 
     if (gr, gc) not in parent:
         return [start_xy, goal_xy]
@@ -1318,9 +1358,11 @@ def _resolve_stage_enemy_entry(
                 neg in ab_clean
                 for neg in (
                     "일시적인",
+                    "일시적으로",
                     "초기 일정 시간",
                     "주변 적군에",
                     "잔불",
+                    "잿불",
                     "물속에서",
                     "드론 유닛이 존재하면",
                     "연막탄",
@@ -1630,6 +1672,9 @@ def _resolve_stage_enemy_entry(
     bind_range = 0.0
     enemy_shield_stacks = 0
     enemy_shield_cooldown = 0.0
+    barrier_refresh_cd = 0.0
+    barrier_aspd_bonus = 0.0
+    barrier_refresh_hp = 0.0
     is_enemy_healer = "HEAL" in dmg_types
     heal_scale = 1.0
     heal_radius = e_rng if is_enemy_healer else 0.0
@@ -1795,6 +1840,87 @@ def _resolve_stage_enemy_entry(
             summon_init_cd = init_cd if init_cd > 0.0 else cd
             sk_handled = True
 
+        # Wave g9 explicit boss & event enemy skill handlers
+        if pkey == "swallow":
+            sk_handled = True
+            # Endspeaker devours allied seaborn & heals
+            is_enemy_healer = True
+            heal_scale = max(heal_scale, float(s_bb.get("hp_ratio") or 1.0))
+        elif pkey == "backstab":
+            sk_handled = True
+            if float(s_bb.get("atk_scale") or 0.85) > power_skill_atk_scale:
+                power_skill_atk_scale = max(power_skill_atk_scale, float(s_bb.get("atk_scale") or 0.85))
+                power_skill_cooldown = cd if cd > 0.5 else 15.0
+                power_skill_init_cd = init_cd if init_cd > 0.0 else power_skill_cooldown
+                power_skill_is_physical = True
+        elif pkey in ("reborntoprev", "reborntonext", "grabbegin", "grabend", "click", "angry", "timeupdoom", "dragonbreath", "occupy"):
+            sk_handled = True
+        elif pkey in ("bloodpool", "bloodpool2"):
+            sk_handled = True
+            st_bp = float(s_bb.get("stun") or 10.0)
+            stun_on_hit_sec = max(stun_on_hit_sec, min(10.0, st_bp))
+            stun_skill_cooldown = max(stun_skill_cooldown, cd if cd > 0.5 else 15.0)
+            bp_dmg = float(s_bb.get("damage") or 200.0)
+            bp_int = max(0.5, float(s_bb.get("interval") or 1.0))
+            if dot_skill_dps <= 0.0:
+                dot_skill_dps = bp_dmg / bp_int
+                dot_skill_duration = min(15.0, st_bp)
+                dot_skill_cooldown = cd if cd > 0.5 else 15.0
+                dot_skill_init_cd = init_cd if init_cd > 0.0 else dot_skill_cooldown
+        elif pkey in ("summonbldbld", "summonbldbld2"):
+            sk_handled = True
+            if cd > 0.5:
+                summon_cooldown = max(summon_cooldown, cd)
+                summon_init_cd = max(summon_init_cd, init_cd if init_cd > 0.0 else cd)
+            if not summon_enemy_id and "enemy_1186_bldbld" in enemy_database:
+                summon_enemy_id = "enemy_1186_bldbld"
+                summon_count = max(summon_count, 1)
+        elif pkey == "fourdirattack":
+            sk_handled = True
+            fd_sc = max(1.0, float(s_bb.get("atk_scale") or 1.5))
+            if fd_sc > aoe_skill_atk_scale:
+                aoe_skill_atk_scale = fd_sc
+                aoe_skill_radius = max(aoe_skill_radius, 2.0)
+                aoe_skill_cooldown = cd if cd > 0.5 else 20.0
+                aoe_skill_init_cd = init_cd if init_cd > 0.0 else aoe_skill_cooldown
+        elif pkey in ("thunders1", "thunders2", "thunders3"):
+            sk_handled = True
+            th_sc = max(0.13, float(s_bb.get("atk_scale") or 0.2))
+            if th_sc > aoe_skill_atk_scale:
+                aoe_skill_atk_scale = max(aoe_skill_atk_scale, th_sc)
+                aoe_skill_radius = max(aoe_skill_radius, 1.5)
+                aoe_skill_cooldown = cd if cd > 0.5 else 20.0
+                aoe_skill_init_cd = init_cd if init_cd > 0.0 else aoe_skill_cooldown
+        elif pkey in ("powerslashs2", "powerslashs3"):
+            sk_handled = True
+            ps_sc = max(1.2, float(s_bb.get("atk_scale") or 1.2))
+            if ps_sc > power_skill_atk_scale:
+                power_skill_atk_scale = ps_sc
+                power_skill_cooldown = cd if cd > 0.5 else 18.0
+                power_skill_init_cd = init_cd if init_cd > 0.0 else power_skill_cooldown
+        elif pkey in ("blackringp1", "blackringp2"):
+            sk_handled = True
+            br_sc = max(0.5, float(s_bb.get("atk_scale") or 1.0))
+            if br_sc > aoe_skill_atk_scale:
+                aoe_skill_atk_scale = br_sc
+                aoe_skill_radius = max(aoe_skill_radius, float(bb_map.get("blackfog.range_radius") or 1.8))
+                aoe_skill_cooldown = cd if cd > 0.5 else 20.0
+                aoe_skill_init_cd = init_cd if init_cd > 0.0 else aoe_skill_cooldown
+        elif pkey == "refreshshield":
+            sk_handled = True
+            barrier_refresh_cd = max(barrier_refresh_cd, cd if cd > 0.5 else 17.0)
+            barrier_refresh_hp = max(barrier_refresh_hp, float(s_bb.get("dynamic") or 0.0))
+            barrier_aspd_bonus = max(barrier_aspd_bonus, float(s_bb.get("attack_speed") or 0.0))
+        elif pkey == "summonfireball":
+            sk_handled = True
+            fb_sc = max(0.8, float(s_bb.get("atk_scale") or 1.0))
+            if fb_sc > aoe_skill_atk_scale:
+                aoe_skill_atk_scale = fb_sc
+                aoe_skill_radius = max(aoe_skill_radius, 1.5)
+                aoe_skill_cooldown = cd if cd > 0.5 else 15.0
+                aoe_skill_init_cd = init_cd if init_cd > 0.0 else aoe_skill_cooldown
+            multi_target_count = max(multi_target_count, min(5, int(round(float(s_bb.get("max_projectile_count") or 3.0)))))
+
         if 0.5 < cd < 600.0:
             s_rad = max(
                 float(s_bb.get("range_radius") or 0.0),
@@ -1870,6 +1996,12 @@ def _resolve_stage_enemy_entry(
     elif bleed_dmg > 0.0:
         e_hp_rec -= bleed_dmg / bleed_int
         is_self_hp_drain = True
+    # Mannequin lifetime HP decay (`act43side` enemy_10100_crrol / crrol_2: 2% max HP/s)
+    crrol_life_r = float(bb_map.get("mode.enemy_crrol[lifetime].hp_ratio") or 0.0)
+    if crrol_life_r > 0.0:
+        crrol_life_int = max(0.5, float(bb_map.get("mode.enemy_crrol[lifetime].interval") or 1.0))
+        e_hp_rec -= (e_hp * crrol_life_r) / crrol_life_int
+        is_self_hp_drain = True
     raw_p_hit = float(_extract_mval(attrs.get("damageHitratePhysical"), 1.0) or 1.0)
     raw_m_hit = float(_extract_mval(attrs.get("damageHitrateMagical"), 1.0) or 1.0)
     raw_evade = max(0.0, float(bb_map.get("evade.prob") or 0.0))
@@ -1899,14 +2031,22 @@ def _resolve_stage_enemy_entry(
     # Dossoles Holiday Water Erosion (Drown.damage on deepwater / High Tide)
     drown_dps = max(0.0, float(bb_map.get("drown.damage") or 0.0))
 
-    # Darknights Memoir / Hornbeast / Near Light dormant sleep (data-driven from talentBlackboard)
+    # Darknights Memoir / Hornbeast / Near Light / Burdenbeast / Sleep2Wake dormant sleep
     sleep_vis_dur = max(0.0, float(bb_map.get("sleepbuff.sleep_duration") or 0.0))
     unmov_dur = max(0.0, float(bb_map.get("revive.unmovable_duration") or 0.0))
+    winfrz_sleep = max(0.0, float(bb_map.get("sleep.interval") or 0.0))
+    sleepwalk_dur = max(0.0, float(bb_map.get("sleepwalking.unmove_duration") or 0.0))
+    s2w_warn = float(bb_map.get("sleep2wake.sp_warning") or 0.0)
+    s2w_sp = max(1.0, float(bb_map.get("sleep2wake.sp") or 1.0))
+    s2w_dur = (s2w_warn / s2w_sp) if s2w_warn > 0.0 else 0.0
     dormant_dur = max(
         0.0,
         float(bb_map.get("revive.unmove_duration") or 0.0),
         unmov_dur,
         sleep_vis_dur,
+        winfrz_sleep,
+        sleepwalk_dur,
+        s2w_dur,
     )
     wake_on_vision = sleep_vis_dur > 0.0
     dormant_spd_mult = float(bb_map.get("revive.move_speed") or 1.0)
@@ -2030,7 +2170,16 @@ def _resolve_stage_enemy_entry(
         if m_mt:
             multi_target_count = int(m_mt.group(1))
 
-    e_barrier_hp = max(0.0, float(bb_map.get("shield.dynamic") or 0.0))
+    e_barrier_hp = max(barrier_refresh_hp, float(bb_map.get("shield.dynamic") or 0.0))
+    if barrier_aspd_bonus <= 0.0 and float(bb_map.get("shield.attack_speed") or 0.0) > 0.0:
+        barrier_aspd_bonus = float(bb_map.get("shield.attack_speed") or 0.0)
+    has_black_fog = float(bb_map.get("blackfog.range_radius") or 0.0) > 0.0 or float(bb_map.get("blackfogtriggerp1.hp_ratio") or 0.0) > 0.0
+    black_fog_radius = max(0.0, float(bb_map.get("blackfog.range_radius") or 1.8)) if has_black_fog else 0.0
+    black_fog_aspd = min(0.0, float(bb_map.get("blackfog.attack_speed") or -50.0)) if has_black_fog else 0.0
+    black_fog_dmg_res = max(0.0, min(0.95, float(bb_map.get("blackfog.damage_resistance") or 0.5))) if has_black_fog else 0.0
+    if has_black_fog:
+        for _bfk in ("blackfog.range_radius", "blackfog.attack_speed", "blackfog.damage_resistance", "blackfogtriggerp1.hp_ratio", "blackfogtriggerp2.hp_ratio"):
+            bb_map.mark(_bfk)
     if enemy_shield_stacks == 0 and float(bb_map.get("rechargeshield.shield") or 0.0) >= 1.0:
         enemy_shield_stacks = min(20, int(round(float(bb_map["rechargeshield.shield"]))))
     reflect_scale = max(0.0, min(1.5, float(bb_map.get("rechargeshield.inverse_damage_scale") or 0.0)))
@@ -2116,6 +2265,12 @@ def _resolve_stage_enemy_entry(
     death_spawn_consume_on_attack = float(bb_map.get("deadspawn.cnt_add") or 0.0) < 0.0
     carnival_disables_stealth = "광란의 시간이 되면 은신 무효화" in ability_text
     carnival_disables_dr = ("광란의 시간이 되면 무효화" in ability_text) and not carnival_disables_stealth
+    p1_immobile = eid.startswith("enemy_1560_cnvlap") or ("제1형태" in ability_text and "이동하지 않음" in ability_text)
+    ember_hits = max(0, int(round(float(bb_map.get("revive[trigger].prop_max_hp") or 0.0))))
+    ember_duration_sec = max(0.0, float(bb_map.get("revive[trigger].interval") or 10.0)) if ember_hits > 0 else 0.0
+    if ember_hits > 0:
+        has_revive = False
+        is_stealth = False
     self_destruct_on_attack = (
         "접근 시 자폭" in ability_text
         or "접촉 시 자폭" in ability_text
@@ -2341,6 +2496,9 @@ def _resolve_stage_enemy_entry(
         death_spawn_consume_on_attack=death_spawn_consume_on_attack,
         carnival_disables_stealth=carnival_disables_stealth,
         carnival_disables_dr=carnival_disables_dr,
+        p1_immobile=p1_immobile,
+        ember_hits=ember_hits,
+        ember_duration_sec=round(ember_duration_sec, 1),
         self_destruct_on_attack=self_destruct_on_attack,
         is_soul_vortex=is_soul_vortex,
         soul_absorb_max=soul_absorb_max,
@@ -2375,6 +2533,12 @@ def _resolve_stage_enemy_entry(
         enemy_stop_to_reload=enemy_stop_to_reload,
         yin_yang=enemy_yin_yang,
         block_same_yinyang_only=block_same_yinyang_only,
+        has_black_fog=has_black_fog,
+        black_fog_radius=round(black_fog_radius, 2),
+        black_fog_aspd=round(black_fog_aspd, 1),
+        black_fog_dmg_res=round(black_fog_dmg_res, 3),
+        barrier_refresh_cd=round(barrier_refresh_cd, 2),
+        barrier_aspd_bonus=round(barrier_aspd_bonus, 1),
         attack_speed=round(e_aspd, 1),
         not_count_in_total=not_count,
         elemental_type=elem_type,
@@ -2716,6 +2880,7 @@ def parse_stage_from_level_json(
                         col=c_top,
                         direction=d_idx,
                         hidden=hid,
+                        alias=str(item.get("alias") or ""),
                     )
                 )
 

@@ -20,6 +20,7 @@ from src.sim.battle_sim import (
     _apply_runes_to_enemy_spec,
     _auto_deploy_sort_key,
     _build_ally_unit,
+    _build_shieldguard_ally,
     _estimate_unit_wave_windows,
     _lookup_module_attr_bonuses,
     _lookup_potential_bonuses,
@@ -119,10 +120,29 @@ SUPPORTED_DEVICE_KINDS: dict[str, str] = {
     "trap_145_edd": "bomb",
     "trap_048_neonlamp": "neon_lamp",
     "trap_328_newlamp": "neon_lamp",
+    "trap_061_creep": "creep_ctrl",
+    "trap_049_candle": "candle_lamp",
+    "trap_062_magicstart": "magic_start",
+    "trap_063_magicturn": "magic_turn",
+    "trap_064_magiccircle": "magic_circle",
+    "trap_040_canoe": "canoe",
+    "trap_041_fcanon": "water_cannon",
+    "trap_026_inverter": "yinyang_inverter",
+    "trap_227_mpweak": "prts_weak",
+    "trap_010_frosts": "ice_crystal",
+    "trap_042_tidectrl": "tide_ctrl",
+    "trap_032_mound": "rubble",
+    "trap_036_storm": "sandstorm",
+    "trap_034_machst": "reinforce",
+    "trap_024_npcsld": "npc_shieldguard",
+    "trap_279_pirene": "fountain_basin",
+    "trap_134_condtr": "audio_condtr",
+    "trap_135_portlent": "portal_entry",
+    "trap_136_portlexi": "portal_exit",
 }
 
 # Devices matched directly by `device_id` in `battle_sim.py` / Rust `engine.rs` (kind="other").
-SUPPORTED_DIRECT_DEVICE_IDS: frozenset[str] = frozenset({"trap_042_tidectrl"})
+SUPPORTED_DIRECT_DEVICE_IDS: frozenset[str] = frozenset()
 
 SUPPORTED_DEVICE_IDS: frozenset[str] = frozenset(SUPPORTED_DEVICE_KINDS) | SUPPORTED_DIRECT_DEVICE_IDS
 
@@ -198,6 +218,12 @@ SUPPORTED_TILE_KEYS: frozenset[str] = frozenset(
         "tile_yinyang_wall",
         "tile_merope",
         "tile_rarope",
+        "tile_magic_circle",
+        "tile_magic_circle_h",
+        "tile_yinyang_switch",
+        "tile_mpprts_enemy_born",
+        "tile_wooden_wall",
+        "tile_act48side",
     }
 )
 
@@ -346,6 +372,9 @@ def _serialize_enemy_spec(
         "death_spawn_consume_on_attack": bool(ent.death_spawn_consume_on_attack),
         "carnival_disables_stealth": bool(ent.carnival_disables_stealth),
         "carnival_disables_dr": bool(ent.carnival_disables_dr),
+        "p1_immobile": bool(ent.p1_immobile),
+        "ember_hits": int(ent.ember_hits),
+        "ember_duration_sec": float(ent.ember_duration_sec),
         "self_destruct_on_attack": bool(ent.self_destruct_on_attack),
         "is_soul_vortex": bool(ent.is_soul_vortex),
         "soul_absorb_max": int(ent.soul_absorb_max),
@@ -380,6 +409,12 @@ def _serialize_enemy_spec(
         "enemy_stop_to_reload": bool(ent.enemy_stop_to_reload),
         "yin_yang": int(ent.yin_yang),
         "block_same_yinyang_only": bool(ent.block_same_yinyang_only),
+        "has_black_fog": bool(ent.has_black_fog),
+        "black_fog_radius": float(ent.black_fog_radius),
+        "black_fog_aspd": float(ent.black_fog_aspd),
+        "black_fog_dmg_res": float(ent.black_fog_dmg_res),
+        "barrier_refresh_cd": float(ent.barrier_refresh_cd),
+        "barrier_aspd_bonus": float(ent.barrier_aspd_bonus),
         "death_spawn_spec_idx": death_spawn_spec_idx,
         "not_count_in_total": bool(ent.not_count_in_total),
         "elemental_type": _elem_str(ent.elemental_type),
@@ -516,7 +551,19 @@ def compile_stage_native(
             if bt not in ("NONE", "MELEE", "RANGED", "ALL"):
                 bt = "NONE"
             tk = cell.tile_key
-            tbb_cell = cell.blackboard or {}
+            tbb_cell = dict(cell.blackboard or {})
+            if runes.tile_bb_assign or runes.tile_bb_mul or runes.tile_bb_add:
+                for tscope in ("", tk):
+                    if tscope in runes.tile_bb_assign:
+                        for tbk, tbv in runes.tile_bb_assign[tscope].items():
+                            tbb_cell[tbk] = tbv
+                    if tscope in runes.tile_bb_mul:
+                        for tbk, tbv in runes.tile_bb_mul[tscope].items():
+                            if tbk in tbb_cell:
+                                tbb_cell[tbk] = float(tbb_cell[tbk]) * tbv
+                    if tscope in runes.tile_bb_add:
+                        for tbk, tbv in runes.tile_bb_add[tscope].items():
+                            tbb_cell[tbk] = float(tbb_cell.get(tbk, 0.0)) + tbv
             tile_def_m = (
                 1.25
                 if tk == "tile_defup"
@@ -579,11 +626,13 @@ def compile_stage_native(
                     "is_endpoint": tk in ("tile_start", "tile_end"),
                     "is_start": tk in ("tile_start", "tile_flystart", "tile_ftstart"),
                     "is_creep": tk in ("tile_creep", "tile_creepf"),
-                    "creep_init": bool(cell.creep_init),
+                    "creep_init": bool(cell.creep_init) or (tk in ("tile_creep", "tile_creepf") and float(tbb_cell.get("mode", 0.0)) >= 1.0),
                     "creep_spread_cd": float(cell.creep_spread_cd),
+                    "is_yinyang_switch": tk == "tile_yinyang_switch",
                     "is_deepwater": tk in ("tile_deepwater", "tile_deepsea"),
                     "is_ice": tk in ("tile_icestr", "tile_ice", "tile_icetur_lb", "tile_icetur_lt", "tile_icetur_rb", "tile_icetur_rt"),
                     "is_passable_wall": tk in ("tile_passable_wall", "tile_passable_wall_forbidden"),
+                    "is_stairs": tk == "tile_stairs",
                     "is_polluted_farm": tk in ("tile_ftplant_road", "tile_ftplant_roadf", "tile_ftplant_wall"),
                     "is_broken_woodrd": tk == "tile_woodrd" and float(tbb_cell.get("dynamic", 1.0)) <= 0.0,
                     "tile_slow_pct": (
@@ -605,6 +654,7 @@ def compile_stage_native(
                     ),
                     "is_bnspck_road": tk == "tile_bnspck_road",
                     "is_sleep_tile": tk in ("tile_sleep_road", "tile_sleep_wall"),
+                    "is_fountain_tile": tk == "tile_act48side",
                     "gravity_btn_dir": (
                         {0: 3, 1: 0, 2: 1, 3: 2}.get(int(round(float(tbb_cell.get("source_direction", 2.0)))), 1)
                         if tk == "tile_grvtybtn"
@@ -730,23 +780,65 @@ def compile_stage_native(
         )
 
     devices_out: list[dict[str, Any]] = []
-    blizzard_idx = 0
     for pdev in stage.predefined_devices:
-        unl_t = float(schedule.predef_unlock_times.get(pdev.alias or pdev.device_id, 0.0))
+        if pdev.device_id == "trap_024_npcsld":
+            continue
+        dev_key = pdev.alias or pdev.device_id
+        has_unlock = dev_key in schedule.predef_unlock_times
+        unl_t = float(schedule.predef_unlock_times.get(dev_key, 0.0))
+        uw_pair = schedule.predef_unlock_wave.get(dev_key)
         if pdev.device_id == "trap_050_blizzard":
-            init_cd = 15.0 + blizzard_idx * 10.0
-            blizzard_idx += 1
+            init_cd = 0.5
+        elif pdev.device_id == "trap_011_ore":
+            init_cd = 7.0
+        elif pdev.device_id == "trap_007_ballis":
+            init_cd = 3.0
+        elif pdev.device_id == "trap_019_electric":
+            init_cd = 5.0
+        elif pdev.device_id == "trap_010_frosts":
+            init_cd = 15.0
+        elif pdev.device_id == "trap_134_condtr":
+            init_cd = 10.0
         else:
-            init_cd = (
-                7.0
-                if pdev.device_id == "trap_011_ore"
-                else (
-                    3.0
-                    if pdev.device_id == "trap_007_ballis"
-                    else (5.0 if pdev.device_id == "trap_019_electric" else 0.0)
-                )
-            )
+            init_cd = 0.0
         bb = pdev.blackboard or {}
+        init_hp_ratio = 1.0
+        if pdev.device_id == "trap_042_tidectrl":
+            dev_val = float(
+                bb.get("sea_drown[enemy].damage")
+                or (100.0 if (pdev.level >= 2 or float(bb.get("sea_drown[ally].value", 0.0) or 0.0) >= 60.0) else 40.0)
+            )
+            raw_dur = bb.get("duration")
+            if raw_dur is not None and float(raw_dur) > 0.0:
+                dev_dur = float(raw_dur)
+            elif not pdev.hidden:
+                dev_dur = 0.0  # Permanent high tide when initially visible with no duration
+            else:
+                dev_dur = 20.0
+            init_cd = dev_dur
+        elif pdev.device_id == "trap_279_pirene":
+            dev_val = float(bb.get("value", 0.0) or 0.0)
+            dev_dur = float(bb.get("duration", 10.0) or 10.0)
+            _hr_f = bb.get("hp_ratio")
+            init_hp_ratio = max(0.0, min(1.0, float(_hr_f if _hr_f is not None else 0.5)))
+        else:
+            dev_val = float(bb.get("value", 0.0) or 0.0)
+            dev_dur = float(bb.get("duration", 10.0) or 10.0)
+        uw_imm = uw_pair is not None and uw_pair[0] == 0 and uw_pair[1] <= 0.0
+        is_active = (
+            runes.predef_enable_overrides[pdev.alias]
+            if (pdev.alias and pdev.alias in runes.predef_enable_overrides)
+            else ((not pdev.hidden) or uw_imm or (has_unlock and uw_pair is None and unl_t <= 0.0))
+        )
+        unl_w_idx = -1
+        unl_w_rel = 0.0
+        unl_at = 0.0
+        if pdev.hidden and not is_active:
+            if uw_pair is not None:
+                unl_w_idx, unl_w_rel = int(uw_pair[0]), float(uw_pair[1])
+                unl_at = unl_t
+            elif has_unlock and unl_t > 0.0:
+                unl_at = unl_t
         devices_out.append(
             {
                 "kind": _device_kind_str(pdev.device_id),
@@ -756,15 +848,14 @@ def compile_stage_native(
                 "col": int(pdev.col),
                 "direction": int(pdev.direction),
                 "level": int(pdev.level),
-                "active": (
-                    runes.predef_enable_overrides[pdev.alias]
-                    if (pdev.alias and pdev.alias in runes.predef_enable_overrides)
-                    else (not pdev.hidden)
-                ),
-                "unlock_at_sec": unl_t if pdev.hidden else 0.0,
+                "active": is_active,
+                "unlock_at_sec": unl_at,
+                "unlock_wave_idx": unl_w_idx,
+                "unlock_rel_sec": unl_w_rel,
                 "init_cd": init_cd,
-                "value": float(bb.get("value", 0.0) or 0.0),
-                "duration": float(bb.get("duration", 10.0) or 10.0),
+                "value": dev_val,
+                "duration": dev_dur,
+                "init_hp_ratio": init_hp_ratio,
                 "is_card": bool(pdev.is_card),
                 "initial_cnt": int(pdev.initial_cnt),
             }
@@ -822,6 +913,8 @@ def compile_stage_native(
         "steam_pink_ep": float(runes.steam_pink_ep),
         "steam_pink_enemy_dmg_scale": float(runes.steam_pink_enemy_dmg_scale),
         "carnival_env": bool(runes.carnival_env),
+        "fountain_env": bool(runes.fountain_env),
+        "audio_phases": [[float(am), float(ad)] for (am, ad) in runes.audio_phases],
         "fate_env": bool(runes.fate_env),
         "fate_init_score": float(runes.fate_init_score),
         "fate_total_score": float(runes.fate_total_score),
@@ -838,6 +931,10 @@ def compile_stage_native(
         "farm_init_polluted": [[int(r_p), int(c_p)] for (r_p, c_p) in runes.farm_init_polluted],
         "dynamic_max_cost_init": float(runes.dynamic_max_cost_init),
         "dynamic_max_cost_ceil": float(runes.dynamic_max_cost_ceil),
+        "night_map_env": bool(runes.night_map_env),
+        "magic_circuit_env": bool(runes.magic_circuit_env),
+        "magic_circuit_out_sp_ratio": float(runes.magic_circuit_out_sp_ratio),
+        "magic_circuit_in_sp_ratio": float(runes.magic_circuit_in_sp_ratio),
         "mcreep_route_idx": mcreep_route_idx,
         "tiles": tiles,
         "routes": routes_out,
@@ -1137,6 +1234,10 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "skill_dodge_phys_only": bool(u.skill_dodge_phys_only),
         "skill_splash_radius": float(u.skill_splash_radius),
         "skill_evolve_cast_cnt": int(u.skill_evolve_cast_cnt),
+        "skill_death_explode_scale": float(u.skill_death_explode_scale),
+        "skill_death_explode_radius": float(u.skill_death_explode_radius),
+        "skill_end_freeze_shatter_scale": float(u.skill_end_freeze_shatter_scale),
+        "on_skill_kill_sp": float(u.on_skill_kill_sp),
         "range_ally_def_flat": float(u.range_ally_def_flat),
         "skill_range_ally_def_pct": float(u.skill_range_ally_def_pct),
         "range_ally_res_flat": float(u.range_ally_res_flat),
@@ -1163,6 +1264,7 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "skill_dmg_threshold_mult": float(u.skill_dmg_threshold_mult),
         "talent_reflect_atk_scale": float(u.talent_reflect_atk_scale),
         "talent_reflect_is_physical": bool(u.talent_reflect_is_physical),
+        "talent_reflect_is_true": bool(u.talent_reflect_is_true),
         "skill_reflect_atk_scale": float(u.skill_reflect_atk_scale),
         "skill_reflect_is_physical": bool(u.skill_reflect_is_physical),
         "skill_reflect_uses_def": bool(u.skill_reflect_uses_def),
@@ -1256,6 +1358,14 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "anchor_impact_atk_scale": float(u.anchor_impact_atk_scale),
         "anchor_impact_stun_sec": float(u.anchor_impact_stun_sec),
         "anchor_impact_radius": float(u.anchor_impact_radius),
+        "talent_low_hp_arts_scale": float(u.talent_low_hp_arts_scale),
+        "skill_low_hp_arts_mult": float(u.skill_low_hp_arts_mult),
+        "talent_low_hp_enemy_atk_pct": float(u.talent_low_hp_enemy_atk_pct),
+        "talent_atk_scale_base": float(u.talent_atk_scale_base),
+        "talent_atk_scale_crowd": float(u.talent_atk_scale_crowd),
+        "talent_atk_scale_crowd_cnt": int(u.talent_atk_scale_crowd_cnt),
+        "merchant_cc_negate_dp": float(u.merchant_cc_negate_dp),
+        "merchant_cc_counter_stun": float(u.merchant_cc_counter_stun),
         "excluded": bool(excluded),
         "auto_spawn": _serialize_auto_spawn(u),
         "redeploy": None,
@@ -1309,6 +1419,10 @@ def compile_episode_json(
         "trap_081_turngear": (5.0, 0.0),
         "trap_119_rdrepair": (10.0, 0.0),
         "trap_046_oxygen": (5.0, 0.0),
+        "trap_049_candle": (5.0, 0.0),
+        "trap_040_canoe": (5.0, 0.0),
+        "trap_026_inverter": (5.0, 0.0),
+        "trap_034_machst": (5.0, 0.0),
         "trap_267_xdmac1": (10.0, 0.0),
         "trap_268_xdmac2": (10.0, 0.0),
         "trap_269_xdmac3": (10.0, 0.0),
@@ -1434,6 +1548,15 @@ def compile_episode_json(
                 used_t.add(tu.uid)
 
     pre_dep_set = set(pre_deployed_rcs or ())
+    if allies:
+        _sg_base_lo = allies[0].hint.loadout
+        _sg_rows = len(stage.tile_grid)
+        _sg_cols = len(stage.tile_grid[0]) if _sg_rows else 0
+        for _pdev_sg in stage.predefined_devices:
+            if _pdev_sg.device_id == "trap_024_npcsld" and not _pdev_sg.hidden and 0 <= _pdev_sg.row < _sg_rows and 0 <= _pdev_sg.col < _sg_cols:
+                _sg_u = _build_shieldguard_ally(len(allies), _pdev_sg, _sg_rows, _sg_cols, _sg_base_lo)
+                allies.append(_sg_u)
+                deploy_queue.append(_sg_u)
     allies_json = []
     for u in allies:
         aj = _serialize_ally(
@@ -2287,6 +2410,51 @@ def compile_full_action_episode_json(
         bunit.permanently_retired = True
         allies.append(bunit)
 
+    # 1c) Auto-inject pre-deployed story units (`predefines.characterInsts`) at t=0 for 0 DP
+    for pu in stage.predefined_units:
+        if not pu.pre_deployed or pu.char_id in op_uid_by_cid:
+            continue
+        if not (0 <= pu.row < rows and 0 <= pu.col < cols):
+            continue
+        pu_key = pu.alias or pu.char_id
+        pu_unl_t = float(schedule.predef_unlock_times.get(pu_key, schedule.predef_unlock_times.get(pu.char_id, 0.0)))
+        if pu.hidden and (pu_key not in schedule.predef_unlock_times and pu.char_id not in schedule.predef_unlock_times or pu_unl_t > 0.0):
+            continue
+        lo_pu = _get_loadout(pu.char_id, int(pu.skill_slot or 1))
+        if lo_pu is None:
+            continue
+        pu_hint = create_manual_placement_hint(stage, lo_pu, pu.row, pu.col, int(pu.direction) % 4)
+        pu_hint = TilePlacementHint(
+            row=pu_hint.row,
+            col=pu_hint.col,
+            direction=pu_hint.direction,
+            loadout=pu_hint.loadout,
+            role_tag=pu_hint.role_tag,
+            reason="사전 배치 (스토리)",
+            base_range_cells=pu_hint.base_range_cells,
+            skill_range_cells=pu_hint.skill_range_cells,
+            is_token=False,
+            uses_deploy_limit=False,
+            pre_deployed=True,
+        )
+        puid = len(allies)
+        punit = _build_ally_unit(puid, pu_hint, stage, eff_roster)
+        _apply_runes_to_ally(punit)
+        punit.uses_deploy_limit = False
+        punit.retreat_policy = "keep"
+        punit.skill_usage_mode = -1
+        allies.append(punit)
+        op_uid_by_cid[pu.char_id] = puid
+        op_loadout_by_cid[pu.char_id] = lo_pu
+
+    # 1d) Auto-inject Ursus Shieldguards (`trap_024_npcsld`) as pre-deployed unhealable blockers
+    if allies:
+        _base_lo_ref = allies[0].hint.loadout
+        for pdev_s in stage.predefined_devices:
+            if pdev_s.device_id != "trap_024_npcsld" or pdev_s.hidden or not (0 <= pdev_s.row < rows and 0 <= pdev_s.col < cols):
+                continue
+            allies.append(_build_shieldguard_ally(len(allies), pdev_s, rows, cols, _base_lo_ref))
+
     # Single-instance tokens (reuse same uid across retreats/redeploys)
     _SINGLE_INSTANCE_TOKENS = {
         "token_10002_kalts_mon3tr",
@@ -2327,6 +2495,10 @@ def compile_full_action_episode_json(
                     "trap_081_turngear": (5.0, 0.0, True),
                     "trap_119_rdrepair": (10.0, 0.0, True),
                     "trap_046_oxygen": (5.0, 0.0, True),
+                    "trap_049_candle": (5.0, 0.0, True),
+                    "trap_040_canoe": (5.0, 0.0, True),
+                    "trap_026_inverter": (5.0, 0.0, True),
+                    "trap_034_machst": (5.0, 0.0, False),
                     "trap_267_xdmac1": (10.0, 0.0, True),
                     "trap_268_xdmac2": (10.0, 0.0, True),
                     "trap_269_xdmac3": (10.0, 0.0, True),
@@ -2460,6 +2632,23 @@ def compile_full_action_episode_json(
             )
         elif kind == "retreat":
             if is_trp:
+                if rr < 0 or cc < 0:
+                    continue
+                script_actions.append(
+                    {
+                        "kind": "retreat",
+                        "uid": -1,
+                        "card_idx": -1,
+                        "row": rr,
+                        "col": cc,
+                        "direction": 0,
+                        "min_kills": min_kills,
+                        "min_dp": min_dp,
+                        "cost_changes": cost_changes,
+                        "pre_delay": pre_delay,
+                        "rear_delay": rear_delay,
+                    }
+                )
                 continue
             target_uid = -1
             if is_tok:

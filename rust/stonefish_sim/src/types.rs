@@ -299,6 +299,25 @@ pub enum DeviceKind {
     MinerTunnel,
     PolluteFacility,
     NeonLamp,
+    CreepCtrl,
+    CandleLamp,
+    MagicStart,
+    MagicTurn,
+    MagicCircle,
+    Canoe,
+    WaterCannon,
+    YinyangInverter,
+    PrtsWeak,
+    IceCrystal,
+    TideCtrl,
+    Rubble,
+    Sandstorm,
+    Reinforce,
+    NpcShieldguard,
+    FountainBasin,
+    AudioCondtr,
+    PortalEntry,
+    PortalExit,
 }
 
 #[inline]
@@ -358,10 +377,14 @@ pub struct TileCellSpec {
     #[serde(default)]
     pub creep_spread_cd: f64,
     #[serde(default)]
+    pub is_yinyang_switch: bool,
+    #[serde(default)]
     pub is_deepwater: bool,
     pub is_ice: bool,
     #[serde(default)]
     pub is_passable_wall: bool,
+    #[serde(default)]
+    pub is_stairs: bool,
     #[serde(default)]
     pub is_polluted_farm: bool,
     #[serde(default)]
@@ -380,6 +403,8 @@ pub struct TileCellSpec {
     pub is_bnspck_road: bool,
     #[serde(default)]
     pub is_sleep_tile: bool,
+    #[serde(default)]
+    pub is_fountain_tile: bool,
     #[serde(default = "default_neg_one_i32")]
     pub gravity_btn_dir: i32,
     #[serde(default)]
@@ -463,9 +488,15 @@ pub struct DeviceSpec {
     pub level: i32,
     pub active: bool,
     pub unlock_at_sec: f64,
+    #[serde(default = "default_neg_one_i32")]
+    pub unlock_wave_idx: i32,
+    #[serde(default)]
+    pub unlock_rel_sec: f64,
     pub init_cd: f64,
     pub value: f64,
     pub duration: f64,
+    #[serde(default = "default_one_f64")]
+    pub init_hp_ratio: f64,
     pub is_card: bool,
     pub initial_cnt: i32,
 }
@@ -569,6 +600,9 @@ pub struct EnemySpec {
     pub death_spawn_consume_on_attack: bool,
     pub carnival_disables_stealth: bool,
     pub carnival_disables_dr: bool,
+    pub p1_immobile: bool,
+    pub ember_hits: i32,
+    pub ember_duration_sec: f64,
     pub self_destruct_on_attack: bool,
     pub is_soul_vortex: bool,
     pub soul_absorb_max: i32,
@@ -603,6 +637,12 @@ pub struct EnemySpec {
     pub enemy_stop_to_reload: bool,
     pub yin_yang: i32,
     pub block_same_yinyang_only: bool,
+    pub has_black_fog: bool,
+    pub black_fog_radius: f64,
+    pub black_fog_aspd: f64,
+    pub black_fog_dmg_res: f64,
+    pub barrier_refresh_cd: f64,
+    pub barrier_aspd_bonus: f64,
     pub death_spawn_spec_idx: Option<usize>,
     pub not_count_in_total: bool,
     pub elemental_type: ElemType,
@@ -766,6 +806,9 @@ impl EnemySpec {
             death_spawn_consume_on_attack: jb(v, "death_spawn_consume_on_attack", false),
             carnival_disables_stealth: jb(v, "carnival_disables_stealth", false),
             carnival_disables_dr: jb(v, "carnival_disables_dr", false),
+            p1_immobile: jb(v, "p1_immobile", false),
+            ember_hits: ji(v, "ember_hits", 0),
+            ember_duration_sec: jf(v, "ember_duration_sec", 0.0),
             self_destruct_on_attack: jb(v, "self_destruct_on_attack", false),
             is_soul_vortex: jb(v, "is_soul_vortex", false),
             soul_absorb_max: ji(v, "soul_absorb_max", 0),
@@ -800,6 +843,12 @@ impl EnemySpec {
             enemy_stop_to_reload: jb(v, "enemy_stop_to_reload", false),
             yin_yang: ji(v, "yin_yang", -1),
             block_same_yinyang_only: jb(v, "block_same_yinyang_only", false),
+            has_black_fog: jb(v, "has_black_fog", false),
+            black_fog_radius: jf(v, "black_fog_radius", 1.8),
+            black_fog_aspd: jf(v, "black_fog_aspd", -50.0),
+            black_fog_dmg_res: jf(v, "black_fog_dmg_res", 0.5),
+            barrier_refresh_cd: jf(v, "barrier_refresh_cd", 0.0),
+            barrier_aspd_bonus: jf(v, "barrier_aspd_bonus", 0.0),
             death_spawn_spec_idx: v.get("death_spawn_spec_idx").and_then(Value::as_u64).map(|x| x as usize),
             not_count_in_total: jb(v, "not_count_in_total", false),
             elemental_type: ElemType::from_str_opt(v.get("elemental_type").and_then(Value::as_str)),
@@ -895,6 +944,8 @@ pub struct StageData {
     pub steam_pink_ep: f64,
     pub steam_pink_enemy_dmg_scale: f64,
     pub carnival_env: bool,
+    pub fountain_env: bool,
+    pub audio_phases: Vec<(i32, f64)>,
     pub fate_env: bool,
     pub fate_init_score: f64,
     pub fate_total_score: f64,
@@ -911,6 +962,10 @@ pub struct StageData {
     pub farm_init_polluted: Vec<(i32, i32)>,
     pub dynamic_max_cost_init: f64,
     pub dynamic_max_cost_ceil: f64,
+    pub night_map_env: bool,
+    pub magic_circuit_env: bool,
+    pub magic_circuit_out_sp_ratio: f64,
+    pub magic_circuit_in_sp_ratio: f64,
     pub mcreep_route_idx: Option<usize>,
     pub tiles: Vec<TileCellSpec>,
     pub routes: Vec<RouteSpec>,
@@ -970,6 +1025,19 @@ impl StageData {
             steam_pink_ep: jf(&v, "steam_pink_ep", 350.0),
             steam_pink_enemy_dmg_scale: jf(&v, "steam_pink_enemy_dmg_scale", 1.5),
             carnival_env: jb(&v, "carnival_env", false),
+            fountain_env: jb(&v, "fountain_env", false),
+            audio_phases: v
+                .get("audio_phases")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|it| {
+                            let a = it.as_array()?;
+                            Some((a.first()?.as_f64()? as i32, a.get(1)?.as_f64()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             fate_env: jb(&v, "fate_env", false),
             fate_init_score: jf(&v, "fate_init_score", 0.0),
             fate_total_score: jf(&v, "fate_total_score", 200.0),
@@ -997,6 +1065,10 @@ impl StageData {
                 .unwrap_or_default(),
             dynamic_max_cost_init: jf(&v, "dynamic_max_cost_init", 0.0),
             dynamic_max_cost_ceil: jf(&v, "dynamic_max_cost_ceil", 0.0),
+            night_map_env: jb(&v, "night_map_env", false),
+            magic_circuit_env: jb(&v, "magic_circuit_env", false),
+            magic_circuit_out_sp_ratio: jf(&v, "magic_circuit_out_sp_ratio", -0.5),
+            magic_circuit_in_sp_ratio: jf(&v, "magic_circuit_in_sp_ratio", 0.5),
             mcreep_route_idx: v.get("mcreep_route_idx").and_then(Value::as_u64).map(|x| x as usize),
             tiles,
             routes,
@@ -1517,6 +1589,10 @@ pub struct AllySpec {
     pub skill_dodge_phys_only: bool,
     pub skill_splash_radius: f64,
     pub skill_evolve_cast_cnt: i32,
+    pub skill_death_explode_scale: f64,
+    pub skill_death_explode_radius: f64,
+    pub skill_end_freeze_shatter_scale: f64,
+    pub on_skill_kill_sp: f64,
     pub range_ally_def_flat: f64,
     pub skill_range_ally_def_pct: f64,
     pub range_ally_res_flat: f64,
@@ -1543,6 +1619,15 @@ pub struct AllySpec {
     pub skill_dmg_threshold_mult: f64,
     pub talent_reflect_atk_scale: f64,
     pub talent_reflect_is_physical: bool,
+    pub talent_reflect_is_true: bool,
+    pub talent_low_hp_arts_scale: f64,
+    pub skill_low_hp_arts_mult: f64,
+    pub talent_low_hp_enemy_atk_pct: f64,
+    pub talent_atk_scale_base: f64,
+    pub talent_atk_scale_crowd: f64,
+    pub talent_atk_scale_crowd_cnt: i32,
+    pub merchant_cc_negate_dp: f64,
+    pub merchant_cc_counter_stun: f64,
     pub skill_reflect_atk_scale: f64,
     pub skill_reflect_is_physical: bool,
     pub skill_reflect_uses_def: bool,
@@ -1865,6 +1950,10 @@ impl AllySpec {
             skill_dodge_phys_only: jb(v, "skill_dodge_phys_only", false),
             skill_splash_radius: jf(v, "skill_splash_radius", 0.0),
             skill_evolve_cast_cnt: ji(v, "skill_evolve_cast_cnt", 0),
+            skill_death_explode_scale: jf(v, "skill_death_explode_scale", 0.0),
+            skill_death_explode_radius: jf(v, "skill_death_explode_radius", 1.7),
+            skill_end_freeze_shatter_scale: jf(v, "skill_end_freeze_shatter_scale", 0.0),
+            on_skill_kill_sp: jf(v, "on_skill_kill_sp", 0.0),
             range_ally_def_flat: jf(v, "range_ally_def_flat", 0.0),
             skill_range_ally_def_pct: jf(v, "skill_range_ally_def_pct", 0.0),
             range_ally_res_flat: jf(v, "range_ally_res_flat", 0.0),
@@ -1891,6 +1980,15 @@ impl AllySpec {
             skill_dmg_threshold_mult: jf(v, "skill_dmg_threshold_mult", 1.0),
             talent_reflect_atk_scale: jf(v, "talent_reflect_atk_scale", 0.0),
             talent_reflect_is_physical: jb(v, "talent_reflect_is_physical", false),
+            talent_reflect_is_true: jb(v, "talent_reflect_is_true", false),
+            talent_low_hp_arts_scale: jf(v, "talent_low_hp_arts_scale", 0.0),
+            skill_low_hp_arts_mult: jf(v, "skill_low_hp_arts_mult", 1.0),
+            talent_low_hp_enemy_atk_pct: jf(v, "talent_low_hp_enemy_atk_pct", 0.0),
+            talent_atk_scale_base: jf(v, "talent_atk_scale_base", 1.0),
+            talent_atk_scale_crowd: jf(v, "talent_atk_scale_crowd", 1.0),
+            talent_atk_scale_crowd_cnt: ji(v, "talent_atk_scale_crowd_cnt", 3),
+            merchant_cc_negate_dp: jf(v, "merchant_cc_negate_dp", 0.0),
+            merchant_cc_counter_stun: jf(v, "merchant_cc_counter_stun", 0.0),
             skill_reflect_atk_scale: jf(v, "skill_reflect_atk_scale", 0.0),
             skill_reflect_is_physical: jb(v, "skill_reflect_is_physical", false),
             skill_reflect_uses_def: jb(v, "skill_reflect_uses_def", false),

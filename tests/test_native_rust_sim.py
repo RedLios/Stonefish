@@ -1326,7 +1326,8 @@ def test_v5_multi_token_retreat_and_operator_kit_fixes(
     assert u_sk2.base_atk >= 450.0, "Skadi Alter T2 must apply +9% ATK boost"
 
     u_pen = _mk("char_4065_judge#S3", melee=True)
-    assert u_pen.talent_reflect_atk_scale >= 0.50, "Penance T2 barrier Arts reflect must not be blocked"
+    assert u_pen.barrier_thorns_atk_scale >= 0.50, "Penance T2 barrier Arts reflect must be active on barrier"
+    assert u_pen.talent_reflect_atk_scale == 0.0, "Penance T2 must not double-reflect via talent_reflect_atk_scale"
 
     u_ami = _mk("char_002_amiya#S2")
     assert u_ami.on_attack_sp >= 3.0 and u_ami.on_kill_sp >= 10.0
@@ -2229,6 +2230,487 @@ def test_g8_operators_and_enemies_parity(stage_repo, api_svc) -> None:
     assert r_dark_nat.unkilled_damage_progress > 0.3
     assert r_dark_py.unkilled_damage_progress > 0.3
     assert r_dark_nat.duration_sec > r_lit_nat.duration_sec + 8.0
+
+
+def test_g9_gimmicks_bosses_and_operators_parity(stage_repo: StageRepository, api_svc: StonefishApiService) -> None:
+    """Wave g9 offline unit + Python<->Rust parity tests using cached stages only."""
+    from src.sim.battle_sim import _build_ally_unit, _compute_route_cum_dist, simulate_stage_battle
+    from src.sim.battle_sim_models import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        StageRuneModifiers,
+    )
+    from src.sim.gimmick_audit import audit_stage_gimmicks
+    from src.sim.stage import StageEnemyEntry, StagePredefinedDevice
+
+    # 1) Stultifera Navis (act17side_08): trap_061_creep registered, solid warnings cleared
+    st17_8 = stage_repo.load_stage("act17side_08")
+    lvl17_8 = stage_repo.load_level_json_for_stage(st17_8.stage_id)
+    ga17_8 = audit_stage_gimmicks(st17_8, lvl17_8)
+    assert "trap_061_creep" not in ga17_8.unsupported_devices
+
+    # 2) Near Light (act13side_08): night_map_default & trap_049_candle cleared
+    st13_8 = stage_repo.load_stage("act13side_08")
+    lvl13_8 = stage_repo.load_level_json_for_stage(st13_8.stage_id)
+    ga13_8 = audit_stage_gimmicks(st13_8, lvl13_8)
+    assert "night_map_default" not in ga13_8.unsupported_runes
+    assert "trap_049_candle" not in ga13_8.unsupported_devices
+
+    # 3) Lingering Echoes (act18side_08): Flux devices/tiles/globalBuff cleared + SP parity
+    st18_8 = stage_repo.load_stage("act18side_08")
+    lvl18_8 = stage_repo.load_level_json_for_stage(st18_8.stage_id)
+    ga18_8 = audit_stage_gimmicks(st18_8, lvl18_8)
+    assert "character_in_magiccircuit_env" not in ga18_8.unsupported_runes
+    assert "trap_062_magicstart" not in ga18_8.unsupported_devices
+    assert "trap_063_magicturn" not in ga18_8.unsupported_devices
+    assert "tile_magic_circle_h" not in ga18_8.unsupported_tiles
+
+    # 4) Dossoles (act12side_08): canoe & tide controller
+    st12_8 = stage_repo.load_stage("act12side_08")
+    lvl12_8 = stage_repo.load_level_json_for_stage(st12_8.stage_id)
+    ga12_8 = audit_stage_gimmicks(st12_8, lvl12_8)
+    assert "trap_040_canoe" not in ga12_8.unsupported_devices
+
+    # 5) Who is Real (act16d5_08): tile_yinyang_switch cleared
+    st16_8 = stage_repo.load_stage("act16d5_08")
+    lvl16_8 = stage_repo.load_level_json_for_stage(st16_8.stage_id)
+    ga16_8 = audit_stage_gimmicks(st16_8, lvl16_8)
+    assert "tile_yinyang_switch" not in ga16_8.unsupported_tiles
+
+    # 6) Ch.15 PRTS (main_15-16): mpweak & mpprts_enemy_born cleared
+    st15_16 = stage_repo.load_stage("main_15-16")
+    lvl15_16 = stage_repo.load_level_json_for_stage(st15_16.stage_id)
+    ga15_16 = audit_stage_gimmicks(st15_16, lvl15_16)
+    assert "trap_227_mpweak" not in ga15_16.unsupported_devices
+    assert "tile_mpprts_enemy_born" not in ga15_16.unsupported_tiles
+    assert all("enemy_10072_mpprhd" not in x for x in ga15_16.unsupported_enemies)
+
+    # 7) Core operator parsing checks
+    st = stage_repo.load_stage("main_01-07")
+    melee = [(c.row, c.col) for r in st.tile_grid for c in r if c.buildable_type in ("MELEE", "ALL")]
+    ranged = [(c.row, c.col) for r in st.tile_grid for c in r if c.buildable_type in ("RANGED", "ALL")]
+    r0, c0 = melee[0]
+    hr0, hc0 = ranged[0]
+
+    # SilverAsh S3 must NOT treat self -70% DEF as enemy DEF shred!
+    sa_u = _build_ally_unit(0, create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_172_svrash#S3"), r0, c0, 0), st, None)
+    assert sa_u.skill_def_shred_pct == pytest.approx(0.0)
+
+    # Mlynar S3 has T1 ATK scale (1.13/1.18) and T2 True reflect
+    ml_u = _build_ally_unit(0, create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_4064_mlynar#S3"), r0, c0, 0), st, None)
+    assert ml_u.talent_atk_scale_base == pytest.approx(1.13, abs=0.05)
+    assert ml_u.talent_atk_scale_crowd >= ml_u.talent_atk_scale_base
+    assert ml_u.talent_reflect_is_true is True
+    assert ml_u.talent_reflect_atk_scale > 0.1
+
+    # Penance S3 must NOT double-reflect via talent_reflect_atk_scale
+    pn_u = _build_ally_unit(0, create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_4065_judge#S3"), r0, c0, 0), st, None)
+    assert pn_u.barrier_thorns_atk_scale > 0.4
+    assert pn_u.talent_reflect_atk_scale == pytest.approx(0.0)
+
+    # Mizuki S1 has T1 bonus Arts + S1 talent_scale=3.0 + T2 low-HP enemy ATK bonus
+    mz_u = _build_ally_unit(0, create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_437_mizuki#S1"), r0, c0, 0), st, None)
+    assert mz_u.talent_low_hp_arts_scale == pytest.approx(0.5)
+    assert mz_u.skill_low_hp_arts_mult == pytest.approx(3.0)
+    assert mz_u.talent_low_hp_enemy_atk_pct > 0.05
+
+    # Lee S3 has CC negate DP & counter-stun
+    le_u = _build_ally_unit(0, create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_322_lmlee#S3"), r0, c0, 0), st, None)
+    assert le_u.merchant_cc_negate_dp > 0.0
+    assert le_u.merchant_cc_counter_stun == pytest.approx(3.0)
+
+    # 8) Synthetic Flux beam SP rate parity (Python <-> Rust)
+    steps_f = (
+        SimRouteStep(col=float(st.tiles.cols - 1), row=float(r0), wait_sec=0.0),
+        SimRouteStep(col=float(st.tiles.cols - 1), row=float(r0), wait_sec=60.0),
+    )
+    rt_f = SimRoute(motion_mode="WALK", steps=steps_f, cum_dist_from_end=_compute_route_cum_dist(steps_f))
+    e_dummy = StageEnemyEntry(enemy_id="test_dummy", name="dummy", max_hp=50000.0, atk=1.0, defense=0.0, move_speed=0.01)
+    sched_f = StageBattleSchedule(
+        routes={0: rt_f},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=e_dummy, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+        runes=StageRuneModifiers(magic_circuit_env=True, magic_circuit_out_sp_ratio=-0.5, magic_circuit_in_sp_ratio=0.5),
+    )
+    st_flux = st.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(device_id="trap_062_magicstart", row=hr0, col=0, direction=0, hidden=False)
+            ]
+        }
+    )
+    h_in = create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_350_surtr#S3"), hr0, hc0, 0)
+    r_f_py = simulate_stage_battle(st_flux, [h_in], _schedule=sched_f, dt=0.20, use_native=False)
+    r_f_rs = simulate_stage_battle(st_flux, [h_in], _schedule=sched_f, dt=0.20, use_native=True)
+    assert r_f_py.cleared == r_f_rs.cleared
+    assert abs(r_f_py.duration_sec - r_f_rs.duration_sec) <= 2.0
+
+    # 9) Surtr S3 HP drain ramp Python <-> Rust parity
+    steps_s = (
+        SimRouteStep(col=float(c0), row=float(r0), wait_sec=0.0),
+        SimRouteStep(col=float(st.tiles.cols - 1), row=float(r0), wait_sec=0.0),
+    )
+    rt_s = SimRoute(motion_mode="WALK", steps=steps_s, cum_dist_from_end=_compute_route_cum_dist(steps_s))
+    e_s = StageEnemyEntry(enemy_id="test_tank", name="tank", max_hp=200000.0, atk=10.0, defense=0.0, move_speed=0.05)
+    sched_s = StageBattleSchedule(
+        routes={0: rt_s},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=e_s, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+    )
+    h_surtr = create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_350_surtr#S3"), r0, c0, 0)
+    r_su_py = simulate_stage_battle(st, [h_surtr], _schedule=sched_s, dt=0.20, use_native=False)
+    r_su_rs = simulate_stage_battle(st, [h_surtr], _schedule=sched_s, dt=0.20, use_native=True)
+    py_down = next((ev.time_sec for ev in r_su_py.events if ev.kind == "ALLY_DOWN"), 0.0)
+    rs_down = next((ev.time_sec for ev in r_su_rs.events if ev.kind == "ALLY_DOWN"), 0.0)
+    assert py_down > 18.0
+    assert rs_down > 18.0
+    assert abs(py_down - rs_down) <= 2.5
+
+    # 10) Emperor's Blade (WD-EX-3) & Mudrock (TW-S-1) skill parsing
+    st_wd = stage_repo.load_stage("act18d0_ex03")
+    st_tw = stage_repo.load_stage("act11d0_s01")
+    for e_it in st_wd.enemies.entries:
+        if e_it.enemy_id == "enemy_1520_empgrd":
+            assert e_it.has_black_fog is True
+            assert "blackringp1" not in e_it.unhandled_skills
+    for e_it in st_tw.enemies.entries:
+        if e_it.enemy_id == "enemy_1511_mdrock":
+            assert e_it.barrier_refresh_cd > 10.0
+            assert e_it.barrier_hp >= 5000.0
+            assert "refreshshield" not in e_it.unhandled_skills
+
+
+def test_g10_pathfinding_crates_tide_blizzard_sandstorm_and_ops_parity(stage_repo, api_svc) -> None:
+    """Verify g10 fixes with strict Python <-> Rust parity."""
+    from src.ml.active_learner import create_manual_placement_hint
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        StageRuneModifiers,
+        _build_ally_unit,
+        _compute_route_cum_dist,
+        _parse_stage_runes,
+        simulate_stage_battle,
+    )
+    from src.sim.native_bridge import (
+        SUPPORTED_DEVICE_IDS,
+        compile_full_action_episode_json,
+        compile_stage_native,
+    )
+    from src.operators.loadout import LoadoutSimilarityEngine
+    from src.sim.stage import StageEnemyEntry, StagePredefinedDevice, _find_ground_path
+    import json
+    import stonefish_sim as _native
+
+    repo = stage_repo
+    eng = LoadoutSimilarityEngine.from_artifacts()
+
+    # 1) SSOT device registrations
+    for dev_id in ("trap_042_tidectrl", "trap_032_mound", "trap_036_storm", "trap_034_machst"):
+        assert dev_id in SUPPORTED_DEVICE_IDS
+
+    # 2) Passable wall <-> stairs elevation pathfinding (act23side_01)
+    st23 = repo.load_stage("act23side_01")
+    # Direct path from (1, 1) road to (1, 2) passable_wall MUST detour via tile_stairs, NOT step straight across!
+    p23 = _find_ground_path(st23.tile_grid, (1, 1), (2, 1))
+    assert len(p23) > 3, f"expected stairs detour on act23side_01, got {p23}"
+    has_stair = any(st23.tile_grid[r][c].tile_key == "tile_stairs" for (c, r) in p23)
+    assert has_stair, f"route must use tile_stairs: {p23}"
+    lvl23 = repo.load_level_json_for_stage("act23side_01")
+    compiled23, _, _ = compile_stage_native(st23, level_json=lvl23, use_cache=False)
+    assert compiled23.rows == len(st23.tile_grid)
+
+    # 3) Player-placed crate retreat via full-action script (WR-EX-6 style)
+    st_wr = repo.load_stage("act16d5_ex06")
+    lvl_wr = repo.load_level_json_for_stage("act16d5_ex06")
+    c_wr, sched_wr, runes_wr = compile_stage_native(st_wr, level_json=lvl_wr, use_cache=False)
+    rec_wr = {
+        "stage_id": "act16d5_ex06",
+        "challenge_mode": False,
+        "squad": [{"char_id": "char_148_nearl", "skill_slot": 1, "level": 90, "elite": 2}],
+        "actions": [
+            {"kind": "deploy", "unit_id": "trap_001_crate", "is_trap": True, "row": 5, "col": 3, "direction": 0},
+            {"kind": "retreat", "unit_id": "trap_001_crate", "is_trap": True, "row": 5, "col": 3, "direction": 0, "pre_delay_sec": 5.0},
+            {"kind": "deploy", "unit_id": "char_148_nearl", "row": 5, "col": 9, "direction": 2},
+        ],
+    }
+    ep_wr, _ = compile_full_action_episode_json(
+        st_wr, rec_wr, eng=eng, schedule=sched_wr, runes=runes_wr, dt=0.2
+    )
+    ep_obj = __import__("json").loads(ep_wr)
+    assert any(a["kind"] == "retreat" and a["row"] == 5 and a["col"] == 3 for a in ep_obj["script_actions"])
+    res_wr = _native.run_episode(c_wr, ep_wr, False)
+    assert res_wr.total_enemies > 0
+
+    # 4) trap_042_tidectrl finite High Tide window + sea_drown[enemy] (act12side_s04)
+    st12 = repo.load_stage("act12side_s04")
+    lvl12 = repo.load_level_json_for_stage("act12side_s04")
+    _, sched12, runes12 = compile_stage_native(st12, level_json=lvl12, use_cache=False)
+    tide_steps = (
+        SimRouteStep(col=2.0, row=4.0, wait_sec=0.0),
+        SimRouteStep(col=2.0, row=4.0, wait_sec=40.0),
+    )
+    tide_rt = SimRoute(motion_mode="WALK", steps=tide_steps, cum_dist_from_end=_compute_route_cum_dist(tide_steps))
+    e_td = StageEnemyEntry(enemy_id="test_tide", name="tide_dummy", max_hp=2000.0, atk=10.0, defense=0.0, move_speed=0.1)
+    sched_td = StageBattleSchedule(
+        routes={0: tide_rt},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=e_td, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+        predef_unlock_times={"trap_042_tidectrl#1": 0.0},
+    )
+    st_td = st12.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(
+                    device_id="trap_042_tidectrl",
+                    alias="trap_042_tidectrl#1",
+                    row=0,
+                    col=0,
+                    direction=0,
+                    level=2,
+                    hidden=True,
+                    blackboard={"duration": 15.0, "sea_drown[ally].value": 80.0},
+                )
+            ]
+        }
+    )
+    r_td_py = simulate_stage_battle(st_td, [], _schedule=sched_td, dt=0.2, use_native=False)
+    r_td_rs = simulate_stage_battle(st_td, [], _schedule=sched_td, dt=0.2, use_native=True)
+    # 100 DPS * 15s = 1500 dmg (leaves enemy alive, NOT killing via infinite tide, and NOT 0 dmg!)
+    assert r_td_py.cleared == r_td_rs.cleared
+    assert r_td_py.enemies_killed == r_td_rs.enemies_killed
+
+    # 5) trap_050_blizzard finite duration (act14side_06 must NOT time out at 7200s!)
+    st14 = repo.load_stage("act14side_06")
+    lvl14 = repo.load_level_json_for_stage("act14side_06")
+    c14, sched14, runes14 = compile_stage_native(st14, level_json=lvl14, use_cache=False)
+    rec14 = {
+        "stage_id": "act14side_06",
+        "challenge_mode": False,
+        "squad": [
+            {"char_id": "char_1045_svash2", "skill_slot": 3, "level": 60, "elite": 2},
+            {"char_id": "char_1046_sbell2", "skill_slot": 2, "level": 60, "elite": 2},
+            {"char_id": "char_474_glady", "skill_slot": 1, "level": 60, "elite": 2},
+        ],
+        "actions": [
+            {"kind": "deploy", "unit_id": "char_1045_svash2", "row": 1, "col": 9, "direction": 2},
+            {"kind": "deploy", "unit_id": "char_1046_sbell2", "row": 3, "col": 5, "direction": 1},
+            {"kind": "deploy", "unit_id": "char_474_glady", "row": 1, "col": 6, "direction": 2},
+        ],
+    }
+    ep14, _ = compile_full_action_episode_json(
+        st14, rec14, eng=eng, schedule=sched14, runes=runes14, dt=0.1
+    )
+    res14 = _native.run_episode(c14, ep14, False)
+    assert res14.duration_sec < 1000.0, f"act14side_06 still timed out at {res14.duration_sec}s"
+
+    # 6) trap_032_mound + trap_036_storm shelter & pathing (act17d0_01)
+    st17 = repo.load_stage("act17d0_01")
+    lvl17 = repo.load_level_json_for_stage("act17d0_01")
+    c17, sched17, runes17 = compile_stage_native(st17, level_json=lvl17, use_cache=False)
+    rec17 = {
+        "stage_id": "act17d0_01",
+        "challenge_mode": False,
+        "squad": [
+            {"char_id": "char_264_f12yin", "skill_slot": 2, "level": 90, "elite": 2},
+            {"char_id": "char_140_whitew", "skill_slot": 2, "level": 90, "elite": 2},
+        ],
+        "actions": [
+            {"kind": "deploy", "unit_id": "char_264_f12yin", "row": 4, "col": 4, "direction": 0},
+            {"kind": "deploy", "unit_id": "char_140_whitew", "row": 4, "col": 3, "direction": 0},
+        ],
+    }
+    ep17, _ = compile_full_action_episode_json(
+        st17, rec17, eng=eng, schedule=sched17, runes=runes17, dt=0.1
+    )
+    res17 = _native.run_episode(c17, ep17, False)
+    assert res17.enemies_killed > 7, f"expected mounds to protect act17d0_01 lane, got {res17.enemies_killed}/{res17.total_enemies}"
+
+    # 7) night_map_default_new recognized as night_map_env
+    rm = _parse_stage_runes({"globalBuffs": [{"prefabKey": "night_map_default_new", "blackboard": []}]})
+    assert rm.night_map_env is True
+    assert "night_map_default_new" not in rm.unhandled_runes
+
+    # 8) Operator kit checks: Reed Alter S3, Gnosis S3, Chongyue S3
+    st0 = repo.load_stage("main_01-07")
+    melee = [(c.row, c.col) for r in st0.tile_grid for c in r if c.buildable_type in ("MELEE", "ALL")]
+    ranged = [(c.row, c.col) for r in st0.tile_grid for c in r if c.buildable_type in ("RANGED", "ALL")]
+    r0, c0 = melee[0]
+    hr0, hc0 = ranged[0]
+
+    r2_u = _build_ally_unit(0, create_manual_placement_hint(st0, api_svc._resolve_loadout_spec("char_1020_reed2#S3"), hr0, hc0, 0), st0, None)
+    assert r2_u.skill_death_explode_scale >= 1.3
+    assert r2_u.skill_death_explode_radius >= 1.5
+    assert r2_u.skill_enemy_dot_dps > 0.0
+
+    gn_u = _build_ally_unit(0, create_manual_placement_hint(st0, api_svc._resolve_loadout_spec("char_206_gnosis#S3"), hr0, hc0, 0), st0, None)
+    assert gn_u.active_atk == pytest.approx(gn_u.base_atk, rel=0.05)
+    assert gn_u.active_bat < gn_u.base_bat * 0.55
+    assert gn_u.skill_end_freeze_shatter_scale >= 5.5
+
+    cy_u = _build_ally_unit(0, create_manual_placement_hint(st0, api_svc._resolve_loadout_spec("char_2024_chyue#S3"), r0, c0, 0), st0, None)
+    assert cy_u.talent_crit_mult >= 1.17
+    assert cy_u.on_skill_kill_sp >= 3.0
+    assert cy_u.skill_evolve_cast_cnt == 5
+
+
+def test_g11_predef_units_wave_unlock_sleep_ember_carnival_fountain_audio_parity(stage_repo, api_svc):
+    """Wave g11 parity tests:
+    1) Pre-deployed characterInsts + trap_024_npcsld Shieldguard blocking (main_08-09)
+    2) Wave-relative ACTIVATE_PREDEFINED unlock timing (act12side_05)
+    3) Mannequin lifetime decay inside Camera Zone & Burdenbeast/Sleep2Wake dormancy
+    4) Dublinn duskls_2 non-stealth & 5-hit ember kill without reviving
+    5) Carnival boss enemy_1560_cnvlap Phase-1 immobility
+    6) act48side trap_279_pirene fountain basin healing & fragrance aura
+    7) act29side trap_134_condtr + env_008_act29side_audio_type_switcher buffs
+    """
+    import json
+    import stonefish_sim as _native
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        _compute_route_cum_dist,
+        _parse_stage_runes,
+        simulate_stage_battle,
+    )
+    from src.sim.native_bridge import compile_full_action_episode_json, compile_stage_native
+    from src.sim.stage import StageEnemyEntry, StagePredefinedDevice
+    from src.ml.active_learner import create_manual_placement_hint
+    from src.operators.loadout import LoadoutSimilarityEngine
+
+    repo = stage_repo
+    eng = LoadoutSimilarityEngine.from_artifacts()
+
+    # 1) main_08-09 pre-deployed Rosmontis + 4x trap_024_npcsld Shieldguards
+    st_m8 = repo.load_stage("main_08-09")
+    lvl_m8 = repo.load_level_json_for_stage("main_08-09")
+    assert any(pu.pre_deployed and pu.char_id == "char_391_rosmon" for pu in st_m8.predefined_units)
+    assert sum(1 for d in st_m8.predefined_devices if d.device_id == "trap_024_npcsld" and not d.hidden) == 4
+    c_m8, sched_m8, runes_m8 = compile_stage_native(st_m8, level_json=lvl_m8, use_cache=False)
+    rec_m8 = {
+        "stage_id": "main_08-09",
+        "challenge_mode": False,
+        "squad": [{"char_id": "char_148_nearl", "skill_slot": 1, "level": 60, "elite": 2}],
+        "actions": [{"kind": "deploy", "unit_id": "char_148_nearl", "row": 6, "col": 5, "direction": 0}],
+    }
+    ep_m8, _ = compile_full_action_episode_json(st_m8, rec_m8, eng=eng, schedule=sched_m8, runes=runes_m8, dt=0.2)
+    ep_m8_d = json.loads(ep_m8)
+    assert any(a["char_id"] == "char_391_rosmon" and a["pre_deployed"] and not a["uses_deploy_limit"] for a in ep_m8_d["allies"])
+    assert sum(1 for a in ep_m8_d["allies"] if a["label"] == "방패병" and a["pre_deployed"] and not a["uses_deploy_limit"]) == 4
+    res_m8 = _native.run_episode(c_m8, ep_m8, True)
+    assert res_m8.enemies_killed >= 5, f"expected Shieldguards+Rosmontis to hold M8-6 early, got {res_m8.enemies_killed}"
+
+    # 2) Wave-relative ACTIVATE_PREDEFINED unlock (act12side_05)
+    st12_05 = repo.load_stage("act12side_05")
+    lvl12_05 = repo.load_level_json_for_stage("act12side_05")
+    _, sched12_05, _ = compile_stage_native(st12_05, level_json=lvl12_05, use_cache=False)
+    assert "trap_042_tidectrl#2" in sched12_05.predef_unlock_wave
+    w_idx_tc, rel_tc = sched12_05.predef_unlock_wave["trap_042_tidectrl#2"]
+    assert w_idx_tc >= 1 and rel_tc >= 0.0
+
+    # Synthetic delayed-wave unlock parity: wave 1 device must NOT fire before wave 1 starts!
+    st0 = repo.load_stage("main_01-07")
+    w_steps = (SimRouteStep(col=2.0, row=4.0, wait_sec=20.0), SimRouteStep(col=2.0, row=4.0, wait_sec=20.0))
+    w_rt = SimRoute(motion_mode="WALK", steps=w_steps, cum_dist_from_end=_compute_route_cum_dist(w_steps))
+    e_w0 = StageEnemyEntry(enemy_id="e_w0", name="w0", max_hp=2000.0, atk=10.0, defense=0.0, move_speed=0.1)
+    sched_w = StageBattleSchedule(
+        routes={0: w_rt},
+        spawns=[
+            SimSpawnEvent(spawn_time=0.0, enemy=e_w0, route_index=0, wave_idx=0, rel_spawn_time=0.0),
+            SimSpawnEvent(spawn_time=5.0, enemy=e_w0, route_index=0, wave_idx=1, rel_spawn_time=0.0),
+        ],
+        waves=(SimWaveSpec(0, 0.0, 0.0, -1.0), SimWaveSpec(1, 0.0, 0.0, -1.0)),
+        predef_unlock_times={"trap_042_tidectrl#w1": 5.0},
+        predef_unlock_wave={"trap_042_tidectrl#w1": (1, 0.0)},
+    )
+    st_w = st0.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(
+                    device_id="trap_042_tidectrl",
+                    alias="trap_042_tidectrl#w1",
+                    row=0,
+                    col=0,
+                    direction=0,
+                    level=2,
+                    hidden=True,
+                    blackboard={"duration": 10.0, "sea_drown[ally].value": 80.0},
+                )
+            ]
+        }
+    )
+    rw_py = simulate_stage_battle(st_w, [], _schedule=sched_w, dt=0.2, use_native=False)
+    rw_rs = simulate_stage_battle(st_w, [], _schedule=sched_w, dt=0.2, use_native=True)
+    assert rw_py.cleared == rw_rs.cleared and rw_py.enemies_killed == rw_rs.enemies_killed
+
+    # 3) Mannequin lifetime decay (act43side enemy_10100_crrol) & Sleep talents (winfrz_2)
+    st43 = repo.load_stage("act43side_06")
+    crrol = next(e for e in st43.enemies.entries if e.enemy_id == "enemy_10100_crrol")
+    assert crrol.hp_recovery_per_sec < -1000.0, f"expected crrol lifetime bleed, got {crrol.hp_recovery_per_sec}"
+    st30 = repo.load_stage("act30side_ex06")
+    winfrz = next(e for e in st30.enemies.entries if e.enemy_id == "enemy_1384_winfrz_2")
+    assert winfrz.dormant_duration_sec >= 200.0
+
+    # 4) Dublinn duskls_2 non-stealth + 5-hit ember kill without reviving (Python <-> Rust parity)
+    st22 = repo.load_stage("act22side_ex08")
+    duskls = next(e for e in st22.enemies.entries if e.enemy_id == "enemy_1288_duskls_2")
+    assert duskls.is_stealth is False
+    assert duskls.has_phase_revive is False
+    assert duskls.ember_hits == 5
+
+    ranged = [(c.row, c.col) for r in st0.tile_grid for c in r if c.buildable_type in ("RANGED", "ALL")]
+    r0, c0 = ranged[0]
+    e_emb = StageEnemyEntry(
+        enemy_id="test_ember",
+        name="ember_dummy",
+        max_hp=500.0,
+        atk=10.0,
+        defense=0.0,
+        move_speed=0.05,
+        ember_hits=5,
+        ember_duration_sec=10.0,
+    )
+    emb_steps = (SimRouteStep(col=float(c0), row=float(r0), wait_sec=30.0), SimRouteStep(col=float(c0), row=float(r0), wait_sec=30.0))
+    emb_rt = SimRoute(motion_mode="WALK", steps=emb_steps, cum_dist_from_end=_compute_route_cum_dist(emb_steps))
+    sched_emb = StageBattleSchedule(routes={0: emb_rt}, spawns=[SimSpawnEvent(spawn_time=0.0, enemy=e_emb, route_index=0, wave_idx=0)], waves=(SimWaveSpec(0),))
+    h_emb = [create_manual_placement_hint(st0, api_svc._resolve_loadout_spec("char_103_angel#S1"), r0, c0, 0)]
+    re_py = simulate_stage_battle(st0, h_emb, _schedule=sched_emb, dt=0.2, use_native=False)
+    re_rs = simulate_stage_battle(st0, h_emb, _schedule=sched_emb, dt=0.2, use_native=True)
+    assert re_py.cleared and re_rs.cleared and re_py.enemies_killed == re_rs.enemies_killed == 1
+
+    # 5) Carnival boss enemy_1560_cnvlap p1_immobile + cnvber_2 carnival_disables_dr
+    st38 = repo.load_stage("act38side_ex08")
+    cnvlap = next(e for e in st38.enemies.entries if e.enemy_id == "enemy_1560_cnvlap")
+    assert cnvlap.p1_immobile is True
+    st38_06 = repo.load_stage("act38side_06")
+    cnvber_list = [e for e in st38_06.enemies.entries if e.enemy_id.startswith("enemy_10039_cnvber")]
+    if cnvber_list:
+        assert cnvber_list[0].carnival_disables_dr is True
+
+    # 6) act48side fountain basin & fragrance rune parsing + parity
+    st48 = repo.load_stage("act48side_08")
+    lvl48 = repo.load_level_json_for_stage("act48side_08")
+    rm48 = _parse_stage_runes(lvl48)
+    assert rm48.fountain_env is True
+    assert any(d.device_id == "trap_279_pirene" for d in st48.predefined_devices)
+
+    # 7) act29side audio switcher & conductor rune parsing
+    lvl29 = repo.load_level_json_for_stage("act29side_ex08")
+    rm29 = _parse_stage_runes(lvl29)
+    assert len(rm29.audio_phases) >= 3
+    assert any(am == 1 for am, _ in rm29.audio_phases)
+    assert any(am == 2 for am, _ in rm29.audio_phases)
+
+
 
 
 

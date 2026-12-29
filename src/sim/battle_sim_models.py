@@ -210,6 +210,7 @@ class StageRuneModifiers:
     enemy_bb_mul: dict[str, dict[str, float]] = field(default_factory=dict)  # enemy_id ("" = all) -> field -> mul
     enemy_replace: dict[str, str] = field(default_factory=dict)  # src_enemy_id -> dst_enemy_id
     enemy_dynamic_abilities: dict[str, tuple[str, ...]] = field(default_factory=dict)  # enemy_id ("" = all) -> ability keys
+    enemy_skill_radius_mul: dict[str, float] = field(default_factory=dict)
     # Wave g6 stage environment modifiers (`env_system_new` / `env_gbuff_new` / `cbuff_max_cost`)
     avalanche_env: bool = False
     avalanche_enemy_dmg: float = 5000.0
@@ -223,6 +224,8 @@ class StageRuneModifiers:
     steam_pink_ep: float = 350.0
     steam_pink_enemy_dmg_scale: float = 1.5
     carnival_env: bool = False
+    fountain_env: bool = False
+    audio_phases: tuple[tuple[int, float], ...] = ()
     fate_env: bool = False
     fate_init_score: float = 0.0
     fate_total_score: float = 200.0
@@ -239,6 +242,14 @@ class StageRuneModifiers:
     farm_init_polluted: tuple[tuple[int, int], ...] = ()
     dynamic_max_cost_init: float = 0.0
     dynamic_max_cost_ceil: float = 0.0
+    # Wave g9 stage environment & tile blackboard rune modifiers
+    night_map_env: bool = False
+    magic_circuit_env: bool = False
+    magic_circuit_out_sp_ratio: float = -0.5
+    magic_circuit_in_sp_ratio: float = 0.5
+    tile_bb_mul: dict[str, dict[str, float]] = field(default_factory=dict)
+    tile_bb_add: dict[str, dict[str, float]] = field(default_factory=dict)
+    tile_bb_assign: dict[str, dict[str, float]] = field(default_factory=dict)
     # Authentic `globalBuffs` (toxic mist `periodic_damage`, DP-on-kill `kill_to_add_cost`)
     global_periodic_true_dps: float = 0.0
     global_kill_dp_gain: float = 0.0
@@ -258,6 +269,7 @@ class StageBattleSchedule:
     waves: tuple[SimWaveSpec, ...] = ()
     runes: StageRuneModifiers = field(default_factory=StageRuneModifiers)
     predef_unlock_times: dict[str, float] = field(default_factory=dict)
+    predef_unlock_wave: dict[str, tuple[int, float]] = field(default_factory=dict)
     branch_spawns: dict[str, list[SimSpawnEvent]] = field(default_factory=dict)
 
 

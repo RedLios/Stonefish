@@ -155,6 +155,9 @@ pub fn find_ground_path_rs(
     let mut walkable = vec![false; n];
     let mut is_hole = vec![false; n];
     let mut is_endpoint = vec![false; n];
+    let mut is_pw = vec![false; n];
+    let mut is_stairs = vec![false; n];
+    let mut has_pw = false;
     for r in 0..rows {
         for c in 0..cols {
             let i = idx(r, c);
@@ -163,89 +166,109 @@ pub fn find_ground_path_rs(
             walkable[i] = ok;
             is_hole[i] = cell.is_hole;
             is_endpoint[i] = cell.is_endpoint;
+            is_pw[i] = cell.is_passable_wall;
+            is_stairs[i] = cell.is_stairs;
+            if cell.is_passable_wall {
+                has_pw = true;
+            }
         }
     }
     walkable[idx(sr, sc)] = true;
     walkable[idx(gr, gc)] = true;
 
-    let mut dist = vec![f64::INFINITY; n];
-    let mut parent = vec![-1_i32; n];
-    let mut pq = BinaryHeap::new();
-    let s_idx = idx(sr, sc);
-    let g_idx = idx(gr, gc);
-    dist[s_idx] = 0.0;
-    pq.push(PathNode { cost: 0.0, r: sr, c: sc });
-
     let ortho = [(1, 0), (-1, 0), (0, 1), (0, -1)];
     let diag = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
     let diag_cost = std::f64::consts::SQRT_2;
+    let s_idx = idx(sr, sc);
+    let g_idx = idx(gr, gc);
 
-    while let Some(PathNode { cost, r, c }) = pq.pop() {
-        let cur = idx(r, c);
-        if cost > dist[cur] + 1e-9 {
-            continue;
-        }
-        if cur == g_idx {
-            break;
-        }
-        for (dr, dc) in ortho {
-            let nr = r + dr;
-            let nc = c + dc;
-            if nr < 0 || nr >= rows || nc < 0 || nc >= cols {
-                continue;
-            }
-            let ni = idx(nr, nc);
-            if !walkable[ni] {
-                continue;
-            }
-            let step_c = 1.0 + if is_hole[ni] { 1000.0 } else { 0.0 };
-            let nd = cost + step_c;
-            if nd + 1e-9 < dist[ni] {
-                dist[ni] = nd;
-                parent[ni] = cur as i32;
-                pq.push(PathNode { cost: nd, r: nr, c: nc });
-            }
-        }
-        for (dr, dc) in diag {
-            let nr = r + dr;
-            let nc = c + dc;
-            if nr < 0 || nr >= rows || nc < 0 || nc >= cols {
-                continue;
-            }
-            let ni = idx(nr, nc);
-            let a1 = idx(r + dr, c);
-            let a2 = idx(r, c + dc);
-            if !walkable[ni]
-                || !walkable[a1]
-                || !walkable[a2]
-                || is_hole[ni]
-                || is_hole[a1]
-                || is_hole[a2]
-                || is_endpoint[a1]
-                || is_endpoint[a2]
-            {
-                continue;
-            }
-            let nd = cost + diag_cost;
-            if nd + 1e-9 < dist[ni] {
-                dist[ni] = nd;
-                parent[ni] = cur as i32;
-                pq.push(PathNode { cost: nd, r: nr, c: nc });
-            }
-        }
-    }
+    let run_dijkstra = |enforce_elev: bool| -> Option<Vec<(i32, i32)>> {
+        let elev_ok = |i0: usize, i1: usize| -> bool {
+            !enforce_elev || is_pw[i0] == is_pw[i1] || is_stairs[i0] || is_stairs[i1]
+        };
+        let mut dist = vec![f64::INFINITY; n];
+        let mut parent = vec![-1_i32; n];
+        let mut pq = BinaryHeap::new();
+        dist[s_idx] = 0.0;
+        pq.push(PathNode { cost: 0.0, r: sr, c: sc });
 
-    if !dist[g_idx].is_finite() {
-        return None;
+        while let Some(PathNode { cost, r, c }) = pq.pop() {
+            let cur = idx(r, c);
+            if cost > dist[cur] + 1e-9 {
+                continue;
+            }
+            if cur == g_idx {
+                break;
+            }
+            for (dr, dc) in ortho {
+                let nr = r + dr;
+                let nc = c + dc;
+                if nr < 0 || nr >= rows || nc < 0 || nc >= cols {
+                    continue;
+                }
+                let ni = idx(nr, nc);
+                if !walkable[ni] || !elev_ok(cur, ni) {
+                    continue;
+                }
+                let step_c = 1.0 + if is_hole[ni] { 1000.0 } else { 0.0 };
+                let nd = cost + step_c;
+                if nd + 1e-9 < dist[ni] {
+                    dist[ni] = nd;
+                    parent[ni] = cur as i32;
+                    pq.push(PathNode { cost: nd, r: nr, c: nc });
+                }
+            }
+            for (dr, dc) in diag {
+                let nr = r + dr;
+                let nc = c + dc;
+                if nr < 0 || nr >= rows || nc < 0 || nc >= cols {
+                    continue;
+                }
+                let ni = idx(nr, nc);
+                let a1 = idx(r + dr, c);
+                let a2 = idx(r, c + dc);
+                if !walkable[ni]
+                    || !walkable[a1]
+                    || !walkable[a2]
+                    || is_hole[ni]
+                    || is_hole[a1]
+                    || is_hole[a2]
+                    || is_endpoint[a1]
+                    || is_endpoint[a2]
+                    || !elev_ok(cur, a1)
+                    || !elev_ok(cur, a2)
+                    || !elev_ok(a1, ni)
+                    || !elev_ok(a2, ni)
+                {
+                    continue;
+                }
+                let nd = cost + diag_cost;
+                if nd + 1e-9 < dist[ni] {
+                    dist[ni] = nd;
+                    parent[ni] = cur as i32;
+                    pq.push(PathNode { cost: nd, r: nr, c: nc });
+                }
+            }
+        }
+
+        if !dist[g_idx].is_finite() {
+            return None;
+        }
+        let mut rev = Vec::new();
+        let mut cur = g_idx as i32;
+        while cur >= 0 {
+            let r = cur / cols;
+            let c = cur % cols;
+            rev.push((c, r));
+            cur = parent[cur as usize];
+        }
+        rev.reverse();
+        Some(rev)
+    };
+
+    if has_pw {
+        run_dijkstra(true).or_else(|| run_dijkstra(false))
+    } else {
+        run_dijkstra(false)
     }
-    let mut rev = Vec::new();
-    let mut cur = g_idx as i32;
-    while cur >= 0 {
-        let r = cur / cols;
-        let c = cur % cols;
-        rev.push((c, r));
-        cur = parent[cur as usize];
-    }
-    rev.reverse();
-    Some(rev)
 }
