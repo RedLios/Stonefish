@@ -183,8 +183,38 @@ def _parse_stage_runes(
     e_sk_cd_mul: dict[str, float] = {}
     e_sk_init_cd_mul: dict[str, float] = {}
     e_boom_mul = 1.0
+    e_bb_add: dict[str, dict[str, float]] = {}
+    e_bb_mul: dict[str, dict[str, float]] = {}
     e_replace: dict[str, str] = {}
     e_dyn_ab: dict[str, list[str]] = {}
+    avalanche_env = False
+    avalanche_enemy_dmg = 5000.0
+    avalanche_char_dmg_fail = 5000.0
+    avalanche_char_dmg_ok = 750.0
+    avalanche_stun_sec = 10.0
+    avalanche_char_sp = 3.0
+    steam_env = False
+    steam_ally_dmg_res = 0.75
+    steam_pink_ally_dps = 0.0
+    steam_pink_ep = 350.0
+    steam_pink_enemy_dmg_scale = 1.5
+    carnival_env = False
+    fate_env = False
+    fate_init_score = 0.0
+    fate_total_score = 200.0
+    fate_duration = 35.0
+    fate_respawn_mult = 0.1
+    fate_sp_bonus = 100.0
+    fate_cost_delta = -99.0
+    sleep_env = False
+    enemy_cancelable_def_buff = 0.0
+    main16_env = False
+    farm_pollute_env = False
+    farm_regen_hps = 50.0
+    farm_blight_dps = 20.0
+    farm_init_polluted: list[tuple[int, int]] = []
+    dyn_max_cost_init = 0.0
+    dyn_max_cost_ceil = 0.0
     enabled_hg: set[str] = set()
     disabled_hg: set[str] = set()
     predef_overrides: dict[str, bool] = {}
@@ -233,14 +263,14 @@ def _parse_stage_runes(
         elif key in ("global_initial_cost_add", "cbuff_initial_cost"):
             init_cost_add += bb_num.get("value", bb_num.get("cost", 0.0))
         elif key == "cbuff_max_cost":
-            # Static max-cost cap (e.g. CC/challenge runes); skip Ch12 dynamic expanding cap (`max_cost_ceil > max_cost`)
-            # until Norport civilian/spy verification mechanics are modeled so 21+ DP ops aren't permanently locked out.
+            # Static max-cost cap (e.g. CC/challenge runes) or Ch.12 dynamic expanding cap (`max_cost_ceil > max_cost`).
             mc_v = bb_num.get("max_cost") or bb_num.get("value") or 0.0
             mc_ceil = bb_num.get("max_cost_ceil") or 0.0
             if mc_v > 0.0 and not (mc_ceil > mc_v):
                 max_cost_ov = mc_v
-            elif mc_ceil > mc_v:
-                _record_unhandled("cbuff_max_cost(dynamic)")
+            elif mc_ceil > mc_v and mc_v > 0.0:
+                dyn_max_cost_init = mc_v
+                dyn_max_cost_ceil = mc_ceil
         elif key in ("global_placable_char_num_add", "gbuff_placable_char_num"):
             placable_delta += int(round(bb_num.get("value", 0.0)))
         elif key == "global_forbid_location":
@@ -305,14 +335,138 @@ def _parse_stage_runes(
             sc = bb_num.get("scale", bb_num.get("value", 1.0))
             if sc > 0.1:
                 e_rng[target_eid] = e_rng.get(target_eid, 1.0) * sc
-        elif key in ("enemy_talent_blackb_mul", "enemy_skill_blackb_mul"):
-            matched_boom = False
+        elif key in ("enemy_talent_blackb_mul", "enemy_skill_blackb_mul", "enemy_talent_blackb_add"):
+            is_add = key == "enemy_talent_blackb_add"
+            matched_bb = False
+            e_targets = [x.strip() for x in target_eid.split("|") if x.strip()] if target_eid else [""]
             for bk, bv in bb_num.items():
-                if "boom" in bk and "atk_scale" in bk and bv > 0.1:
+                if bk in ("enemy", "rune_alias", "skill"):
+                    continue
+                if (not is_add) and "boom" in bk and "atk_scale" in bk and bv > 0.1:
                     e_boom_mul *= bv
-                    matched_boom = True
-            if not matched_boom:
+                    matched_bb = True
+                    continue
+                norm_f = ""
+                if "damage_resistance" in bk:
+                    norm_f = "damage_reduction"
+                elif "ep_damage_ratio" in bk:
+                    norm_f = "ep_damage_ratio"
+                elif "drown.damage" in bk:
+                    norm_f = "drown_dps"
+                elif "heal_scale" in bk:
+                    norm_f = "heal_scale"
+                elif "atk_scale" in bk:
+                    norm_f = "skill_atk_scale"
+                elif "move_speed" in bk:
+                    norm_f = "move_speed"
+                elif "magic_resistance" in bk:
+                    norm_f = "magic_resistance"
+                elif bk.endswith(".def") or bk == "def":
+                    norm_f = "defense"
+                elif "range_radius" in bk:
+                    norm_f = "range_radius"
+                elif "shield" in bk or "dynamic" in bk:
+                    norm_f = "barrier_hp"
+                elif "cooldown" in bk:
+                    norm_f = "cooldown"
+                elif "duration" in bk:
+                    norm_f = "duration"
+                elif "stun" in bk:
+                    norm_f = "stun"
+                elif "deathrattle.cnt" in bk or "deadspawn.cnt" in bk:
+                    norm_f = "death_spawn_count"
+                elif "summon.cnt" in bk:
+                    norm_f = "summon_count"
+                elif bk == "dist" or bk.endswith(".dist"):
+                    norm_f = "blink_dist"
+                elif "polluted_damage" in bk:
+                    norm_f = "ep_damage_ratio"
+                if norm_f:
+                    matched_bb = True
+                    store = e_bb_add if is_add else e_bb_mul
+                    for one_eid in e_targets:
+                        bkt = store.setdefault(one_eid, {})
+                        bkt[norm_f] = (bkt.get(norm_f, 0.0) + bv) if is_add else (bkt.get(norm_f, 1.0) * bv)
+            if not matched_bb:
                 _record_unhandled(key)
+        elif key == "env_system_new":
+            env_k = bb_str.get("key", "").strip()
+            if env_k == "env_037_act46side":
+                avalanche_env = True
+                avalanche_enemy_dmg = max(0.0, bb_num.get("enemy_avalanche_damage", 5000.0))
+                avalanche_char_dmg_fail = max(0.0, bb_num.get("char_avalanche_damage_fail", 5000.0))
+                avalanche_char_dmg_ok = max(0.0, bb_num.get("char_avalanche_damage_success", 750.0))
+                avalanche_stun_sec = max(0.0, bb_num.get("stun", 10.0))
+                avalanche_char_sp = max(0.0, bb_num.get("char_sp", 3.0))
+            elif env_k == "env_007_act27side":
+                steam_env = True
+                steam_ally_dmg_res = min(0.90, max(0.0, bb_num.get("damage_resistance", 0.75)))
+                steam_pink_ally_dps = max(0.0, bb_num.get("ally_damage", 250.0) / 5.0)
+                steam_pink_ep = max(0.0, bb_num.get("ep_damage", 350.0))
+                steam_pink_enemy_dmg_scale = max(1.0, bb_num.get("damage_scale", 1.5))
+            elif env_k == "env_020_act38side":
+                carnival_env = True
+            elif env_k == "env_act44side_level_ctrl":
+                fate_env = True
+                fate_init_score = max(0.0, bb_num.get("init_score", 0.0))
+                fate_total_score = max(50.0, bb_num.get("total_score", 200.0))
+                fate_duration = max(5.0, bb_num.get("duration", 35.0))
+                fate_respawn_mult = max(0.05, 1.0 + bb_num.get("respawn_dec_racio", -0.9))
+                fate_sp_bonus = max(0.0, bb_num.get("sp", 100.0))
+                fate_cost_delta = bb_num.get("cost", -99.0)
+            elif env_k == "env_act42side_level_ctrl":
+                sleep_env = True
+            elif env_k == "env_v066_mainline16_ctrl":
+                main16_env = True
+            elif env_k == "env_010_act31side_pollute":
+                farm_pollute_env = True
+                farm_regen_hps = max(0.0, bb_num.get("hp_recovery_per_sec", 50.0))
+                farm_blight_dps = max(0.0, bb_num.get("basic_damage", 20.0))
+                raw_init_p = bb_str.get("init_pollut_value", "").strip()
+                if raw_init_p:
+                    for part_p in re.split(r"[|;]", raw_init_p):
+                        part_p = part_p.strip()
+                        if not part_p or ":" not in part_p:
+                            continue
+                        coord_s, val_s = part_p.split(":", 1)
+                        try:
+                            if float(val_s) > 0.0 and "," in coord_s:
+                                rp_s, cp_s = coord_s.split(",", 1)
+                                pr_raw = int(float(rp_s.strip()))
+                                pc_raw = int(float(cp_s.strip()))
+                                top_pr = (map_rows - 1 - pr_raw) if map_rows > 0 else pr_raw
+                                farm_init_polluted.append((top_pr, pc_raw))
+                        except (TypeError, ValueError):
+                            pass
+            elif env_k in ("env_005_mainline12_sightSystem", "env_v060_mainline15_prtsCtrl"):
+                pass
+            else:
+                _record_unhandled(f"env_system_new({env_k})" if env_k else key)
+        elif key in ("env_gbuff_new", "env_gbuff_new_with_verify"):
+            gb_k = bb_str.get("key", "").strip()
+            if gb_k == "defense_buff_add_if_cancelable_buff[enemy]":
+                enemy_cancelable_def_buff = max(enemy_cancelable_def_buff, bb_num.get("def", 100.0) or 100.0)
+            elif gb_k in ("mainline16_enemy_target_free", "cooperate_get_branch", "act44side_enemy_fall_down_grade", "common_char_melee_built"):
+                pass
+            elif gb_k == "act45side_enemy_global_buff":
+                bucket = e_add.setdefault(target_eid, {})
+                if bb_num.get("attack_speed", 0.0) != 0.0:
+                    bucket["attack_speed"] = bucket.get("attack_speed", 0.0) + bb_num["attack_speed"]
+                if bb_num.get("move_speed", 0.0) != 0.0:
+                    bucket["move_speed"] = bucket.get("move_speed", 0.0) + bb_num["move_speed"]
+            elif gb_k == "act45side_ally_global_buff":
+                pass
+            else:
+                # Generic stat-modifier env_gbuff_new handling
+                matched_gb = False
+                for attr in ("max_hp", "atk", "def", "magic_resistance", "move_speed", "attack_speed"):
+                    if attr in bb_num and bb_num[attr] != 0.0:
+                        if "enemy" in gb_k:
+                            bkt = e_add.setdefault(target_eid, {}) if abs(bb_num[attr]) > 2.5 else e_mul.setdefault(target_eid, {})
+                            bkt[attr] = (bkt.get(attr, 0.0) + bb_num[attr]) if abs(bb_num[attr]) > 2.5 else (bkt.get(attr, 1.0) * (1.0 + bb_num[attr]))
+                            matched_gb = True
+                if not matched_gb:
+                    _record_unhandled(f"{key}({gb_k})" if gb_k else key, force_soft=key == "env_gbuff_new_with_verify")
         elif key == "level_hidden_group_enable":
             hg_k = bb_str.get("key", "").strip()
             if hg_k:
@@ -390,6 +544,8 @@ def _parse_stage_runes(
         elif pk == "kill_to_add_cost":
             g_kill_dp += max(1.0, gbb.get("cost", 2.0))
             disable_nat_dp = True
+        elif pk in ("act27sisde_enemy_global_buff", "mainline12_sightManager"):
+            pass
         elif pk:
             _record_unhandled(pk)
 
@@ -432,8 +588,38 @@ def _parse_stage_runes(
         enemy_skill_cd_mul=e_sk_cd_mul,
         enemy_skill_init_cd_mul=e_sk_init_cd_mul,
         enemy_boom_mul=e_boom_mul,
+        enemy_bb_add=e_bb_add,
+        enemy_bb_mul=e_bb_mul,
         enemy_replace=e_replace,
         enemy_dynamic_abilities={k: tuple(dict.fromkeys(v)) for k, v in e_dyn_ab.items()},
+        avalanche_env=avalanche_env,
+        avalanche_enemy_dmg=avalanche_enemy_dmg,
+        avalanche_char_dmg_fail=avalanche_char_dmg_fail,
+        avalanche_char_dmg_ok=avalanche_char_dmg_ok,
+        avalanche_stun_sec=avalanche_stun_sec,
+        avalanche_char_sp=avalanche_char_sp,
+        steam_env=steam_env,
+        steam_ally_dmg_res=steam_ally_dmg_res,
+        steam_pink_ally_dps=steam_pink_ally_dps,
+        steam_pink_ep=steam_pink_ep,
+        steam_pink_enemy_dmg_scale=steam_pink_enemy_dmg_scale,
+        carnival_env=carnival_env,
+        fate_env=fate_env,
+        fate_init_score=fate_init_score,
+        fate_total_score=fate_total_score,
+        fate_duration=fate_duration,
+        fate_respawn_mult=fate_respawn_mult,
+        fate_sp_bonus=fate_sp_bonus,
+        fate_cost_delta=fate_cost_delta,
+        sleep_env=sleep_env,
+        enemy_cancelable_def_buff=enemy_cancelable_def_buff,
+        main16_env=main16_env,
+        farm_pollute_env=farm_pollute_env,
+        farm_regen_hps=farm_regen_hps,
+        farm_blight_dps=farm_blight_dps,
+        farm_init_polluted=tuple(dict.fromkeys(farm_init_polluted)),
+        dynamic_max_cost_init=dyn_max_cost_init,
+        dynamic_max_cost_ceil=dyn_max_cost_ceil,
         global_periodic_true_dps=g_toxic_dps,
         global_kill_dp_gain=g_kill_dp,
         disable_natural_dp=disable_nat_dp,
@@ -456,6 +642,8 @@ def _apply_runes_to_enemy_spec(spec: StageEnemyEntry, runes: StageRuneModifiers)
             or runes.enemy_skill_cd_mul
             or runes.enemy_skill_init_cd_mul
             or runes.enemy_dynamic_abilities
+            or runes.enemy_bb_add
+            or runes.enemy_bb_mul
         )
         and runes.enemy_boom_mul == 1.0
     ):
@@ -540,6 +728,38 @@ def _apply_runes_to_enemy_spec(spec: StageEnemyEntry, runes: StageRuneModifiers)
                 "normal": tuple(v * runes.enemy_boom_mul for v in aura.normal),
                 "strong": tuple(v * runes.enemy_boom_mul for v in aura.strong),
             })
+    # Apply generalized blackboard add/mul modifiers
+    for scope_key in ("", spec.enemy_id):
+        bb_adds = runes.enemy_bb_add.get(scope_key)
+        if bb_adds:
+            for fk, dv in bb_adds.items():
+                if fk == "damage_reduction":
+                    updates["damage_reduction"] = min(0.95, max(0.0, float(updates.get("damage_reduction", spec.damage_reduction)) + dv))
+                elif fk == "ep_damage_ratio":
+                    updates["ep_damage_ratio"] = max(0.0, float(updates.get("ep_damage_ratio", spec.ep_damage_ratio)) + dv)
+                elif fk == "death_spawn_count":
+                    updates["death_spawn_count"] = min(4, max(0, int(round(float(updates.get("death_spawn_count", spec.death_spawn_count)) + dv))))
+                elif fk == "summon_count":
+                    updates["summon_count"] = min(6, max(0, int(round(float(updates.get("summon_count", spec.summon_count)) + dv))))
+                elif fk in ("defense", "magic_resistance", "move_speed", "range_radius", "barrier_hp", "drown_dps"):
+                    updates[fk] = max(0.0, float(updates.get(fk, getattr(spec, fk))) + dv)
+        bb_muls = runes.enemy_bb_mul.get(scope_key)
+        if bb_muls:
+            for fk, mv in bb_muls.items():
+                if fk == "skill_atk_scale":
+                    for sf in ("power_skill_atk_scale", "aoe_skill_atk_scale", "death_boom_atk_scale"):
+                        cur = float(updates.get(sf, getattr(spec, sf)))
+                        if cur > 0.0:
+                            updates[sf] = max(0.0, cur * mv)
+                elif fk == "cooldown":
+                    for cdf in ("aoe_skill_cooldown", "power_skill_cooldown", "dot_skill_cooldown", "blink_cooldown"):
+                        cur = float(updates.get(cdf, getattr(spec, cdf)))
+                        if cur > 0.0:
+                            updates[cdf] = max(0.5, cur * mv)
+                elif fk in ("ep_damage_ratio", "drown_dps", "heal_scale", "move_speed", "range_radius", "barrier_hp", "blink_dist"):
+                    cur = float(updates.get(fk, getattr(spec, fk)))
+                    if cur > 0.0:
+                        updates[fk] = max(0.0, cur * mv)
     return spec.model_copy(update=updates) if updates else spec
 
 
@@ -866,7 +1086,7 @@ def extract_battle_schedule(
                         if rel_frag_t + act_pre > frag_end_rel:
                             frag_end_rel = rel_frag_t + act_pre
                         continue
-                    if act.get("isUnharmfulAndAlwaysCountAsKilled"):
+                    if act.get("isUnharmfulAndAlwaysCountAsKilled") and str(act.get("key") or "") != "enemy_1313_wdfmr":
                         continue
                     hg_act = str(act.get("hiddenGroup") or "").strip()
                     if hg_act and (hg_act in runes.disabled_hidden_groups or hg_act not in runes.enabled_hidden_groups):
@@ -1401,6 +1621,11 @@ class _AllyUnit:
     shift_global_weightless: bool = False  # Global -1 enemy weight during skill (Angelina S3)
     tile_force_bonus: int = 0  # +1 Force on `tile_bigforce`
     shift_race_force_bonus: int = 0  # +1 Force vs Infected Creatures (Snowsant T1)
+    is_global_skill_range: bool = False
+    skill_splash_scale: float = 1.0
+    skill_taunt_delta: int = 0
+    skill_ignore_dodge: bool = False
+    shift_push_other_in_range: bool = False
     # Authentic Ulpianus (and similar) mechanics: on-damaged flat heal, kill stat stacks, Abyssal share, anchor dash S3
     on_damaged_heal_flat: float = 0.0  # Ulpianus T1: 100 HP per hit taken
     on_damaged_heal_low_hp_flat: float = 0.0  # Ulpianus T1 (<50% HP): 160 HP per hit taken
@@ -1533,6 +1758,26 @@ class _EnemyUnit:
     dormant_awake: bool = False
     death_spawn_cnt_left: int = 0
     quicksand_sec: float = 0.0
+    # Wave g6 P0 event/chapter enemy states
+    souls_absorbed: int = 0
+    land_cnt: int = 0
+    land_cd: float = 0.0
+    land_wait_left: float = 0.0
+    is_landed: bool = False
+    elk_charge_cd_left: float = 0.0
+    elk_charge_progress: float = 0.0
+    hole_timer: float = 0.0
+    hole_awake: bool = True
+    def_perm_mult: float = 1.0
+    def_res_stripped: bool = False
+    spy_first_hit_done: bool = False
+    first_hit_boom_done: bool = False
+    civilian_verified: bool = False
+    storm_boost_stacks: int = 0
+    miner_blockers_cnt: int = 0
+    # Wave g7 enemy ammo / reload state
+    ammo_left: int = 0
+    reload_cd: float = 0.0
 
     @property
     def remaining_steps(self) -> float:
@@ -2411,14 +2656,16 @@ def _build_ally_unit(
             a_bat = max(0.25, a_bat / (1.0 + tal_aspd_add / 100.0))
     else:
         active_talents = list(op.talents)
+    from src.operators.loadout import text_has_silence, text_has_stealth_reveal
     kit_txt = (sk.description if sk else "") + " " + " ".join(t.description for t in active_talents) + " " + mod_trait_desc
-    can_sil = ("특수 능력 무효화" in kit_txt) or ("침묵" in kit_txt)
+    can_sil = text_has_silence(kit_txt)
 
     sp_cost = float(sk.sp_cost) if sk is not None else 0.0
     init_sp = float(sk.init_sp) if sk is not None else 0.0
     sp_type = str(sk.sp_type) if sk is not None else "INCREASE_WITH_TIME"
     eff_skill_type = "MANUAL"
     eff_max_charges = 1
+    sk_lv_probe = None
     if sk is not None:
         sk_lv_probe = _lookup_skill_level_data(sk.skill_id, spec.skill_level if spec.skill_level is not None else 10)
         if sk_lv_probe is not None:
@@ -3225,7 +3472,12 @@ def _build_ally_unit(
     sk_dodge_prob = 0.0
     sk_dodge_phys_only = False
     sk_splash_rad = 0.0
+    sk_splash_scale = 1.0
     sk_evolve_cnt = 0
+    is_global_sk_range = False
+    sk_taunt_delta = 0
+    sk_ignore_dodge = False
+    shift_push_other = False
 
     for tal_dot in active_talents:
         td_d = tal_dot.description or ""
@@ -3275,20 +3527,66 @@ def _build_ally_unit(
     if sk is not None:
         sbb = bb_lv_override if bb_lv_override is not None else (sk.blackboard or {})
         sdesc = sk.description or ""
-        if bb_lv_override is not None:
-            # Override shred modifiers from exact skill level blackboard when present
-            if "def" in sbb and float(sbb["def"]) < 0.0 and ("방어력" in sdesc) and ("적" in sdesc or "대상" in sdesc or "목표" in sdesc):
-                dv_s = abs(float(sbb["def"]))
-                if dv_s > 1.0:
-                    sk_def_flat = dv_s
-                else:
-                    sk_def_pct = min(0.85, dv_s)
-            if "magic_resistance" in sbb and float(sbb["magic_resistance"]) < 0.0 and ("마법 저항" in sdesc):
-                rv_s = abs(float(sbb["magic_resistance"]))
-                if rv_s > 1.0:
-                    sk_res_flat = rv_s
-                else:
-                    sk_res_pct = min(0.85, rv_s)
+        # Override / backfill shred modifiers from skill blackboard (fixes M3 Eyja S2 `-25%` RES shred!)
+        if "def" in sbb and float(sbb["def"]) < 0.0 and ("방어력" in sdesc) and ("적" in sdesc or "대상" in sdesc or "목표" in sdesc):
+            dv_s = abs(float(sbb["def"]))
+            if dv_s > 1.0:
+                sk_def_flat = dv_s if bb_lv_override is not None else max(sk_def_flat, dv_s)
+            else:
+                sk_def_pct = min(0.85, dv_s) if bb_lv_override is not None else max(sk_def_pct, min(0.85, dv_s))
+        if "magic_resistance" in sbb and float(sbb["magic_resistance"]) < 0.0 and ("마법 저항" in sdesc):
+            rv_s = abs(float(sbb["magic_resistance"]))
+            if rv_s > 1.0:
+                sk_res_flat = rv_s if bb_lv_override is not None else max(sk_res_flat, rv_s)
+            else:
+                sk_res_pct = min(0.85, rv_s) if bb_lv_override is not None else max(sk_res_pct, min(0.85, rv_s))
+        # Wave g8: Eyjafjalla S2 (`fk` primary vs `atk_scale` half-damage splash)
+        if (not no_skill_forced) and ("fk" in sbb) and ("atk_scale" in sbb):
+            fk_v = float(sbb["fk"])
+            as_v = float(sbb["atk_scale"])
+            if fk_v > as_v and fk_v > 0.0:
+                atk_pct_fk = float(sbb.get("atk", 0.0))
+                a_atk = max(a_atk, round(b_atk * (1.0 + max(-0.5, atk_pct_fk)) * fk_v))
+                sk_splash_rad = max(sk_splash_rad, 1.25)
+                if "절반" in sdesc and as_v > 0.0:
+                    sk_splash_scale = min(1.0, as_v / fk_v)
+        # Wave g8: Togawa Sakiko S1 (`atk_scale` + `atk_scale_2..N` sequential multi-note burst)
+        if (not no_skill_forced) and ("atk_scale_3" in sbb) and ("fk" not in sbb):
+            seq_sum = sum(
+                float(v)
+                for k, v in sbb.items()
+                if (k == "atk_scale" or re.fullmatch(r"atk_scale_\d+", str(k))) and float(v) > 0.0
+            )
+            if seq_sum > 1.0:
+                a_atk = max(a_atk, round(b_atk * (1.0 + max(-0.5, float(sbb.get("atk", 0.0)))) * seq_sum))
+        # Wave g8: Lemuen S2 (`attack@main_atk_scale` & dodge ignore)
+        if (not no_skill_forced) and float(sbb.get("attack@main_atk_scale", 0.0)) > 1.0:
+            a_atk = max(
+                a_atk,
+                round(b_atk * (1.0 + max(-0.5, float(sbb.get("atk", 0.0)))) * float(sbb["attack@main_atk_scale"])),
+            )
+        if (not no_skill_forced) and ("회피를 무시" in sdesc or "회피 무시" in sdesc):
+            sk_ignore_dodge = True
+        # Wave g8: Global-range skills (`rangeId is None` + battlefield-wide description)
+        if (
+            (not no_skill_forced)
+            and sk_lv_probe is not None
+            and sk_lv_probe.get("rangeId") is None
+            and ("전장 전체" in sdesc or "전장에 수배 상태의 적이 존재" in sdesc)
+        ):
+            is_global_sk_range = True
+        # Wave g8: Skill-active self taunt delta (e.g. Lee S3, Bubble S2, Ascalon S3, Lin S2)
+        if (not no_skill_forced) and ("taunt_level" in sbb) and float(sbb["taunt_level"]) != 0.0:
+            if (
+                ("표기" not in sdesc)
+                and ("최대 HP가 가장 높은 아군" not in sdesc)
+                and ("아군에게" not in sdesc)
+                and (
+                    any(k in sdesc for k in ("쉽게 피격", "적의 공격 목표", "피격되지 않"))
+                    or sk.skill_id == "skchr_lmlee_3"
+                )
+            ):
+                sk_taunt_delta = int(round(float(sbb["taunt_level"])))
         if bb_lv_override is not None and float(sbb.get("max_hp", 0.0)) > 0.0:
             mhp_lv = float(sbb["max_hp"])
             sk_hp_bonus += mhp_lv if mhp_lv >= 100.0 else hp * mhp_lv
@@ -3588,6 +3886,8 @@ def _build_ally_unit(
                 and "직선" not in sdesc
             ):
                 shift_mode_val = "PUSH_RADIAL"
+                if "목표 외" in sdesc:
+                    shift_push_other = True
             else:
                 shift_mode_val = "PUSH"
             if "함정 발동" in sdesc:
@@ -3996,11 +4296,7 @@ def _build_ally_unit(
         air_priority=(f["air_priority"] >= 0.5 or f["can_takeoff"] >= 0.5),
         can_stealth_reveal=(
             (f["cap_stealth_reveal"] >= 0.5)
-            or any(
-                ("은신" in (t.description or ""))
-                and any(k in (t.description or "") for k in ("무효화", "해제"))
-                for t in active_talents
-            )
+            or any(text_has_stealth_reveal(t.description or "") for t in active_talents)
         ),
         can_silence=can_sil,
         can_shift=(f["cap_shift"] >= 0.5),
@@ -4016,7 +4312,11 @@ def _build_ally_unit(
         is_trap=False,
         trap_stock=0,
         base_cells=frozenset(hint.base_range_cells or ((hint.row, hint.col),)),
-        skill_cells=frozenset(hint.skill_range_cells or hint.base_range_cells or ((hint.row, hint.col),)),
+        skill_cells=(
+            frozenset((r_g, c_g) for r_g in range(stage.tiles.rows) for c_g in range(stage.tiles.cols))
+            if is_global_sk_range
+            else frozenset(hint.skill_range_cells or hint.base_range_cells or ((hint.row, hint.col),))
+        ),
         is_ammo_skill=is_ammo_sk,
         ammo_max=ammo_max,
         dp_on_hit=1.0 if op.sub_profession_id == "agent" else 0.0,
@@ -4280,6 +4580,11 @@ def _build_ally_unit(
         shift_global_weightless=shift_weightless,
         tile_force_bonus=tile_force_b,
         shift_race_force_bonus=shift_race_fb,
+        is_global_skill_range=is_global_sk_range,
+        skill_splash_scale=sk_splash_scale,
+        skill_taunt_delta=sk_taunt_delta,
+        skill_ignore_dodge=sk_ignore_dodge,
+        shift_push_other_in_range=shift_push_other,
     )
 
 
@@ -4291,7 +4596,11 @@ def _relocate_ally_to_hint(a: _AllyUnit, new_hint: TilePlacementHint, stage: Sta
     tbb = cell.blackboard or {}
     a.hint = new_hint
     a.base_cells = frozenset(new_hint.base_range_cells or ((new_hint.row, new_hint.col),))
-    a.skill_cells = frozenset(new_hint.skill_range_cells or new_hint.base_range_cells or ((new_hint.row, new_hint.col),))
+    a.skill_cells = (
+        frozenset((r_g, c_g) for r_g in range(stage.tiles.rows) for c_g in range(stage.tiles.cols))
+        if a.is_global_skill_range
+        else frozenset(new_hint.skill_range_cells or new_hint.base_range_cells or ((new_hint.row, new_hint.col),))
+    )
     if tk == "tile_defup":
         a.tile_def_mult = 1.0 + float(tbb.get("def", 0.25))
     elif tk in ("tile_corrosion", "tile_corrosion_2", "tile_defbreak"):
@@ -4694,7 +5003,11 @@ def simulate_stage_battle(
     max_lp = max(1, int(runes.global_lifepoint if runes.global_lifepoint is not None else stage.max_life_point))
     life_points = max_lp
     dp = max(0.0, float(stage.initial_cost) + float(runes.global_initial_cost_add))
-    max_dp = float(runes.global_max_cost if runes.global_max_cost is not None else stage.max_cost)
+    max_dp = float(
+        runes.dynamic_max_cost_init
+        if (runes.dynamic_max_cost_ceil > runes.dynamic_max_cost_init > 0.0)
+        else (runes.global_max_cost if runes.global_max_cost is not None else stage.max_cost)
+    )
     dp_rate = (
         0.0
         if runes.disable_natural_dp
@@ -4705,6 +5018,7 @@ def simulate_stage_battle(
     # Initialize battlefield gimmick devices (`predefines.tokenInsts`: Altar, Ballista, Mine, Gramophone, Blizzard, Electric, Crate)
     battle_devices: list[_BattleDevice] = []
     stage_card_stock: dict[str, int] = {}
+    _blizzard_idx = 0
     for pdev in stage.predefined_devices:
         if pdev.is_card:
             if not pdev.hidden and pdev.initial_cnt > 0:
@@ -4713,15 +5027,19 @@ def simulate_stage_battle(
         if pdev.row < 0 or pdev.col < 0:
             continue
         unl_t = float(schedule.predef_unlock_times.get(pdev.alias or pdev.device_id, 0.0))
-        init_cd = (
-            7.0
-            if pdev.device_id == "trap_011_ore"
-            else (
-                3.0
-                if pdev.device_id == "trap_007_ballis"
-                else (5.0 if pdev.device_id in ("trap_050_blizzard", "trap_019_electric") else 0.0)
+        if pdev.device_id == "trap_050_blizzard":
+            init_cd = 15.0 + _blizzard_idx * 10.0
+            _blizzard_idx += 1
+        else:
+            init_cd = (
+                7.0
+                if pdev.device_id == "trap_011_ore"
+                else (
+                    3.0
+                    if pdev.device_id == "trap_007_ballis"
+                    else (5.0 if pdev.device_id == "trap_019_electric" else 0.0)
+                )
             )
-        )
         init_charge = (
             (60.0 if pdev.level >= 3 else (40.0 if pdev.level == 2 else 0.0))
             if pdev.device_id == "trap_058_gunctrl"
@@ -4939,12 +5257,15 @@ def simulate_stage_battle(
             u.max_hp *= 1.0 + hp_p
             u.hp = u.max_hp
     next_deploy_cost_discount = 0.0
+    fate_blessing_left = 0.0
 
     def _effective_deploy_cost(u: _AllyUnit) -> float:
         base_c = u.current_deploy_cost()
         if base_c <= 0.0 or u.is_token or u.is_trap:
             return base_c
         delta = next_deploy_cost_discount
+        if fate_blessing_left > 0.0 and runes.fate_cost_delta < 0.0:
+            delta += float(runes.fate_cost_delta)
         if u.profession:
             for al_d in allies:
                 if (
@@ -5388,9 +5709,20 @@ def simulate_stage_battle(
                 blk_u.blocked_enemy_ids.remove(en_s.eid)
             en_s.blocked_by_uid = -1
         en_s.charge_time = 0.0
+        en_s.elk_charge_progress = 0.0
         en_s.atk_cd = max(en_s.atk_cd, 0.35)
         en_s.shift_source_label = caster.label
         en_s.shift_wall_stun_sec = max(en_s.shift_wall_stun_sec, caster.shift_wall_stun_sec)
+        if en_s.hole_timer > 0.0 and not en_s.hole_awake:
+            en_s.hole_timer = 0.0
+            en_s.hole_awake = True
+        if en_s.spec.stun_after_shift_sec > 0.0 and not en_s.spec.stun_immune:
+            en_s.stun_left = max(en_s.stun_left, en_s.spec.stun_after_shift_sec)
+        if en_s.spec.shift_breaks_shield_def_pct > 0.0:
+            en_s.barrier_hp = 0.0
+            en_s.def_perm_mult = min(en_s.def_perm_mult, max(0.05, 1.0 - en_s.spec.shift_breaks_shield_def_pct))
+        if runes.fate_env:
+            _add_fate_score(10.0)
 
         if caster.shift_mode == "PULL":
             dx_p = float(caster.hint.col) - en_s.col
@@ -5879,6 +6211,11 @@ def simulate_stage_battle(
             dormant_left=float(ent.dormant_duration_sec) if not is_child else 0.0,
             dormant_awake=False,
             death_spawn_cnt_left=int(ent.death_spawn_count),
+            elk_charge_cd_left=8.0 if ent.elk_charge_cd > 0.0 else 0.0,
+            hole_timer=float(ent.hole_disguise_sec),
+            hole_awake=ent.hole_disguise_sec <= 0.0,
+            ammo_left=int(ent.enemy_max_ammo),
+            reload_cd=0.0,
         )
         next_eid += 1
         enemies.append(en_u)
@@ -5951,6 +6288,17 @@ def simulate_stage_battle(
         if en.necrosis_left > 0.0:
             eff_atk *= 0.50  # Necrosis elemental burst: -50% enemy ATK!
         eff_def = max(0.0, float(sp.defense) * def_m + def_flat_add)
+        if runes.enemy_cancelable_def_buff > 0.0 and (
+            en.altar_enhanced
+            or sentinel_alerted
+            or (sp.enrage_hp_ratio > 0.0 and hp_ratio <= sp.enrage_hp_ratio)
+            or en.souls_absorbed > 0
+        ):
+            eff_def += float(runes.enemy_cancelable_def_buff)
+        if en.def_res_stripped:
+            eff_def = 0.0
+        else:
+            eff_def *= max(0.05, en.def_perm_mult)
         if en.shred_left > 0.0:
             eff_def = max(0.0, (eff_def - en.def_shred_flat) * max(0.0, 1.0 - en.def_shred_pct))
         refrac = (
@@ -5964,7 +6312,7 @@ def simulate_stage_battle(
             )
             else 0.0
         )
-        eff_res = float(sp.magic_resistance) * res_m + refrac
+        eff_res = 0.0 if en.def_res_stripped else (float(sp.magic_resistance) * res_m + refrac)
         if en.shred_left > 0.0:
             eff_res = max(0.0, (eff_res - en.res_shred_flat) * max(0.0, 1.0 - en.res_shred_pct))
         if en.frozen_left > 0.0:
@@ -6188,6 +6536,7 @@ def simulate_stage_battle(
             key=lambda i: -(debris_positions[i][0] * gdr + debris_positions[i][1] * gdc),
         )
         occupied: set[tuple[int, int]] = set()
+        traversed: list[tuple[int, int]] = []
         new_pos: list[tuple[int, int]] = list(debris_positions)
         for idx_d in order:
             r_d, c_d = new_pos[idx_d]
@@ -6200,19 +6549,257 @@ def simulate_stage_battle(
                     and (nr_d, nc_d) not in occupied
                 ):
                     r_d, c_d = nr_d, nc_d
+                    if (r_d, c_d) not in traversed:
+                        traversed.append((r_d, c_d))
                 else:
                     break
             new_pos[idx_d] = (r_d, c_d)
             occupied.add((r_d, c_d))
         debris_positions[:] = new_pos
+        if t > 0.0 and traversed:
+            _hit_dr: set[int] = set()
+            for _tr, _tc in traversed:
+                for _ed in enemies:
+                    if _ed.alive and (not _ed.spec.is_untargetable) and (not _ed.invisible) and _ed.revive_invuln <= 0.0 and _ed.eid not in _hit_dr:
+                        if math.hypot(_ed.row - _tr, _ed.col - _tc) <= 0.85:
+                            _hit_dr.add(_ed.eid)
+                            _d_dmg = 750.0 if _ed.spec.enemy_id.startswith("enemy_1543_cstlrs") else 1500.0
+                            _damage_enemy(_ed, _d_dmg, "TRUE")
+                            if not _ed.spec.stun_immune:
+                                _ed.stun_left = max(_ed.stun_left, 3.0)
 
-    has_carnival_env = any(
+    has_carnival_env = bool(runes.carnival_env) or any(
         cell.tile_key in ("tile_cnvfuse", "tile_cnvfuse_fbd")
         for row_cells in grid
         for cell in row_cells
     ) or any(d.device_id == "trap_186_cnvfwks" for d in battle_devices)
+    _fuse_idxs = [
+        int(round(float((cell.blackboard or {}).get("line_inedex", (cell.blackboard or {}).get("line_index", -1.0)))))
+        for row_cells in grid
+        for cell in row_cells
+        if cell.tile_key in ("tile_cnvfuse", "tile_cnvfuse_fbd")
+        and float((cell.blackboard or {}).get("line_inedex", (cell.blackboard or {}).get("line_index", -1.0))) >= 0
+    ]
+    carnival_start_t = max(15.0, min(45.0, (max(_fuse_idxs) + 1) * 2.5)) if _fuse_idxs else 20.0
+    steam_grid: dict[tuple[int, int], int] = {}
+    steam_fountain_cells: set[tuple[int, int]] = set()
+    for _sd in battle_devices:
+        if _sd.device_id == "trap_122_stmpq" and _sd.active:
+            for _dr_s, _dc_s in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+                _nr_s, _nc_s = _sd.row + _dr_s, _sd.col + _dc_s
+                if 0 <= _nr_s < rows and 0 <= _nc_s < cols:
+                    steam_fountain_cells.add((_nr_s, _nc_s))
+                    steam_grid[(_nr_s, _nc_s)] = 1
+
+    def _paint_steam(r_s: int, c_s: int, st_val: int) -> None:
+        if not (0 <= r_s < rows and 0 <= c_s < cols):
+            return
+        if st_val == 2 and (r_s, c_s) in steam_fountain_cells:
+            return
+        prev_st = steam_grid.get((r_s, c_s), 0)
+        steam_grid[(r_s, c_s)] = st_val
+        if st_val == 2 and prev_st not in (1, 2) and runes.steam_env:
+            _b_dmg = float(runes.steam_pink_ally_dps) * 5.0 if runes.steam_pink_ally_dps > 0.0 else 250.0
+            _b_ep = max(0.0, float(runes.steam_pink_ep))
+            for _al_pb in allies:
+                if _al_pb.deployed and (not _al_pb.is_trap) and _al_pb.skill_invuln_left <= 0.0 and _al_pb.devoured_by_eid < 0:
+                    if _al_pb.hint.row == r_s and _al_pb.hint.col == c_s:
+                        _apply_damage_to_ally(_al_pb, _b_dmg, "ARTS", cur_t=t, ep_buildup=_b_ep, ep_type="BURN")
+
+    def _is_in_beacon_zone(r_b: float, c_b: float) -> bool:
+        return any(
+            eb.alive and eb.spec.is_storm_beacon and math.hypot(eb.row - r_b, eb.col - c_b) <= 2.2
+            for eb in enemies
+        )
+
+    def _apply_highland_hit(en_h: _EnemyUnit) -> None:
+        if en_h.spec.is_untargetable or (not en_h.alive) or en_h.revive_invuln > 0.0:
+            return
+        if en_h.spec.highland_hit_dmg > 0.0:
+            _, _hdef, _hres, _, _ = _enemy_eff_stats(en_h)
+            _damage_enemy(en_h, _calc_damage(en_h.spec.highland_hit_dmg, "PHYSICAL", _hdef, _hres), "PHYSICAL")
+        if en_h.spec.highland_hit_strip_def:
+            en_h.def_res_stripped = True
+            en_h.bind_left = max(en_h.bind_left, 5.0)
+
+    _DIR_VECS_G6 = ((0, 1), (1, 0), (0, -1), (-1, 0))
+
+    def _tile_elev(r_e: int, c_e: int) -> int:
+        if 0 <= r_e < rows and 0 <= c_e < cols:
+            cl_e = grid[r_e][c_e]
+            if cl_e.height_type == "HIGHLAND" or cl_e.tile_key in ("tile_wall", "tile_forbidden", "tile_passable_wall", "tile_passable_wall_forbidden"):
+                return 1
+        return 0
+
+    def _ally_yinyang(al_y: _AllyUnit) -> int:
+        if 0 <= al_y.hint.row < rows and 0 <= al_y.hint.col < cols:
+            yy = grid[al_y.hint.row][al_y.hint.col].yin_yang
+            if yy is not None:
+                return int(yy)
+        return -1
+
+    def _trigger_avalanche_lane(r0: int, c0: int, d_av: int) -> None:
+        dr_a, dc_a = _DIR_VECS_G6[d_av % 4]
+        pdr_a, pdc_a = -dc_a, dr_a
+        e_raw = max(1.0, float(runes.avalanche_enemy_dmg))
+        c_fail = max(0.0, float(runes.avalanche_char_dmg_fail))
+        c_ok = max(0.0, float(runes.avalanche_char_dmg_ok))
+        st_s = max(0.0, float(runes.avalanche_stun_sec))
+        c_sp = max(0.0, float(runes.avalanche_char_sp))
+        hit_e: set[int] = set()
+        hit_a: set[int] = set()
+        shelter_step: list[int | None] = [None, None, None]
+        step_k = 0
+        sr_a, sc_a = r0, c0
+        while 0 <= sr_a < rows and 0 <= sc_a < cols:
+            for po_a in (-1, 0, 1):
+                l_idx = po_a + 1
+                if shelter_step[l_idx] is not None and step_k > shelter_step[l_idx]:  # type: ignore[operator]
+                    continue
+                zr_a, zc_a = sr_a + pdr_a * po_a, sc_a + pdc_a * po_a
+                if not (0 <= zr_a < rows and 0 <= zc_a < cols):
+                    continue
+                for _sh_d in battle_devices:
+                    if _sh_d.active and (not _sh_d.triggered) and _sh_d.device_id == "trap_269_xdmac3" and _sh_d.row == zr_a and _sh_d.col == zc_a:
+                        shelter_step[l_idx] = step_k
+                        _sh_d.triggered = True
+                        _sh_d.active = False
+                for _ea in enemies:
+                    if _ea.alive and (not _ea.invisible) and _ea.revive_invuln <= 0.0 and _ea.eid not in hit_e:
+                        if math.hypot(_ea.row - zr_a, _ea.col - zc_a) <= 0.85:
+                            hit_e.add(_ea.eid)
+                            if _ea.spec.avalanche_shelter_behind:
+                                shelter_step[l_idx] = step_k
+                            _damage_enemy(_ea, e_raw, "TRUE")
+                            if (not _ea.spec.stun_immune) and st_s > 0.0:
+                                _ea.stun_left = max(_ea.stun_left, st_s)
+                            if _ea.alive and _ea.spec.mass_level <= 4:
+                                eff_f_av = 3 - _ea.spec.mass_level
+                                if eff_f_av >= -1:
+                                    _spd_av = max(2.2, 4.5 + eff_f_av * 2.0)
+                                    _ea.shift_vx = dc_a * _spd_av
+                                    _ea.shift_vy = dr_a * _spd_av
+                                    _ea.unbalance_left = max(_ea.unbalance_left, 0.8)
+                                    _ea.shift_is_pull = False
+                for _al_a in allies:
+                    if _al_a.deployed and (not _al_a.is_trap) and _al_a.hint.row == zr_a and _al_a.hint.col == zc_a and _al_a.uid not in hit_a:
+                        hit_a.add(_al_a.uid)
+                        on_plat = any(
+                            dp_d.active and dp_d.device_id == "trap_264_xdplat"
+                            and abs(dp_d.row - zr_a) <= 1 and abs(dp_d.col - zc_a) <= 1
+                            for dp_d in battle_devices
+                        )
+                        is_hl = grid[zr_a][zc_a].height_type == "HIGHLAND"
+                        nr_av, nc_av = zr_a + dr_a, zc_a + dc_a
+                        dest_open = (
+                            0 <= nr_av < rows
+                            and 0 <= nc_av < cols
+                            and grid[nr_av][nc_av].tile_key not in ("tile_wall", "tile_forbidden", "tile_hole")
+                            and str(grid[nr_av][nc_av].passable_mask).upper() != "FLY_ONLY"
+                            and not any(
+                                _oa.deployed and (not _oa.is_trap) and _oa.hint.row == nr_av and _oa.hint.col == nc_av
+                                for _oa in allies
+                            )
+                        )
+                        if on_plat or is_hl or dest_open:
+                            _apply_damage_to_ally(_al_a, c_ok, "TRUE", cur_t=t)
+                            if _al_a.hp > 0.0 and c_sp > 0.0 and _al_a.sp_cost > 0.0 and _al_a.skill_left <= 0.0 and not _al_a.infinite_on:
+                                _al_a.sp = min(_al_a.sp_cost * max(1, _al_a.max_charges), _al_a.sp + c_sp)
+                        else:
+                            _apply_damage_to_ally(_al_a, c_fail, "TRUE", cur_t=t)
+                            if _al_a.hp > 0.0 and st_s > 0.0:
+                                _al_a.stun_left = max(_al_a.stun_left, st_s)
+            sr_a += dr_a
+            sc_a += dc_a
+            step_k += 1
+
+    fate_score = float(runes.fate_init_score)
+    fate_next_threshold = max(50.0, float(runes.fate_total_score))
+    debris_push_cds: list[float] = [0.0] * len(debris_positions)
+    toxic_polluted_timers: dict[tuple[int, int], float] = {}
+    avalanche_gauges: list[float] = [0.0] * len(battle_devices)
+    avalanche_cds: list[float] = [0.0] * len(battle_devices)
+    sleep_statue_awoken: list[bool] = [False] * len(battle_devices)
+    miner_spawn_cds: list[float] = [5.0] * len(battle_devices)
+    miners_live: list[dict[str, Any]] = []
+    mcreep_route_obj = None
+    _mc_evs = schedule.branch_spawns.get("mcreep_route") or []
+    if _mc_evs:
+        mcreep_route_obj = schedule.routes.get(_mc_evs[0].route_index)
+    max_dp_ceil = (
+        float(runes.dynamic_max_cost_ceil)
+        if runes.dynamic_max_cost_ceil > runes.dynamic_max_cost_init > 0.0
+        else max_dp
+    )
+    char_limit_bonus = 0
+
+    def _add_fate_score(amt: float) -> None:
+        nonlocal fate_score, fate_next_threshold, fate_blessing_left
+        if (not runes.fate_env) or amt <= 0.0:
+            return
+        fate_score += amt
+        while fate_score >= fate_next_threshold:
+            fate_next_threshold += max(50.0, float(runes.fate_total_score))
+            fate_blessing_left = max(10.0, float(runes.fate_duration))
+            for _fa in allies:
+                if _fa.deployed and (not _fa.is_trap) and _fa.skill_left <= 0.0 and not _fa.infinite_on and _fa.sp_cost > 0.0:
+                    _fa.sp = min(_fa.sp_cost * max(1, _fa.max_charges), _fa.sp + float(runes.fate_sp_bonus))
+                elif (not _fa.deployed) and _fa.cooldown_left > 0.0:
+                    _fa.cooldown_left *= max(0.05, min(1.0, float(runes.fate_respawn_mult)))
+
+    def _trigger_fate_puck(r0: int, c0: int, d_fk: int) -> None:
+        dr_f, dc_f = _DIR_VECS_G6[d_fk % 4]
+        sr_f, sc_f = r0, c0
+        hit_any = False
+        while 0 <= sr_f < rows and 0 <= sc_f < cols:
+            _cl_f = grid[sr_f][sc_f]
+            if _cl_f.tile_key in ("tile_wall", "tile_forbidden") and (sr_f != r0 or sc_f != c0):
+                break
+            for _ef in enemies:
+                if _ef.alive and (not _ef.spec.is_untargetable) and math.hypot(_ef.row - sr_f, _ef.col - sc_f) <= 0.85:
+                    hit_any = True
+                    if _ef.hole_timer > 0.0 and not _ef.hole_awake:
+                        _ef.hole_timer = 0.0
+                        _ef.hole_awake = True
+                    if _ef.spec.stun_after_shift_sec > 0.0 and not _ef.spec.stun_immune:
+                        _ef.stun_left = max(_ef.stun_left, _ef.spec.stun_after_shift_sec)
+                    if _ef.spec.shift_breaks_shield_def_pct > 0.0:
+                        _ef.barrier_hp = 0.0
+                        _ef.def_perm_mult = min(_ef.def_perm_mult, max(0.05, 1.0 - _ef.spec.shift_breaks_shield_def_pct))
+            sr_f += dr_f
+            sc_f += dc_f
+        if hit_any:
+            _add_fate_score(20.0)
     has_camera_dev = any(d.device_id == "trap_247_crfilm" for d in battle_devices)
+    has_terrain_dmg_ctrl = any(d.device_id == "trap_103_ymdgct" for d in battle_devices)
     cleaned_creep_tiles: set[tuple[int, int]] = set()
+    active_creep_tiles: set[tuple[int, int]] = {
+        (r_c, c_c)
+        for r_c in range(rows)
+        for c_c in range(cols)
+        if grid[r_c][c_c].tile_key in ("tile_creep", "tile_creepf") and grid[r_c][c_c].creep_init
+    }
+    _all_creep_tiles: set[tuple[int, int]] = {
+        (r_c, c_c)
+        for r_c in range(rows)
+        for c_c in range(cols)
+        if grid[r_c][c_c].tile_key in ("tile_creep", "tile_creepf")
+    }
+    if _all_creep_tiles and not active_creep_tiles:
+        # Compatibility fallback for synthetic unit-test maps without tile blackboard mode=1
+        active_creep_tiles = set(_all_creep_tiles)
+    _creep_cds = [
+        float(grid[r_c][c_c].creep_spread_cd)
+        for (r_c, c_c) in _all_creep_tiles
+        if grid[r_c][c_c].creep_spread_cd > 0.0
+    ]
+    creep_spread_cd = min(_creep_cds) if _creep_cds else (15.0 if active_creep_tiles else 0.0)
+    creep_spread_timer = creep_spread_cd
+    polluted_farm_tiles: set[tuple[int, int]] = {
+        (r_p, c_p)
+        for (r_p, c_p) in runes.farm_init_polluted
+        if 0 <= r_p < rows and 0 <= c_p < cols
+    }
     waterproof_tiles: set[tuple[int, int]] = set()
     camera_zone_tiles: set[tuple[int, int]] = set()
     broken_woodrd_tiles: set[tuple[int, int]] = {
@@ -6224,12 +6811,7 @@ def simulate_stage_battle(
     }
 
     def _is_active_creep(r_c: int, c_c: int) -> bool:
-        return (
-            0 <= r_c < rows
-            and 0 <= c_c < cols
-            and grid[r_c][c_c].tile_key in ("tile_creep", "tile_creepf")
-            and (r_c, c_c) not in cleaned_creep_tiles
-        )
+        return (r_c, c_c) in active_creep_tiles and (r_c, c_c) not in cleaned_creep_tiles
 
     def _reroute_for_crates() -> None:
         crate_tiles = {
@@ -6736,7 +7318,7 @@ def simulate_stage_battle(
                             break
                         continue
 
-            if u.uses_deploy_limit and _active_deploy_used() >= char_limit:
+            if u.uses_deploy_limit and _active_deploy_used() >= char_limit + char_limit_bonus:
                 if not u.is_token:
                     break
                 continue
@@ -6900,6 +7482,18 @@ def simulate_stage_battle(
                 u.atk_cd = 0.0
                 if (u.hint.row, u.hint.col) in waterproof_tiles and u.tile_aspd_bonus < 0.0:
                     u.tile_aspd_bonus = 0.0
+                if (not u.is_token) and (not u.is_trap):
+                    for _di_ad, _dav_ad in enumerate(battle_devices):
+                        if _dav_ad.active and _dav_ad.device_id == "trap_265_xdice1" and avalanche_cds[_di_ad] <= 0.0:
+                            _dr_ad, _dc_ad = _DIR_VECS_G6[int(_dav_ad.direction) % 4]
+                            _fwd_ad = (u.hint.row - _dav_ad.row) * _dr_ad + (u.hint.col - _dav_ad.col) * _dc_ad
+                            _perp_ad = abs((u.hint.row - _dav_ad.row) * (-_dc_ad) + (u.hint.col - _dav_ad.col) * _dr_ad)
+                            if _fwd_ad >= 0 and _perp_ad <= 1:
+                                avalanche_gauges[_di_ad] += 35.0
+                                if avalanche_gauges[_di_ad] >= 100.0:
+                                    avalanche_gauges[_di_ad] = 0.0
+                                    avalanche_cds[_di_ad] = 15.0
+                                    _trigger_avalanche_lane(_dav_ad.row, _dav_ad.col, int(_dav_ad.direction) % 4)
                 u.blocked_enemy_ids.clear()
                 deploy_counter += 1
                 u.deploy_order = deploy_counter
@@ -7436,7 +8030,28 @@ def simulate_stage_battle(
             eff_raw = raw_atk
             if al.frozen_left > 0.0 and attacker is not None and attacker.spec.frozen_target_atk_mult > 1.0:
                 eff_raw *= float(attacker.spec.frozen_target_atk_mult)
+            if attacker is not None and attacker.spec.is_norport_spy and (not attacker.spy_first_hit_done) and attacker.spec.spy_first_hit_scale > 1.0:
+                eff_raw *= float(attacker.spec.spy_first_hit_scale)
+                attacker.spy_first_hit_done = True
+            if runes.steam_env and attacker is not None:
+                if steam_grid.get(_enemy_tile_rc(attacker), 0) == 2:
+                    eff_raw *= 1.25
             dmg = _calc_damage(eff_raw, dmg_type, eff_def, eff_res)
+            if dmg_type != "TRUE" and attacker is not None:
+                if has_terrain_dmg_ctrl:
+                    _er_e, _ec_e = _enemy_tile_rc(attacker)
+                    _el_e = _tile_elev(_er_e, _ec_e)
+                    _el_a = _tile_elev(al.hint.row, al.hint.col)
+                    if _el_e > _el_a:
+                        dmg *= 1.30
+                    elif _el_e < _el_a:
+                        dmg *= 0.70
+                _eyy = attacker.spec.yin_yang
+                _ayy = _ally_yinyang(al)
+                if _eyy >= 0 and _ayy >= 0:
+                    dmg *= 0.60 if _eyy == _ayy else 1.40
+            if runes.steam_env and (not is_dot_tick) and steam_grid.get((al.hint.row, al.hint.col), 0) == 1:
+                dmg *= 0.65
             # 2.5) Glass shield flat damage threshold negation (e.g., Lin T1 <=200, S3 <=600!)
             if al.talent_dmg_threshold > 0.0 and dmg_type != "TRUE":
                 eff_thresh = al.talent_dmg_threshold * (al.skill_dmg_threshold_mult if sk_on_al else 1.0)
@@ -7968,6 +8583,15 @@ def simulate_stage_battle(
                 a.hp -= a.max_hp * 0.03 * dt
             if a.tile_hazard_dps > 0.0 and a.skill_invuln_left <= 0.0 and a.devoured_by_eid < 0:
                 a.hp -= a.tile_hazard_dps * dt
+            # Wave g7: Here A People Sows (act31side) clean farmland regen vs blight
+            if runes.farm_pollute_env and (not a.is_trap) and a.devoured_by_eid < 0:
+                _fr_a, _fc_a = a.hint.row, a.hint.col
+                if 0 <= _fr_a < rows and 0 <= _fc_a < cols and grid[_fr_a][_fc_a].tile_key in ("tile_ftplant_road", "tile_ftplant_roadf", "tile_ftplant_wall"):
+                    if (_fr_a, _fc_a) in polluted_farm_tiles:
+                        if a.skill_invuln_left <= 0.0:
+                            _apply_damage_to_ally(a, runes.farm_blight_dps * dt, "ARTS", cur_t=t, is_dot_tick=True)
+                    elif not a.cannot_be_healed_by_allies and runes.farm_regen_hps > 0.0:
+                        a.hp = min(a.max_hp, a.hp + runes.farm_regen_hps * dt)
             if runes.global_periodic_true_dps > 0.0 and a.skill_invuln_left <= 0.0 and a.doll_left <= 0.0 and a.devoured_by_eid < 0:
                 a.hp -= runes.global_periodic_true_dps * dt
             if a.tile_volcano_dmg > 0.0 and a.tile_volcano_cd > 0.0 and a.skill_invuln_left <= 0.0:
@@ -8079,7 +8703,17 @@ def simulate_stage_battle(
                     # Duelist Defender trait: SP ONLY recovers while blocking an enemy!
                     if (not a.is_duelist) or bool(a.blocked_enemy_ids):
                         eff_sp_bonus = max(max_sp_aura, prof_sp_aura.get(a.profession, 0.0))
-                        a.sp = min(sp_cap, a.sp + dt * (1.0 + eff_sp_bonus))
+                        _storm_sp_m = 1.0
+                        if not _is_in_beacon_zone(float(a.hint.row), float(a.hint.col)):
+                            if toxic_polluted_timers.get((a.hint.row, a.hint.col), 0.0) > 0.0:
+                                _storm_sp_m = 0.5
+                            for _es_p in live_enemies:
+                                if _es_p.alive and _es_p.spec.storm_aura_dps > 0.0 and _es_p.spec.storm_sp_recover_ratio < 0.0:
+                                    _srad = min(3.0, max(0.8, _es_p.spec.storm_aura_radius) + 0.2 * _es_p.storm_boost_stacks)
+                                    if math.hypot(a.hint.row - _es_p.row, a.hint.col - _es_p.col) <= _srad:
+                                        _storm_sp_m = max(0.1, min(1.0, 1.0 + _es_p.spec.storm_sp_recover_ratio))
+                                        break
+                        a.sp = min(sp_cap, a.sp + dt * (1.0 + eff_sp_bonus) * _storm_sp_m)
                 if a.sp >= a.sp_cost:
                     # Guardian / Hybrid instant charge-heal skills (Saria S1/S2, Shu S1, Nearl S1, Gummy S1):
                     # Fires immediately in Step 4 whenever an ally in `skill_cells` drops below threshold,
@@ -8195,13 +8829,22 @@ def simulate_stage_battle(
                             and _enemy_in_ally_cells(e, a, a.skill_cells)
                             and (not a.ground_only or e.spec.motion != "FLY")
                         ]
+                        _has_supply_sk = (
+                            max_dp < max_dp_ceil
+                            and any(
+                                d_s.active and (not d_s.triggered) and d_s.device_id == "trap_111_wdfarm" and (d_s.row, d_s.col) in a.skill_cells
+                                for d_s in battle_devices
+                            )
+                        )
                         is_def_skill = (
                             (not a.is_ranged)
                             and (a.active_def > a.base_def * 1.15 or a.skill_dmg_reduction > 0.0 or a.skill_undying)
                             and a.active_atk <= a.base_atk * 1.15
                         )
-                        if in_sk_targets:
-                            if timing == "immediate":
+                        if in_sk_targets or _has_supply_sk:
+                            if not in_sk_targets and _has_supply_sk:
+                                should_cast = True
+                            elif timing == "immediate":
                                 should_cast = True
                             elif is_def_skill:
                                 blk_heavy = any(
@@ -8478,6 +9121,7 @@ def simulate_stage_battle(
             dmg_type: str,
             *,
             attacker_ally: _AllyUnit | None = None,
+            ignore_dodge: bool = False,
         ) -> None:
             nonlocal sentinel_alerted, sentinel_alert_atk_pct, sentinel_alert_def_pct
             # 1) Hit-blocking enemy shield stacks (e.g., FrostNova IceShield, Recharging Shield)
@@ -8511,7 +9155,12 @@ def simulate_stage_battle(
             )
             _unblk_evade_off = en.spec.evade_only_unblocked and en.blocked_by_uid >= 0
             _timed_evade_off = en.spec.evade_duration_sec > 0.0 and en.evade_left <= 0.0
-            _evade_active = (not _status_disables_evade) and (not _unblk_evade_off) and (not _timed_evade_off)
+            _evade_active = (
+                (not ignore_dodge)
+                and (not _status_disables_evade)
+                and (not _unblk_evade_off)
+                and (not _timed_evade_off)
+            )
             if dmg_type == "PHYSICAL":
                 if _evade_active:
                     dmg_eff *= float(en.spec.phys_hitrate)
@@ -8520,12 +9169,25 @@ def simulate_stage_battle(
                     dmg_eff *= float(en.spec.arts_hitrate)
             _en_rc_dm = _enemy_tile_rc(en)
             _in_cam_dm = bool(camera_zone_tiles) and (_en_rc_dm in camera_zone_tiles)
+            if dmg_type != "TRUE" and attacker_ally is not None:
+                if has_terrain_dmg_ctrl:
+                    _el_a_d = _tile_elev(attacker_ally.hint.row, attacker_ally.hint.col)
+                    _er_e_d, _ec_e_d = _enemy_tile_rc(en)
+                    _el_e_d = _tile_elev(_er_e_d, _ec_e_d)
+                    if _el_a_d > _el_e_d:
+                        dmg_eff *= 1.30
+                    elif _el_a_d < _el_e_d:
+                        dmg_eff *= 0.70
+                _ayy_d = _ally_yinyang(attacker_ally)
+                _eyy_d = en.spec.yin_yang
+                if _ayy_d >= 0 and _eyy_d >= 0:
+                    dmg_eff *= 0.60 if _ayy_d == _eyy_d else 1.40
             if (
                 dmg_type != "TRUE"
                 and en.spec.damage_reduction > 0.0
                 and en.silenced_left <= 0.0
                 and not (en.spec.dmg_red_only_unblocked and en.blocked_by_uid >= 0)
-                and not (has_carnival_env and t >= 20.0 and en.spec.carnival_disables_dr)
+                and not (has_carnival_env and t >= carnival_start_t and en.spec.carnival_disables_dr)
                 and not (en.spec.camera_zone_disables_dr and _in_cam_dm)
             ):
                 dmg_eff *= max(0.10, 1.0 - float(en.spec.damage_reduction))
@@ -8587,6 +9249,7 @@ def simulate_stage_battle(
                     _hit_b: set[int] = set()
                     while 0 <= _sr_b < rows and 0 <= _sc_b < cols:
                         cleaned_creep_tiles.add((_sr_b, _sc_b))
+                        active_creep_tiles.discard((_sr_b, _sc_b))
                         for _eb in live_enemies:
                             if _eb.alive and (not _eb.invisible) and _eb.revive_invuln <= 0.0 and _eb.eid not in _hit_b:
                                 if math.hypot(_eb.row - _sr_b, _eb.col - _sc_b) <= 0.85:
@@ -8596,24 +9259,22 @@ def simulate_stage_battle(
                                         _eb.stun_left = max(_eb.stun_left, 3.0)
                         _sr_b += _idr
                         _sc_b += _idc
-                elif _idev.device_id in ("trap_267_xdmac1", "trap_268_xdmac2", "trap_269_xdmac3"):
-                    _apdr, _apdc = -_idc, _idr
-                    _sr_a, _sc_a = _ir, _ic
-                    _hit_a: set[int] = set()
-                    while 0 <= _sr_a < rows and 0 <= _sc_a < cols:
-                        for _po_a in (-1, 0, 1):
-                            _zr_a, _zc_a = _sr_a + _apdr * _po_a, _sc_a + _apdc * _po_a
-                            if 0 <= _zr_a < rows and 0 <= _zc_a < cols:
-                                for _ea in live_enemies:
-                                    if _ea.alive and (not _ea.invisible) and _ea.revive_invuln <= 0.0 and _ea.eid not in _hit_a:
-                                        if math.hypot(_ea.row - _zr_a, _ea.col - _zc_a) <= 0.85:
-                                            _hit_a.add(_ea.eid)
-                                            _, _ea_def, _ea_res, _, _ = _enemy_eff_stats(_ea)
-                                            _damage_enemy(_ea, _calc_damage(5000.0, "PHYSICAL", _ea_def, _ea_res), "PHYSICAL")
-                                            if not _ea.spec.stun_immune:
-                                                _ea.stun_left = max(_ea.stun_left, 10.0)
-                        _sr_a += _idr
-                        _sc_a += _idc
+                elif _idev.device_id == "trap_123_stmbot":
+                    for _dr_b in (-1, 0, 1):
+                        for _dc_b in (-1, 0, 1):
+                            _paint_steam(_ir + _dr_b, _ic + _dc_b, 1)
+                elif _idev.device_id == "trap_267_xdmac1":
+                    _trigger_avalanche_lane(_ir, _ic, int(_idev.direction) % 4)
+                elif _idev.device_id == "trap_268_xdmac2":
+                    _idev.triggered = False
+                    _idev.active = True
+                    _idev.duration = 30.0
+                    battle_devices.append(_idev)
+                elif _idev.device_id == "trap_269_xdmac3":
+                    _idev.triggered = False
+                    _idev.active = True
+                    _idev.duration = 9999.0
+                    battle_devices.append(_idev)
             pending_instant_devices.clear()
         if pending_branch_spawns:
             still_pend: list[tuple[float, SimSpawnEvent]] = []
@@ -8817,20 +9478,384 @@ def simulate_stage_battle(
                         _, _nt_def, _nt_res, _, _ = _enemy_eff_stats(_nt)
                         _damage_enemy(_nt, _calc_damage(400.0, "PHYSICAL", _nt_def, _nt_res), "PHYSICAL")
                         dev.cd_left = 1.0
+            elif dev.device_id == "trap_186_cnvfwks" and has_carnival_env and t >= carnival_start_t:
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    dev.cd_left = 10.0
+                    for _efw in live_enemies:
+                        if _efw.alive and (not _efw.invisible) and _efw.revive_invuln <= 0.0 and math.hypot(_efw.row - dev.row, _efw.col - dev.col) <= 1.55:
+                            _, _, _fw_res, _, _ = _enemy_eff_stats(_efw)
+                            _damage_enemy(_efw, _calc_damage(150.0, "ARTS", 0.0, _fw_res), "ARTS")
+                            _ep_b = 75.0 * (1.0 - min(0.95, max(0.0, _efw.spec.ep_resistance / 100.0)))
+                            if _efw.elem_type_active == "BURN" or _efw.elem_gauge <= 0.0:
+                                _efw.elem_type_active = "BURN"
+                                _efw.elem_gauge += _ep_b
+                                if _efw.elem_gauge >= 1000.0:
+                                    _efw.elem_gauge = 0.0
+                                    _efw.burn_res_debuff_left = 10.0
+                                    _apply_enemy_hp_loss(_efw, 1200.0, hits=1.0, is_dot=False)
             elif dev.device_id in ("trap_050_blizzard", "trap_019_electric"):
                 dev.cd_left -= dt
                 if dev.cd_left <= 1e-6:
-                    dev.cd_left = max(4.0, float(dev.blackboard.get("duration", 10.0)))
+                    dev.cd_left = max(15.0, float(dev.blackboard.get("duration", 20.0))) if dev.device_id == "trap_050_blizzard" else max(4.0, float(dev.blackboard.get("duration", 10.0)))
                     for al_b in deployed_allies:
                         if not al_b.is_trap:
                             if dev.device_id == "trap_050_blizzard":
                                 _apply_cold_to_ally(al_b, 4.0)
                             else:
                                 al_b.stun_left = max(al_b.stun_left, 2.0)
+                    if dev.device_id == "trap_050_blizzard":
+                        _wdr, _wdc = _DIR_VECS_G6[int(dev.direction) % 4]
+                        for _eb_bl in live_enemies:
+                            if not _eb_bl.alive or _eb_bl.spec.is_untargetable:
+                                continue
+                            if not _eb_bl.spec.frozen_immune:
+                                if _eb_bl.cold_left > 0.0:
+                                    _eb_bl.frozen_left = max(_eb_bl.frozen_left, 4.0)
+                                    _eb_bl.cold_left = 0.0
+                                else:
+                                    _eb_bl.cold_left = max(_eb_bl.cold_left, 5.0)
+                            if _eb_bl.spec.motion != "FLY":
+                                _er_bl, _ec_bl = _enemy_tile_rc(_eb_bl)
+                                _on_ice_bl = 0 <= _er_bl < rows and 0 <= _ec_bl < cols and grid[_er_bl][_ec_bl].tile_key in ("tile_icestr", "tile_ice", "tile_icetur_lb", "tile_icetur_lt", "tile_icetur_rb", "tile_icetur_rt")
+                                _wf_bl = 2 if (_eb_bl.frozen_left > 0.0 or _on_ice_bl) else 1
+                                _eff_bl = _wf_bl - _eb_bl.spec.mass_level
+                                if _eff_bl >= -1:
+                                    _spd_bl = max(2.0, 4.5 + _eff_bl * 2.0)
+                                    _eb_bl.shift_vx = _wdc * _spd_bl
+                                    _eb_bl.shift_vy = _wdr * _spd_bl
+                                    _eb_bl.unbalance_left = max(_eb_bl.unbalance_left, 0.7)
+                                    _eb_bl.shift_is_pull = False
+
+        # Wave g7: Stultifera Navis dynamic creep spread
+        if creep_spread_cd > 0.0 and active_creep_tiles:
+            creep_spread_timer -= dt
+            if creep_spread_timer <= 1e-6:
+                creep_spread_timer = creep_spread_cd
+                _new_cr: list[tuple[int, int]] = []
+                for _cr_r, _cr_c in active_creep_tiles:
+                    for _dr_c, _dc_c in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        _nr_c, _nc_c = _cr_r + _dr_c, _cr_c + _dc_c
+                        if (
+                            (_nr_c, _nc_c) in _all_creep_tiles
+                            and (_nr_c, _nc_c) not in active_creep_tiles
+                            and (_nr_c, _nc_c) not in cleaned_creep_tiles
+                            and not any(
+                                _al_c.deployed and (not _al_c.is_trap) and (not _al_c.is_ranged) and _al_c.hint.row == _nr_c and _al_c.hint.col == _nc_c
+                                for _al_c in deployed_allies
+                            )
+                        ):
+                            _new_cr.append((_nr_c, _nc_c))
+                active_creep_tiles.update(_new_cr)
+
+        # Wave g6 tick systems (devices + environment)
+        _avalanche_locked = False
+        for _dg_lk in battle_devices:
+            if _dg_lk.active and (not _dg_lk.triggered) and _dg_lk.device_id == "trap_268_xdmac2":
+                _dg_lk.duration -= dt
+                if _dg_lk.duration <= 0.0:
+                    _dg_lk.active = False
+                    _dg_lk.triggered = True
+                else:
+                    _avalanche_locked = True
+        if fate_blessing_left > 0.0:
+            fate_blessing_left = max(0.0, fate_blessing_left - dt)
+        for _di_p in range(len(debris_push_cds)):
+            if debris_push_cds[_di_p] > 0.0:
+                debris_push_cds[_di_p] = max(0.0, debris_push_cds[_di_p] - dt)
+        for _tk_k in list(toxic_polluted_timers.keys()):
+            toxic_polluted_timers[_tk_k] -= dt
+            if toxic_polluted_timers[_tk_k] <= 0.0:
+                del toxic_polluted_timers[_tk_k]
+        for _di_g, _dg in enumerate(battle_devices):
+            if not _dg.active or _dg.triggered:
+                continue
+            if _dg.device_id == "trap_122_stmpq":
+                _dg.cd_left -= dt
+                if _dg.cd_left <= 1e-6:
+                    _dg.cd_left = 10.0
+                    for _dr_f, _dc_f in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+                        _paint_steam(_dg.row + _dr_f, _dg.col + _dc_f, 1)
+            elif _dg.device_id == "trap_252_pckstp":
+                _dg.cd_left -= dt
+                if _dg.cd_left <= 1e-6:
+                    _dg.cd_left = 18.0
+                    _trigger_fate_puck(_dg.row, _dg.col, int(_dg.direction) % 4)
+            elif _dg.device_id == "trap_235_hlnpcm" and not sleep_statue_awoken[_di_g]:
+                if t >= 25.0 or any((not _al_s.is_trap) and abs(_al_s.hint.row - _dg.row) <= 1 and abs(_al_s.hint.col - _dg.col) <= 1 for _al_s in deployed_allies):
+                    sleep_statue_awoken[_di_g] = True
+                    dp = min(max_dp, dp + 5.0)
+                    char_limit_bonus += 1
+            elif _dg.device_id == "trap_237_hlnpcb":
+                _dg.cd_left -= dt
+                if _dg.cd_left <= 1e-6:
+                    _dg.cd_left = 3.0
+                    _h_cands = [
+                        _al_h for _al_h in deployed_allies
+                        if (not _al_h.is_trap) and (not _al_h.cannot_be_healed_by_allies) and _al_h.hp < _al_h.max_hp
+                        and math.hypot(_al_h.hint.row - _dg.row, _al_h.hint.col - _dg.col) <= 2.5
+                    ]
+                    if _h_cands:
+                        _h_cands.sort(key=lambda _x: _x.hp / max(1.0, _x.max_hp))
+                        _h_cands[0].hp = min(_h_cands[0].max_hp, _h_cands[0].hp + 300.0)
+            elif _dg.device_id == "trap_270_spawnp":
+                miner_spawn_cds[_di_g] -= dt
+                if miner_spawn_cds[_di_g] <= 1e-6:
+                    miner_spawn_cds[_di_g] = 15.0
+                    if sum(1 for _mn in miners_live if _mn["alive"] and _mn["tunnel_idx"] == _di_g) < 3:
+                        _ms0 = mcreep_route_obj.steps[0] if (mcreep_route_obj and mcreep_route_obj.steps) else None
+                        miners_live.append({
+                            "tunnel_idx": _di_g,
+                            "route": mcreep_route_obj,
+                            "step_idx": 0,
+                            "col": float(_ms0.col) if _ms0 else float(_dg.col),
+                            "row": float(_ms0.row) if _ms0 else float(_dg.row),
+                            "hp": 3000.0,
+                            "max_hp": 3000.0,
+                            "atk": 500.0,
+                            "def": 150.0,
+                            "atk_cd": 0.0,
+                            "engaged_eid": None,
+                            "alive": True,
+                        })
+            elif _dg.device_id == "trap_271_fowstn":
+                for _al_p in deployed_allies:
+                    if (not _al_p.is_trap) and _al_p.skill_invuln_left <= 0.0 and _al_p.devoured_by_eid < 0 and (abs(_al_p.hint.row - _dg.row) + abs(_al_p.hint.col - _dg.col)) <= 2:
+                        _apply_damage_to_ally(_al_p, 40.0 * dt, "ARTS", cur_t=t, is_dot_tick=True)
+            elif _dg.device_id == "trap_265_xdice1":
+                if _avalanche_locked:
+                    continue
+                if avalanche_cds[_di_g] > 0.0:
+                    avalanche_cds[_di_g] = max(0.0, avalanche_cds[_di_g] - dt)
+                else:
+                    _dr_av, _dc_av = _DIR_VECS_G6[int(_dg.direction) % 4]
+                    _pdr_av, _pdc_av = -_dc_av, _dr_av
+                    _inc_av = 0.0
+                    for _ea_g in live_enemies:
+                        if _ea_g.alive and not _ea_g.spec.is_untargetable:
+                            _fwd = (_ea_g.row - _dg.row) * _dr_av + (_ea_g.col - _dg.col) * _dc_av
+                            _perp = abs((_ea_g.row - _dg.row) * _pdr_av + (_ea_g.col - _dg.col) * _pdc_av)
+                            if _fwd >= -0.5 and _perp <= 1.5:
+                                _inc_av += max(1, _ea_g.spec.mass_level + 1) * 4.0 * dt
+                    if _inc_av > 0.0:
+                        avalanche_gauges[_di_g] += _inc_av
+                        if avalanche_gauges[_di_g] >= 100.0:
+                            avalanche_gauges[_di_g] = 0.0
+                            _bad_d = float((_dg.blackboard or {}).get("bad_duration", 0.0))
+                            avalanche_cds[_di_g] = min(_bad_d, 45.0) if _bad_d > 0.0 else 25.0
+                            _trigger_avalanche_lane(_dg.row, _dg.col, int(_dg.direction) % 4)
+        # Ch.14 Storm pollution + Soul Vortex absorption
+        _storm_pos: list[tuple[float, float, float, float]] = []
+        for _es_g in live_enemies:
+            if _es_g.alive and _es_g.spec.storm_aura_dps > 0.0:
+                _srad_g = min(3.0, max(0.8, _es_g.spec.storm_aura_radius) + 0.2 * _es_g.storm_boost_stacks)
+                _storm_pos.append((_es_g.row, _es_g.col, _srad_g, _es_g.spec.storm_aura_dps))
+                _sr_g, _sc_g = _enemy_tile_rc(_es_g)
+                if 0 <= _sr_g < rows and 0 <= _sc_g < cols:
+                    toxic_polluted_timers[(_sr_g, _sc_g)] = 25.0
+        if _storm_pos or toxic_polluted_timers:
+            for _al_st in deployed_allies:
+                if _al_st.is_trap or _al_st.skill_invuln_left > 0.0 or _al_st.devoured_by_eid >= 0:
+                    continue
+                if _is_in_beacon_zone(float(_al_st.hint.row), float(_al_st.hint.col)):
+                    continue
+                _sdps_al = max(
+                    (_sd for _sr, _sc, _srad, _sd in _storm_pos if math.hypot(_al_st.hint.row - _sr, _al_st.hint.col - _sc) <= _srad),
+                    default=0.0,
+                )
+                if _sdps_al <= 0.0 and toxic_polluted_timers.get((_al_st.hint.row, _al_st.hint.col), 0.0) > 0.0:
+                    _sdps_al = 50.0
+                if _sdps_al > 0.0:
+                    _al_st.hp -= _sdps_al * dt
+        for _ev_g in live_enemies:
+            if not _ev_g.alive or not _ev_g.spec.is_soul_vortex:
+                continue
+            _abs_e = None
+            _abs_core = False
+            for _eo_g in live_enemies:
+                if _eo_g.eid != _ev_g.eid and _eo_g.alive and _eo_g.spec.soul_absorb_max > 0 and _eo_g.souls_absorbed < _eo_g.spec.soul_absorb_max:
+                    if math.hypot(_eo_g.row - _ev_g.row, _eo_g.col - _ev_g.col) <= 1.35:
+                        _abs_e = _eo_g
+                        break
+            if _abs_e is None:
+                for _dc_g in battle_devices:
+                    if _dc_g.active and _dc_g.device_id == "trap_159_lrcore" and math.hypot(_dc_g.row - _ev_g.row, _dc_g.col - _ev_g.col) <= 1.35:
+                        _abs_core = True
+                        break
+            if _abs_e is not None or _abs_core:
+                _ev_g.alive = False
+                _ev_g.hp = 0.0
+                if not _ev_g.spec.not_count_in_total:
+                    killed += 1
+                if _abs_e is not None:
+                    _abs_e.souls_absorbed += 1
+                    if _abs_e.spec.soul_absorb_heal_ratio > 0.0:
+                        _abs_e.hp = min(_abs_e.max_hp, _abs_e.hp + _abs_e.max_hp * _abs_e.spec.soul_absorb_heal_ratio)
+        # Volcano pink steam creation burst is triggered inside `_paint_steam` (no infinite DoT).
+        # Ch.12 Norport civilian verification
+        if max_dp_ceil > max_dp:
+            for _ec_v in live_enemies:
+                if _ec_v.alive and (not _ec_v.civilian_verified) and _ec_v.spec.is_norport_civilian:
+                    if any((not _al_c.is_trap) and math.hypot(_al_c.hint.row - _ec_v.row, _al_c.hint.col - _ec_v.col) <= 1.5 for _al_c in deployed_allies):
+                        _ec_v.civilian_verified = True
+                        max_dp = min(max_dp_ceil, max_dp + max(2.0, float(_ec_v.spec.civilian_max_cost_gain)))
+        # Lone Trail adjacent ally push on planetary debris
+        if gravity_dir >= 0 and debris_positions:
+            _push_req: tuple[int, int] | None = None
+            for _idx_dp in range(len(debris_positions)):
+                if _idx_dp < len(debris_push_cds) and debris_push_cds[_idx_dp] > 0.0:
+                    continue
+                _dr0_p, _dc0_p = debris_positions[_idx_dp]
+                for _al_dp in deployed_allies:
+                    if _al_dp.is_trap or _al_dp.stun_left > 0.0 or _al_dp.frozen_left > 0.0:
+                        continue
+                    _vdr_p, _vdc_p = _DIR_VECS_G6[_al_dp.hint.direction % 4]
+                    if _al_dp.hint.row + _vdr_p == _dr0_p and _al_dp.hint.col + _vdc_p == _dc0_p:
+                        _nr_p, _nc_p = _dr0_p + _vdr_p, _dc0_p + _vdc_p
+                        if 0 <= _nr_p < rows and 0 <= _nc_p < cols and grid[_nr_p][_nc_p].tile_key in ("tile_ristar_road", "tile_ristar_road_forbidden") and (_nr_p, _nc_p) not in debris_positions:
+                            _push_req = (_idx_dp, _al_dp.hint.direction % 4)
+                            break
+                if _push_req is not None:
+                    break
+            if _push_req is not None:
+                _p_idx, _p_dir = _push_req
+                _vdr_p, _vdc_p = _DIR_VECS_G6[_p_dir]
+                _rd_p, _cd_p = debris_positions[_p_idx]
+                _trav_p: list[tuple[int, int]] = []
+                while True:
+                    _nr_p, _nc_p = _rd_p + _vdr_p, _cd_p + _vdc_p
+                    if 0 <= _nr_p < rows and 0 <= _nc_p < cols and grid[_nr_p][_nc_p].tile_key in ("tile_ristar_road", "tile_ristar_road_forbidden") and (_nr_p, _nc_p) not in debris_positions:
+                        _rd_p, _cd_p = _nr_p, _nc_p
+                        _trav_p.append((_rd_p, _cd_p))
+                    else:
+                        break
+                debris_positions[_p_idx] = (_rd_p, _cd_p)
+                if _p_idx < len(debris_push_cds):
+                    debris_push_cds[_p_idx] = 10.0
+                if _trav_p:
+                    _hit_p: set[int] = set()
+                    for _tr_p, _tc_p in _trav_p:
+                        for _ep in live_enemies:
+                            if _ep.alive and (not _ep.spec.is_untargetable) and (not _ep.invisible) and _ep.revive_invuln <= 0.0 and _ep.eid not in _hit_p:
+                                if math.hypot(_ep.row - _tr_p, _ep.col - _tc_p) <= 0.85:
+                                    _hit_p.add(_ep.eid)
+                                    _damage_enemy(_ep, 750.0 if _ep.spec.enemy_id.startswith("enemy_1543_cstlrs") else 1500.0, "TRUE")
+                                    if not _ep.spec.stun_immune:
+                                        _ep.stun_left = max(_ep.stun_left, 3.0)
+                    # Wave g8: orthogonal ally push chains into gravity slide (e.g. act25side_ex01)
+                    if (_p_dir % 2) != (gravity_dir % 2):
+                        _slide_debris(gravity_dir)
+                    _reroute_for_crates()
+            # Wave g8: `enemy_1331_cbsisy` ('교차로') pushes adjacent planetary debris away
+            _cb_pushed = False
+            for _ecb in live_enemies:
+                if (
+                    not _ecb.alive
+                    or not _ecb.spec.enemy_id.startswith("enemy_1331_cbsisy")
+                    or _ecb.stun_left > 0.0
+                    or _ecb.frozen_left > 0.0
+                    or _ecb.sleep_left > 0.0
+                    or _ecb.silenced_left > 0.0
+                ):
+                    continue
+                _er_cb, _ec_cb = int(round(_ecb.row)), int(round(_ecb.col))
+                for _idx_cb in range(len(debris_positions)):
+                    if _idx_cb < len(debris_push_cds) and debris_push_cds[_idx_cb] > 0.0:
+                        continue
+                    _dr_cb, _dc_cb = debris_positions[_idx_cb]
+                    if abs(_dr_cb - _er_cb) + abs(_dc_cb - _ec_cb) == 1:
+                        _vdr_cb, _vdc_cb = _dr_cb - _er_cb, _dc_cb - _ec_cb
+                        _rd_cb, _cd_cb = _dr_cb, _dc_cb
+                        _trav_cb: list[tuple[int, int]] = []
+                        while True:
+                            _nr_cb, _nc_cb = _rd_cb + _vdr_cb, _cd_cb + _vdc_cb
+                            if (
+                                0 <= _nr_cb < rows
+                                and 0 <= _nc_cb < cols
+                                and grid[_nr_cb][_nc_cb].tile_key in ("tile_ristar_road", "tile_ristar_road_forbidden")
+                                and (_nr_cb, _nc_cb) not in debris_positions
+                            ):
+                                _rd_cb, _cd_cb = _nr_cb, _nc_cb
+                                _trav_cb.append((_rd_cb, _cd_cb))
+                            else:
+                                break
+                        if _trav_cb:
+                            debris_positions[_idx_cb] = (_rd_cb, _cd_cb)
+                            if _idx_cb < len(debris_push_cds):
+                                debris_push_cds[_idx_cb] = 2.0
+                            _hit_cb: set[int] = set()
+                            for _tr_cb, _tc_cb in _trav_cb:
+                                for _ep_cb in live_enemies:
+                                    if _ep_cb.alive and (not _ep_cb.spec.is_untargetable) and (not _ep_cb.invisible) and _ep_cb.revive_invuln <= 0.0 and _ep_cb.eid not in _hit_cb:
+                                        if math.hypot(_ep_cb.row - _tr_cb, _ep_cb.col - _tc_cb) <= 0.85:
+                                            _hit_cb.add(_ep_cb.eid)
+                                            _damage_enemy(_ep_cb, 750.0 if _ep_cb.spec.enemy_id.startswith("enemy_1543_cstlrs") else 1500.0, "TRUE")
+                                            if not _ep_cb.spec.stun_immune:
+                                                _ep_cb.stun_left = max(_ep_cb.stun_left, 3.0)
+                            _cb_pushed = True
+            if _cb_pushed:
+                _reroute_for_crates()
+        # Ch.16 Miner Guerrillas
+        for _eg_m in live_enemies:
+            _eg_m.miner_blockers_cnt = 0
+        for _mn in miners_live:
+            if not _mn["alive"]:
+                continue
+            _mn["atk_cd"] = max(0.0, _mn["atk_cd"] - dt)
+            _te = _mn["engaged_eid"]
+            if _te is not None and ((not _te.alive) or _te.spec.is_untargetable or math.hypot(_te.row - _mn["row"], _te.col - _mn["col"]) > 1.15):
+                _te = None
+            if _te is None:
+                _bd = 0.95
+                for _eg_m in live_enemies:
+                    if _eg_m.alive and (not _eg_m.spec.is_untargetable) and _eg_m.spec.motion != "FLY":
+                        _dd = math.hypot(_eg_m.row - _mn["row"], _eg_m.col - _mn["col"])
+                        if _dd <= _bd:
+                            _bd = _dd
+                            _te = _eg_m
+            _mn["engaged_eid"] = _te
+            if _te is not None:
+                _te.miner_blockers_cnt += 1
+                if _mn["atk_cd"] <= 0.0:
+                    _eatk_m, _edef_m, _eres_m, _, _ = _enemy_eff_stats(_te)
+                    _damage_enemy(_te, _calc_damage(_mn["atk"], "PHYSICAL", _edef_m, _eres_m), "PHYSICAL")
+                    _mn["hp"] -= _calc_damage(_eatk_m * 0.5, "PHYSICAL", _mn["def"], 0.0)
+                    _mn["atk_cd"] = 1.5
+            elif _mn["route"] is not None and _mn["step_idx"] + 1 < len(_mn["route"].steps):
+                _nx_m = _mn["route"].steps[_mn["step_idx"] + 1]
+                _dxm, _dym = _nx_m.col - _mn["col"], _nx_m.row - _mn["row"]
+                _dm = math.hypot(_dxm, _dym)
+                _sdm = 0.35 * dt
+                if _dm <= _sdm + 1e-6:
+                    _mn["col"], _mn["row"] = _nx_m.col, _nx_m.row
+                    _mn["step_idx"] += 1
+                else:
+                    _mn["col"] += (_dxm / _dm) * _sdm
+                    _mn["row"] += (_dym / _dm) * _sdm
+        miners_live[:] = [_mn for _mn in miners_live if _mn["alive"] and _mn["hp"] > 0.0]
+        # Kjerag xdelk charge
+        for _ek_c in live_enemies:
+            if _ek_c.spec.elk_charge_cd <= 0.0 or not _ek_c.alive:
+                continue
+            if _ek_c.stun_left > 0.0 or _ek_c.frozen_left > 0.0 or _ek_c.sleep_left > 0.0 or _ek_c.unbalance_left > 0.0:
+                _ek_c.elk_charge_progress = 0.0
+                _ek_c.elk_charge_cd_left = float(_ek_c.spec.elk_charge_cd)
+            elif _ek_c.elk_charge_cd_left > 0.0:
+                _ek_c.elk_charge_cd_left = max(0.0, _ek_c.elk_charge_cd_left - dt)
+            elif _ek_c.blocked_by_uid >= 0:
+                _ek_c.elk_charge_progress += dt
+                if _ek_c.elk_charge_progress >= max(1.0, float(_ek_c.spec.elk_charge_dur)):
+                    _ek_c.elk_charge_progress = 0.0
+                    _ek_c.elk_charge_cd_left = float(_ek_c.spec.elk_charge_cd)
+                    _ea_k, _, _, _, _ = _enemy_eff_stats(_ek_c)
+                    _bu_k = allies[_ek_c.blocked_by_uid]
+                    _apply_damage_to_ally(_bu_k, _ea_k * 1.8, "PHYSICAL", attacker=_ek_c, cur_t=t)
+                    if _bu_k.hp > 0.0 and _ek_c.spec.elk_charge_stun > 0.0:
+                        _bu_k.stun_left = max(_bu_k.stun_left, float(_ek_c.spec.elk_charge_stun))
 
         # 5) Enemy movement, CC/debuff ticks, regen, aura DPS, blocking & trap triggers
         def _finish_enemy_route_end(en_end: _EnemyUnit) -> None:
-            nonlocal leaked, life_points
+            nonlocal leaked, life_points, max_dp
             en_end.alive = False
             if en_end.devoured_ally_uid >= 0:
                 dev_uid = en_end.devoured_ally_uid
@@ -8845,6 +9870,9 @@ def simulate_stage_battle(
                         cur_t=t,
                     )
             if en_end.route.ends_at_defense_goal:
+                if en_end.spec.is_norport_civilian and (not en_end.civilian_verified) and max_dp_ceil > max_dp:
+                    en_end.civilian_verified = True
+                    max_dp = min(max_dp_ceil, max_dp + max(2.0, float(en_end.spec.civilian_max_cost_gain)))
                 en_end.leaked = True
                 if not en_end.spec.not_count_in_total:
                     leaked += 1
@@ -8907,11 +9935,40 @@ def simulate_stage_battle(
             if e.sleep_left > 0.0:
                 e.sleep_left = max(0.0, e.sleep_left - dt)
             if e.dormant_left > 0.0:
-                e.dormant_left = max(0.0, e.dormant_left - dt)
-                if e.dormant_left <= 1e-6:
-                    e.dormant_awake = True
+                if e.spec.wake_on_vision:
+                    _er_v, _ec_v = _enemy_tile_rc(e)
+                    _lit = any(
+                        _dv.active
+                        and _dv.device_id in ("trap_048_neonlamp", "trap_328_newlamp")
+                        and abs(_er_v - _dv.row) + abs(_ec_v - _dv.col) <= 1
+                        for _dv in battle_devices
+                    )
+                    if not _lit:
+                        for _al_v in deployed_allies:
+                            if _al_v.is_trap:
+                                continue
+                            _ar_v, _ac_v = _al_v.hint.row, _al_v.hint.col
+                            if abs(_er_v - _ar_v) + abs(_ec_v - _ac_v) <= 1:
+                                _lit = True
+                                break
+                            _fdr_v, _fdc_v = _DIR_VECS_G6[_al_v.hint.direction % 4]
+                            if _ar_v + _fdr_v == _er_v and _ac_v + _fdc_v == _ec_v:
+                                _lit = True
+                                break
+                    if _lit:
+                        e.dormant_left = 0.0
+                        e.dormant_awake = True
+                if e.dormant_left > 0.0:
+                    e.dormant_left = max(0.0, e.dormant_left - dt)
+                    if e.dormant_left <= 1e-6:
+                        e.dormant_awake = True
             if e.evade_left > 0.0:
                 e.evade_left = max(0.0, e.evade_left - dt)
+            # Wave g7: Laterano enemy ammo reload (paused when silenced)
+            if e.spec.enemy_max_ammo > 0 and e.spec.enemy_stop_to_reload and e.ammo_left <= 0 and e.silenced_left <= 0.0:
+                e.reload_cd = max(0.0, e.reload_cd - dt)
+                if e.reload_cd <= 0.0:
+                    e.ammo_left = int(e.spec.enemy_max_ammo)
             # Dossoles Holiday Water Erosion (`Drown.damage`) on deepwater tiles or during High Tide
             if e.spec.drown_dps > 0.0 and e.revive_invuln <= 0.0 and e.spec.motion != "FLY":
                 _dr_r, _dr_c = _enemy_tile_rc(e)
@@ -9129,6 +10186,7 @@ def simulate_stage_battle(
                         if e.shift_wall_stun_sec > 0.0 and not e.spec.stun_immune:
                             e.stun_left = max(e.stun_left, e.shift_wall_stun_sec)
                             e.shift_wall_stun_sec = 0.0
+                        _apply_highland_hit(e)
                         break
 
                     # 3) Check BoomAura ally contact along slide substep, then commit displacement + Weedy S3 True Damage!
@@ -9187,6 +10245,7 @@ def simulate_stage_battle(
                 tick_u_span: float = 0.0,
             ) -> bool:
                 """Intercept ground enemy at the first melee blocker hitbox touched along `(x0,y0)->(x1,y1)`."""
+                nonlocal killed
                 if en_obj.spec.boom_aura is not None:
                     b_hit = _find_boom_contact(en_obj, x0, y0, x1, y1)
                     if b_hit is not None:
@@ -9205,6 +10264,8 @@ def simulate_stage_battle(
                     _cr_r, _cr_c = _enemy_tile_rc(en_obj)
                     if _is_active_creep(_cr_r, _cr_c):
                         return False
+                _en_yy_blk = en_obj.spec.yin_yang
+                _en_same_yy = en_obj.spec.block_same_yinyang_only and _en_yy_blk >= 0
                 best_hit: tuple[float, float, float, _AllyUnit] | None = None
                 for a_blk_u in deployed_allies:
                     if (
@@ -9217,6 +10278,10 @@ def simulate_stage_battle(
                         or a_blk_u.skill_invuln_left > 0.0
                     ):
                         continue
+                    if _en_same_yy:
+                        _ayy_b = _ally_yinyang(a_blk_u)
+                        if _ayy_b >= 0 and _ayy_b != _en_yy_blk:
+                            continue
                     # Quick bounding-box reject before segment-circle math
                     ac = float(a_blk_u.hint.col)
                     ar = float(a_blk_u.hint.row)
@@ -9254,6 +10319,17 @@ def simulate_stage_battle(
                 _, hx, hy, a_blk_u = best_hit
                 en_obj.col = hx
                 en_obj.row = hy
+                if en_obj.spec.explode_on_block_scale > 0.0 and en_obj.silenced_left <= 0.0:
+                    _eb_d = float(en_obj.spec.atk) * float(en_obj.spec.explode_on_block_scale)
+                    _eb_ep = float(en_obj.spec.atk) * float(en_obj.spec.explode_on_block_ep_ratio)
+                    for _al_eb in deployed_allies:
+                        if (not _al_eb.is_trap) and math.hypot(_al_eb.hint.row - hy, _al_eb.hint.col - hx) <= 1.35:
+                            _apply_damage_to_ally(_al_eb, _eb_d, "ARTS", attacker=en_obj, cur_t=t, ep_buildup=_eb_ep, ep_type="BURN")
+                    en_obj.hp = 0.0
+                    en_obj.alive = False
+                    if not en_obj.spec.not_count_in_total:
+                        killed += 1
+                    return True
                 # Blink / dash past blocker (e.g., Crownslayer)
                 if en_obj.spec.blink_dist > 0.0 and en_obj.blink_cd <= 0.0 and en_obj.silenced_left <= 0.0:
                     en_obj.blink_cd = max(5.0, float(en_obj.spec.blink_cooldown or 15.0))
@@ -9340,6 +10416,44 @@ def simulate_stage_battle(
                 if e.wait_left <= 0.0 and not e.spec.is_untargetable:
                     e.invisible = False
                 continue
+            if e.hole_timer > 0.0 and not e.hole_awake:
+                _hr_h, _hc_h = _enemy_tile_rc(e)
+                e.hole_timer = max(0.0, e.hole_timer - dt)
+                if e.hole_timer <= 0.0 or (_hr_h, _hc_h) in stealth_reveal_cells:
+                    e.hole_awake = True
+                    e.hole_timer = 0.0
+                else:
+                    continue
+            if e.land_cd > 0.0:
+                e.land_cd = max(0.0, e.land_cd - dt)
+            if e.is_landed:
+                e.land_wait_left = max(0.0, e.land_wait_left - dt)
+                if e.land_wait_left <= 0.0:
+                    e.is_landed = False
+                    e.land_cd = 60.0
+                    e.land_cnt += 1
+                else:
+                    continue
+            elif e.spec.fly_land_wait_sec > 0.0 and e.land_cd <= 0.0 and e.land_cnt < max(1, e.spec.fly_land_max_cnt):
+                _fr_l, _fc_l = _enemy_tile_rc(e)
+                _near_hl = 0 <= _fr_l < rows and 0 <= _fc_l < cols and grid[_fr_l][_fc_l].height_type == "HIGHLAND" and grid[_fr_l][_fc_l].buildable_type != "NONE"
+                _tot_d_l = e.route.cum_dist_from_end[0] if e.route.cum_dist_from_end else 99.0
+                _rem_d_l = e.remaining_steps
+                if (_tot_d_l - _rem_d_l) >= 0.5 and (_near_hl or (_tot_d_l <= 6.5 and _rem_d_l <= _tot_d_l * 0.55)):
+                    e.is_landed = True
+                    e.land_wait_left = float(e.spec.fly_land_wait_sec)
+                    for _di_av, _dav in enumerate(battle_devices):
+                        if _dav.active and _dav.device_id == "trap_265_xdice1" and avalanche_cds[_di_av] <= 0.0:
+                            _drav, _dcav = _DIR_VECS_G6[int(_dav.direction) % 4]
+                            _fwd_l = (e.row - _dav.row) * _drav + (e.col - _dav.col) * _dcav
+                            _perp_l = abs((e.row - _dav.row) * (-_dcav) + (e.col - _dav.col) * _drav)
+                            if _fwd_l >= -0.5 and _perp_l <= 1.5:
+                                avalanche_gauges[_di_av] += 25.0
+                    continue
+            if e.spec.mcreep_block_cnt > 0 and e.miner_blockers_cnt >= e.spec.mcreep_block_cnt:
+                continue
+            if e.spec.enemy_max_ammo > 0 and e.spec.enemy_stop_to_reload and e.ammo_left <= 0:
+                continue
 
             # Authentic Arknights engine physics: 1.0 moveSpeed = 0.5 tiles/sec (2.0s per tile)
             _e_atk_m, _e_def_m, _e_res_m, _e_bat_m, eff_move_spd = _enemy_eff_stats(e)
@@ -9364,8 +10478,10 @@ def simulate_stage_battle(
             if 0 <= erc_spd[0] < rows and 0 <= erc_spd[1] < cols:
                 _tk_spd = grid[erc_spd[0]][erc_spd[1]].tile_key
                 _tbb_spd = grid[erc_spd[0]][erc_spd[1]].blackboard or {}
-                if _tk_spd == "tile_icestr":
+                if _tk_spd in ("tile_icestr", "tile_ice", "tile_icetur_lb", "tile_icetur_lt", "tile_icetur_rb", "tile_icetur_rt"):
                     spd_mult *= 1.50
+                    if e.route.motion_mode == "WALK" and not e.spec.frozen_immune:
+                        e.cold_left = max(e.cold_left, 2.0)
                 elif _tk_spd == "tile_quicksand" and e.route.motion_mode == "WALK":
                     _qs_sl = max(0.0, min(0.80, float(_tbb_spd.get("move_speed", 0.7))))
                     spd_mult *= max(0.20, 1.0 - _qs_sl)
@@ -9513,7 +10629,7 @@ def simulate_stage_battle(
             else:
                 base_live_atk = eff_active_atk_u if use_active else a.base_atk
             cur_atk = base_live_atk * a.talent_crit_mult * a.tile_atk_mult
-            if has_carnival_env and t >= 20.0:
+            if has_carnival_env and t >= carnival_start_t:
                 _fw_b = sum(
                     0.50 for _fd in battle_devices
                     if _fd.active and (not _fd.triggered) and _fd.device_id == "trap_186_cnvfwks"
@@ -9651,6 +10767,18 @@ def simulate_stage_battle(
                         a.sp = max(0.0, a.sp - a.sp_cost) if a.max_charges > 1 else 0.0
                     elif a.sp_type == "INCREASE_WHEN_ATTACK" and not sk_on and a.sp_cost > 0.0:
                         a.sp = min(a.sp_cost * max(1, a.max_charges), a.sp + 1.0)
+                elif miners_live:
+                    _mn_cands = [
+                        _mn for _mn in miners_live
+                        if _mn["alive"] and _mn["hp"] < _mn["max_hp"]
+                        and (int(round(_mn["row"])), int(round(_mn["col"]))) in cur_cells
+                    ]
+                    if _mn_cands:
+                        _mn_cands.sort(key=lambda _m: _m["hp"] / max(1.0, _m["max_hp"]))
+                        _mn_cands[0]["hp"] = min(_mn_cands[0]["max_hp"], _mn_cands[0]["hp"] + cur_atk)
+                        a.atk_cd = cur_bat
+                        if a.sp_type == "INCREASE_WHEN_ATTACK" and not sk_on and a.sp_cost > 0.0:
+                            a.sp = min(a.sp_cost * max(1, a.max_charges), a.sp + 1.0)
                 continue
 
             # Find valid enemies inside exact range grid (blocker always hits its own blocked enemies;
@@ -9668,9 +10796,19 @@ def simulate_stage_battle(
                     continue
                 erc = _enemy_tile_rc(e)
                 _eff_stealth = (
-                    (e.spec.is_stealth and not (has_carnival_env and t >= 20.0 and e.spec.carnival_disables_stealth))
+                    (e.spec.hole_disguise_sec > 0.0 and not e.hole_awake)
+                    or (e.spec.is_stealth and not (has_carnival_env and t >= carnival_start_t and e.spec.carnival_disables_stealth))
                     or (e.spec.stealth_on_creep and _is_active_creep(erc[0], erc[1]))
-                    or (e.spec.stealth_on_polluted and 0 <= erc[0] < rows and 0 <= erc[1] < cols and grid[erc[0]][erc[1]].tile_key in ("tile_ftplant_road", "tile_ftplant_roadf", "tile_ftplant_wall"))
+                    or (
+                        e.spec.stealth_on_polluted
+                        and 0 <= erc[0] < rows
+                        and 0 <= erc[1] < cols
+                        and (
+                            (erc[0], erc[1]) in polluted_farm_tiles
+                            if (runes.farm_pollute_env and polluted_farm_tiles)
+                            else grid[erc[0]][erc[1]].tile_key in ("tile_ftplant_road", "tile_ftplant_roadf", "tile_ftplant_wall")
+                        )
+                    )
                 )
                 if _eff_stealth and e.blocked_by_uid < 0 and erc not in stealth_reveal_cells:
                     continue
@@ -9740,7 +10878,7 @@ def simulate_stage_battle(
                                     )
                                     _reroute_for_crates()
                         elif dev_tgt.device_id == "trap_111_wdfarm":
-                            max_dp += 5.0
+                            max_dp = min(max_dp_ceil, max_dp + 5.0)
                             dp = min(max_dp, dp + 5.0)
                     continue
                 a.was_engaging = False
@@ -9843,6 +10981,8 @@ def simulate_stage_battle(
             incant_total_dmg = 0.0
             for t_idx, tgt in enumerate(hit_targets):
                 eff_atk = cur_atk * mystic_mult * funnel_mult * hunter_mult * (a.tile_air_atk_mult if tgt.spec.motion == "FLY" else 1.0)
+                if eff_splash_rad > 0.0 and not fortress_melee and t_idx > 0 and use_active and a.skill_splash_scale < 1.0:
+                    eff_atk *= a.skill_splash_scale
                 if a.is_chain_caster and t_idx > 0:
                     eff_atk *= 0.85 ** t_idx
                 # Spreadshooter trait: 150% ATK to enemies directly in front (<= 1.5 tiles), or whole range on Chen Alter S3!
@@ -9945,9 +11085,9 @@ def simulate_stage_battle(
                 for _hi in range(eff_hits_n):
                     if tgt.hp <= 0.0:
                         break
-                    _damage_enemy(tgt, per_hit_dmg, cur_dmg_t, attacker_ally=a)
+                    _damage_enemy(tgt, per_hit_dmg, cur_dmg_t, attacker_ally=a, ignore_dodge=(use_active and a.skill_ignore_dodge))
                 if use_active and a.skill_bonus_true_atk_scale > 0.0 and tgt.hp > 0.0:
-                    _damage_enemy(tgt, eff_atk * a.skill_bonus_true_atk_scale * (1.0 + tgt.fragile_pct), "TRUE", attacker_ally=a)
+                    _damage_enemy(tgt, eff_atk * a.skill_bonus_true_atk_scale * (1.0 + tgt.fragile_pct), "TRUE", attacker_ally=a, ignore_dodge=a.skill_ignore_dodge)
                 if a.is_incantation_medic and cur_dmg_t == "ARTS":
                     incant_total_dmg += max(0.0, hp_before_hits - max(0.0, tgt.hp))
 
@@ -9993,7 +11133,36 @@ def simulate_stage_battle(
                     ) else 0
                     _apply_shift_impulse(a, tgt, weight_reduction=w_red_hit, cur_t=t)
 
+            # Wave g8: Lee S3 (`shift_push_other_in_range`): push all OTHER enemies in skill range away
+            if use_active and a.shift_push_other_in_range and a.shift_mode == "PUSH_RADIAL":
+                _hit_eids_p = {ht.eid for ht in hit_targets}
+                _w_red_o = 1 if any(
+                    al_w.deployed and al_w.shift_global_weightless and (al_w.skill_left > 0.0 or al_w.infinite_on)
+                    for al_w in deployed_allies
+                ) else 0
+                for _en_o in live_enemies:
+                    if (
+                        _en_o.alive
+                        and _en_o.eid not in _hit_eids_p
+                        and (not _en_o.spec.is_untargetable)
+                        and (not _en_o.invisible)
+                        and _en_o.revive_invuln <= 0.0
+                        and _enemy_in_ally_cells(_en_o, a, a.skill_cells)
+                    ):
+                        _apply_shift_impulse(a, _en_o, weight_reduction=_w_red_o, cur_t=t)
+
             # Trait flat lifesteal on attack (Musha +70 HP/attack, Reaper +50 HP per enemy hit up to block_cnt)
+            if cur_targets > len(hit_targets) or (a.is_aoe if hasattr(a, "is_aoe") else False):
+                for _sd in battle_devices:
+                    if _sd.active and (not _sd.triggered) and _sd.device_id == "trap_111_wdfarm" and _sd.hp > 0.0 and (_sd.row, _sd.col) in cur_cells:
+                        _hits_sd = a.hit_count if use_active else 1
+                        _sd.hp -= _calc_damage(cur_atk, cur_dmg_t, _sd.defense, 0.0) * max(1, _hits_sd)
+                        if _sd.hp <= 0.0:
+                            _sd.triggered = True
+                            _sd.active = False
+                            max_dp = min(max_dp_ceil, max_dp + 5.0)
+                            dp = min(max_dp, dp + 5.0)
+                        break
             if use_active and a.skill_dp_on_hit > 0.0 and hit_targets:
                 dp = min(max_dp, dp + a.skill_dp_on_hit)
             if a.lifesteal_flat_per_hit > 0.0 and hit_targets:
@@ -10142,6 +11311,15 @@ def simulate_stage_battle(
                     SimEvent(round(t, 1), "BOSS_KILL", e.spec.name, (int(round(e.col)), int(round(e.row))), "보스 처치")
                 )
             # Exact death explosion (boom.atk_scale / Originium spider / Ice Originium Slug freeze!) unless silenced
+            if e.spec.death_pink_steam and runes.steam_env:
+                _pr_ds, _pc_ds = _enemy_tile_rc(e)
+                for _dr_ds, _dc_ds in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+                    _paint_steam(_pr_ds + _dr_ds, _pc_ds + _dc_ds, 2)
+            if e.spec.spreads_creep_on_death and not e.pit_killed:
+                _cr_d, _cc_d = _enemy_tile_rc(e)
+                if (_cr_d, _cc_d) in _all_creep_tiles:
+                    active_creep_tiles.add((_cr_d, _cc_d))
+                    cleaned_creep_tiles.discard((_cr_d, _cc_d))
             boom_scale = e.spec.unconditional_boom_scale
             if (boom_scale > 0.0 or e.spec.freeze_on_death_sec > 0.0) and e.silenced_left <= 0.0 and not e.pit_killed:
                 b_rad = max(1.0, float(e.spec.death_boom_radius or 1.45)) + 0.1
@@ -10304,7 +11482,7 @@ def simulate_stage_battle(
                         and math.hypot(al.hint.col - e.col, al.hint.row - e.row) <= b_rad
                     ]
                     if b_cands:
-                        b_cands.sort(key=lambda al: (al.taunt, al.deploy_order), reverse=True)
+                        b_cands.sort(key=lambda al: (al.taunt + (al.skill_taunt_delta if (al.skill_left > 0.0 or al.infinite_on) else 0), al.deploy_order), reverse=True)
                         bt = b_cands[0]
                         bt.bound_by_eid = e.eid
                         bt.bind_left = float(e.spec.bind_duration)
@@ -10324,7 +11502,7 @@ def simulate_stage_battle(
                         and math.hypot(al.hint.col - e.col, al.hint.row - e.row) <= d_rad
                     ]
                     if d_cands:
-                        d_cands.sort(key=lambda al: (al.taunt, al.deploy_order), reverse=True)
+                        d_cands.sort(key=lambda al: (al.taunt + (al.skill_taunt_delta if (al.skill_left > 0.0 or al.infinite_on) else 0), al.deploy_order), reverse=True)
                         dt_tgt = d_cands[0]
                         dt_tgt.dot_burn_dps = max(dt_tgt.dot_burn_dps, float(e.spec.dot_skill_dps))
                         dt_tgt.dot_burn_left = max(dt_tgt.dot_burn_left, float(e.spec.dot_skill_duration))
@@ -10417,7 +11595,7 @@ def simulate_stage_battle(
                                 and math.hypot(al.hint.col - e.col, al.hint.row - e.row) <= p_rad
                             ]
                             if pcands:
-                                pcands.sort(key=lambda al: (al.taunt, al.deploy_order), reverse=True)
+                                pcands.sort(key=lambda al: (al.taunt + (al.skill_taunt_delta if (al.skill_left > 0.0 or al.infinite_on) else 0), al.deploy_order), reverse=True)
                                 p_tgt = pcands[0]
                         elif e.blocked_by_uid >= 0 and allies[e.blocked_by_uid].deployed:
                             p_tgt = allies[e.blocked_by_uid]
@@ -10466,6 +11644,8 @@ def simulate_stage_battle(
                             continue
 
             # (8b) Standard attack cycle (blocked -> melee single/multi-hit; unblocked RANGED/ALL or Phase 2 ranged -> ranged + splash AoE)
+            if e.spec.enemy_max_ammo > 0 and e.spec.enemy_stop_to_reload and e.ammo_left <= 0:
+                continue
             e.atk_cd = max(0.0, e.atk_cd - dt)
             if e.atk_cd > 1e-6:
                 continue
@@ -10497,7 +11677,7 @@ def simulate_stage_battle(
                 ]
                 if cands:
                     # Arknights aggro: highest taunt -> most recently deployed! (supports multi-target enemies!)
-                    cands.sort(key=lambda al: (al.taunt, al.deploy_order), reverse=True)
+                    cands.sort(key=lambda al: (al.taunt + (al.skill_taunt_delta if (al.skill_left > 0.0 or al.infinite_on) else 0), al.deploy_order), reverse=True)
                     target_allies = cands[:eff_multi_cnt]
                     is_ranged_shot = True
 
@@ -10578,6 +11758,23 @@ def simulate_stage_battle(
                         e.stun_cd = max(4.0, float(e.spec.stun_skill_cooldown or 8.0))
 
                 e.atk_cd = eff_e_bat
+                if e.spec.enemy_max_ammo > 0 and e.spec.enemy_stop_to_reload:
+                    e.ammo_left = max(0, e.ammo_left - 1)
+                    if e.ammo_left <= 0:
+                        e.reload_cd = max(1.0, float(e.spec.enemy_reload_interval or 8.0))
+                if e.spec.soul_absorb_max == 3 and e.souls_absorbed > 0:
+                    _st_sa = e.souls_absorbed
+                    e.souls_absorbed = 0
+                    _apply_damage_to_ally(primary_ally, eff_e_atk * 0.40 * _st_sa, "ARTS", attacker=e, cur_t=t)
+                if e.spec.first_hit_boom_steam and not e.first_hit_boom_done:
+                    e.first_hit_boom_done = True
+                    _pr_fb, _pc_fb = _enemy_tile_rc(e)
+                    for _al_fb in deployed_allies:
+                        if _al_fb is not primary_ally and (not _al_fb.is_trap) and abs(_al_fb.hint.row - _pr_fb) <= 1 and abs(_al_fb.hint.col - _pc_fb) <= 1:
+                            _apply_damage_to_ally(_al_fb, eff_e_atk, "ARTS", attacker=e, cur_t=t)
+                    if runes.steam_env:
+                        for _dr_fb, _dc_fb in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+                            _paint_steam(_pr_fb + _dr_fb, _pc_fb + _dc_fb, 2)
                 if e.spec.death_spawn_consume_on_attack and e.death_spawn_cnt_left > 1:
                     e.death_spawn_cnt_left -= 1
                 if e.spec.self_destruct_on_attack and e.silenced_left <= 0.0:

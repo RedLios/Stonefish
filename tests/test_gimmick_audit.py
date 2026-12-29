@@ -86,10 +86,10 @@ def test_tile_ssot_solid_vs_soft() -> None:
     assert res_soft.soft_tiles == ["tile_rcm_operator"]
 
     # Unimplemented combat tile -> solid warn
-    st_solid = _make_stage(tile_keys=["tile_road", "tile_sleep_road"])
+    st_solid = _make_stage(tile_keys=["tile_road", "tile_future_unimplemented"])
     res_solid = audit_stage_gimmicks(st_solid, None)
     assert res_solid.is_clean is False
-    assert res_solid.unsupported_tiles == ["tile_sleep_road"]
+    assert res_solid.unsupported_tiles == ["tile_future_unimplemented"]
 
 
 def test_rune_ssot_normal_vs_cm_and_cosmetic() -> None:

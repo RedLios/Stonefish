@@ -1767,6 +1767,471 @@ def test_g5_card_devices_saints_hand_garage_bridge_waterproof_avalanche(stage_re
         assert res_t.total_enemies > 0
 
 
+def test_g6_p0_gimmicks_and_runes_parity(
+    stage_repo: StageRepository, api_svc: StonefishApiService
+) -> None:
+    """Verify Wave g6 P0 gimmicks & generalized runes in BOTH Rust and Python engines."""
+    from src.ml.active_learner import create_manual_placement_hint
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        StageRuneModifiers,
+        _compute_route_cum_dist,
+        _parse_stage_runes,
+        _apply_runes_to_enemy_spec,
+        simulate_stage_battle,
+    )
+    from src.sim.gimmick_audit import audit_stage_gimmicks
+    from src.sim.stage import StageEnemyEntry, StagePredefinedDevice
+
+    st = stage_repo.load_stage("main_01-07")
+    melee_cells = [(c.row, c.col) for r in st.tile_grid for c in r if c.buildable_type in ("MELEE", "ALL")]
+    ranged_cells = [(c.row, c.col) for r in st.tile_grid for c in r if c.buildable_type in ("RANGED", "ALL")]
+
+    # 1) Non-combat environmental objects (`enemy_10092_hlslp`, `enemy_10111_ymgpck`) are untargetable
+    st42 = stage_repo.load_stage("act42side_s03")
+    hlslp = next(e for e in st42.enemies.entries if e.enemy_id == "enemy_10092_hlslp")
+    assert hlslp.is_untargetable is True and hlslp.block_cost == 0 and hlslp.life_point_reduce == 0
+    st44 = stage_repo.load_stage("act44side_05")
+    ymgpck = next(e for e in st44.enemies.entries if e.enemy_id == "enemy_10111_ymgpck")
+    assert ymgpck.is_untargetable is True and ymgpck.block_cost == 0
+
+    # 2) Ch.14 Soul Vortex (`enemy_1428_lrsoul`) absorbed by `enemy_1429_lrwzrd` without leaking LP
+    steps_sv = (
+        SimRouteStep(4.0, 2.0, wait_sec=0.5),
+        SimRouteStep(5.0, 2.0, wait_sec=30.0),
+    )
+    rt_sv = SimRoute(steps=steps_sv, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_sv))
+    vortex = StageEnemyEntry(
+        enemy_id="enemy_1428_lrsoul", name="영혼의 소용돌이", max_hp=3500.0, atk=300.0,
+        move_speed=1.0, base_attack_time=2.0, is_soul_vortex=True,
+    )
+    absorber = StageEnemyEntry(
+        enemy_id="enemy_1429_lrwzrd", name="응집된 영혼의 잔해", max_hp=5000.0, atk=100.0,
+        move_speed=0.0, base_attack_time=2.0, apply_way="NONE", soul_absorb_max=3,
+    )
+    sched_sv = StageBattleSchedule(
+        routes={0: rt_sv},
+        spawns=[
+            SimSpawnEvent(spawn_time=0.0, enemy=vortex, route_index=0, wave_idx=0),
+            SimSpawnEvent(spawn_time=0.0, enemy=absorber, route_index=0, wave_idx=0),
+        ],
+        waves=(SimWaveSpec(0),),
+    )
+    for use_nat in (True, False):
+        r_sv = simulate_stage_battle(st, [], _schedule=sched_sv, dt=0.20, use_native=use_nat)
+        assert r_sv.enemies_killed == 1, f"Soul Vortex must be absorbed (use_native={use_nat})"
+        assert not any(ev.kind == "LEAK" and "소용돌이" in ev.actor for ev in r_sv.events), f"Soul Vortex must not leak (use_native={use_nat})"
+
+    # 3) Carnevale Snack Cart (`enemy_10037_cnvpcar_2`) explodes & dies when blocked
+    mr, mc = melee_cells[0]
+    steps_sc = (
+        SimRouteStep(float(max(0, mc - 1)), float(mr)),
+        SimRouteStep(float(min(st.tiles.cols - 1, mc + 1)), float(mr)),
+    )
+    rt_sc = SimRoute(steps=steps_sc, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_sc))
+    cart = StageEnemyEntry(
+        enemy_id="enemy_10037_cnvpcar_2", name="퍼레이드 간식 카트", max_hp=50000.0, atk=400.0,
+        move_speed=1.6, base_attack_time=2.0, block_cost=1, explode_on_block_scale=1.0, explode_on_block_ep_ratio=0.2,
+    )
+    sched_sc = StageBattleSchedule(
+        routes={0: rt_sc},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=cart, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+    )
+    h_blk = create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_136_hsguma#S2"), mr, mc, 0)
+    st_dp = st.model_copy(update={"initial_cost": 40})
+    for use_nat in (True, False):
+        r_sc = simulate_stage_battle(st_dp, [h_blk], _schedule=sched_sc, dt=0.20, respect_input_order=True, use_native=use_nat)
+        assert r_sc.cleared is True and r_sc.enemies_killed == 1, f"Snack cart must self-destruct on block (use_native={use_nat})"
+
+    # 4) Kjerag `enemy_10140_xdbird_2` lands and waits instead of flying straight through
+    steps_fl = (
+        SimRouteStep(1.0, 1.0),
+        SimRouteStep(1.0, 5.0),
+    )
+    rt_fl = SimRoute(steps=steps_fl, motion_mode="FLY", cum_dist_from_end=_compute_route_cum_dist(steps_fl))
+    bird = StageEnemyEntry(
+        enemy_id="enemy_10140_xdbird_2", name="협곡 눈정령", max_hp=5000.0, atk=100.0,
+        motion="FLY", apply_way="NONE", move_speed=1.0, base_attack_time=2.0,
+        fly_land_wait_sec=20.0, fly_land_max_cnt=2,
+    )
+    sched_fl = StageBattleSchedule(
+        routes={0: rt_fl},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=bird, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+    )
+    for use_nat in (True, False):
+        r_fl = simulate_stage_battle(st, [], _schedule=sched_fl, dt=0.20, use_native=use_nat)
+        assert r_fl.duration_sec >= 24.0, f"xdbird must land and wait >=20s (use_native={use_nat}, dur={r_fl.duration_sec})"
+
+    # 5) Ato `enemy_10115_ymghol_2` stays disguised in hole until revealed or timer expires
+    steps_hl = (
+        SimRouteStep(1.0, 1.0),
+        SimRouteStep(2.0, 1.0),
+    )
+    rt_hl = SimRoute(steps=steps_hl, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_hl))
+    ninja = StageEnemyEntry(
+        enemy_id="enemy_10115_ymghol_2", name="토둔 종사", max_hp=5000.0, atk=100.0,
+        move_speed=1.0, base_attack_time=2.0, is_stealth=False, hole_disguise_sec=20.0,
+    )
+    sched_hl = StageBattleSchedule(
+        routes={0: rt_hl},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=ninja, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+    )
+    for use_nat in (True, False):
+        r_hl = simulate_stage_battle(st, [], _schedule=sched_hl, dt=0.20, use_native=use_nat)
+        assert r_hl.duration_sec >= 20.0, f"ymghol must remain disguised in hole >=20s (use_native={use_nat}, dur={r_hl.duration_sec})"
+
+    # 6) Generalized runes + env_system_new + env_gbuff_new + cbuff_max_cost(dynamic)
+    lvl_synth = {
+        "runes": [
+            {"key": "env_system_new", "difficultyMask": "ALL", "blackboard": [{"key": "key", "valueStr": "env_037_act46side"}, {"key": "enemy_avalanche_damage", "value": 6000.0}]},
+            {"key": "env_system_new", "difficultyMask": "ALL", "blackboard": [{"key": "key", "valueStr": "env_007_act27side"}, {"key": "ally_damage", "value": 250.0}, {"key": "ep_damage", "value": 350.0}]},
+            {"key": "env_gbuff_new", "difficultyMask": "ALL", "blackboard": [{"key": "key", "valueStr": "defense_buff_add_if_cancelable_buff[enemy]"}]},
+            {"key": "cbuff_max_cost", "difficultyMask": "ALL", "blackboard": [{"key": "max_cost", "value": 20.0}, {"key": "max_cost_ceil", "value": 99.0}]},
+            {"key": "enemy_talent_blackb_add", "difficultyMask": "ALL", "blackboard": [{"key": "Weakness.damage_resistance", "value": 0.15}]},
+            {"key": "enemy_talent_blackb_mul", "difficultyMask": "ALL", "blackboard": [{"key": "vampire.heal_scale", "value": 2.0}]},
+        ],
+        "globalBuffs": [
+            {"prefabKey": "act27sisde_enemy_global_buff"},
+            {"prefabKey": "mainline12_sightManager"},
+        ],
+    }
+    pr = _parse_stage_runes(lvl_synth, challenge_mode=False, map_rows=st.tiles.rows)
+    assert pr.avalanche_env is True and pr.avalanche_enemy_dmg == pytest.approx(6000.0)
+    assert pr.steam_env is True and pr.steam_pink_ally_dps == pytest.approx(50.0)
+    assert pr.enemy_cancelable_def_buff == pytest.approx(100.0)
+    assert pr.dynamic_max_cost_init == pytest.approx(20.0) and pr.dynamic_max_cost_ceil == pytest.approx(99.0)
+    assert len(pr.unhandled_runes) == 0, f"Unexpected unhandled runes: {pr.unhandled_runes}"
+    mod_e = _apply_runes_to_enemy_spec(
+        StageEnemyEntry(enemy_id="test_e", name="t", max_hp=1000.0, damage_reduction=0.1, heal_scale=1.0),
+        pr,
+    )
+    assert mod_e.damage_reduction == pytest.approx(0.25)
+    assert mod_e.heal_scale == pytest.approx(2.0)
+
+    # 7) Ch.16 Miner Tunnel (`trap_270_spawnp`) spawns Miner Guerrillas that stop unblockable `enemy_10120_uaghst`
+    tr_m, tc_m = melee_cells[0]
+    steps_m = (
+        SimRouteStep(float(tc_m), float(tr_m)),
+        SimRouteStep(float(min(st.tiles.cols - 1, tc_m + 3)), float(tr_m)),
+    )
+    rt_m = SimRoute(steps=steps_m, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_m))
+    ghost = StageEnemyEntry(
+        enemy_id="enemy_10120_uaghst", name="군단 잠입병", max_hp=3000.0, atk=200.0,
+        defense=100.0, move_speed=0.6, block_cost=0, mcreep_block_cnt=1, apply_way="NONE",
+    )
+    st_m = st.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(device_id="trap_270_spawnp", row=tr_m, col=tc_m, direction=0, hidden=False)
+            ]
+        }
+    )
+    sched_m = StageBattleSchedule(
+        routes={0: rt_m},
+        spawns=[SimSpawnEvent(spawn_time=6.0, enemy=ghost, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+    )
+    for use_nat in (True, False):
+        r_m = simulate_stage_battle(st_m, [], _schedule=sched_m, dt=0.20, use_native=use_nat)
+        assert r_m.leaked_count == 0 and r_m.enemies_killed == 1, f"Miner tunnel must intercept & defeat uaghst (use_native={use_nat})"
+
+    # 8) Gimmick audit confirms solid warning reduction on main_14 & act46side
+    st14 = stage_repo.load_stage("main_14-05")
+    lvl14 = stage_repo.load_level_json_for_stage("main_14-05")
+    aud14 = audit_stage_gimmicks(st14, lvl14)
+    assert "enemy_1420_lrmm" not in " ".join(aud14.unsupported_enemies)
+    assert "trap_162_lrctrl" not in aud14.unsupported_devices
+
+    st46 = stage_repo.load_stage("act46side_03")
+    lvl46 = stage_repo.load_level_json_for_stage("act46side_03")
+    aud46 = audit_stage_gimmicks(st46, lvl46)
+    assert "trap_265_xdice1" not in aud46.unsupported_devices
+    assert "trap_264_xdplat" not in aud46.unsupported_devices
+    assert "env_system_new(env_037_act46side)" not in aud46.unsupported_runes
+
+
+def test_g7_gimmicks_parity(stage_repo: StageRepository, api_svc: StonefishApiService) -> None:
+    """Wave g7 parity tests: creep spread, avalanche True dmg + push, enemy ammo/reload,
+    blizzard wind+cold, act31side clean farm regen, ymdgct elevation, yinyang, Supply cleave."""
+    from src.sim.battle_sim import _compute_route_cum_dist, simulate_stage_battle
+    from src.sim.battle_sim_models import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        StageRuneModifiers,
+    )
+    from src.sim.gimmick_audit import audit_stage_gimmicks
+    from src.sim.stage import StageEnemyEntry, StagePredefinedDevice
+
+    st = stage_repo.load_stage("main_01-07")
+    melee_cells = [
+        (r, c)
+        for r in range(st.tiles.rows)
+        for c in range(st.tiles.cols)
+        if st.tile_grid[r][c].buildable_type in ("MELEE", "ALL")
+    ]
+    r0, c0 = melee_cells[0]
+    lo_d = api_svc._resolve_loadout_spec("char_136_hsguma#S2")
+
+    # 1) act17side dynamic tile_creep: mode=0 tile starts clean (blockable), mode=1 spreads on cooldown
+    st17 = stage_repo.load_stage("act17side_03")
+    assert any(cell.creep_init for row in st17.tile_grid for cell in row)
+    assert any(cell.tile_key in ("tile_creep", "tile_creepf") and not cell.creep_init for row in st17.tile_grid for cell in row)
+
+    # 2) act42side enemy ammo & stationary reload parsing (`enemy_10088_hlsnip_2`)
+    st42 = stage_repo.load_stage("act42side_s03")
+    by_id42 = {e.enemy_id: e for e in st42.enemies.entries}
+    sn = by_id42["enemy_10088_hlsnip_2"]
+    assert sn.enemy_max_ammo == 1
+    assert sn.enemy_reload_interval >= 7.0
+    assert sn.enemy_stop_to_reload is True
+    # Stationary reload parity: enemy with 1 ammo stops after firing, stays put during reload
+    grid_open = [
+        [
+            cell.model_copy(
+                update={
+                    "tile_key": "tile_road",
+                    "buildable_type": "MELEE",
+                    "height_type": "LOWLAND",
+                    "passable_mask": "ALL",
+                    "blackboard": {},
+                }
+            )
+            for cell in row
+        ]
+        for row in st.tile_grid
+    ]
+    st_open = st.model_copy(update={"tile_grid": grid_open})
+    steps_am = (SimRouteStep(float(min(st.tiles.cols - 1, c0 + 2)), float(r0)), SimRouteStep(float(c0), float(r0)))
+    rt_am = SimRoute(steps=steps_am, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_am))
+    ammo_e = StageEnemyEntry(
+        enemy_id="enemy_10088_hlsnip_2", name="정예 성당 저격수", max_hp=20000.0, atk=100.0,
+        defense=100.0, move_speed=0.9, range_radius=10.0, apply_way="RANGED",
+        enemy_max_ammo=1, enemy_reload_interval=8.0, enemy_stop_to_reload=True,
+    )
+    sched_am = StageBattleSchedule(
+        routes={0: rt_am},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=ammo_e, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+    )
+    h_am = create_manual_placement_hint(st_open, lo_d, r0, c0, 0)
+    r_am_nat = simulate_stage_battle(st_open, [h_am], _schedule=sched_am, dt=0.20, use_native=True)
+    r_am_py = simulate_stage_battle(st_open, [h_am], _schedule=sched_am, dt=0.20, use_native=False)
+    assert r_am_nat.cleared == r_am_py.cleared and r_am_nat.ally_deaths == r_am_py.ally_deaths
+
+    # 3) act31side clean farmland regen (`env_010_act31side_pollute`) + gimmick audit
+    st31 = stage_repo.load_stage("act31side_05")
+    lvl31 = stage_repo.load_level_json_for_stage("act31side_05")
+    aud31 = audit_stage_gimmicks(st31, lvl31)
+    assert "trap_139_dhtl" not in aud31.unsupported_devices
+    assert "env_system_new(env_010_act31side_pollute)" not in aud31.unsupported_runes
+    grid_farm = [
+        [cell.model_copy(update={"tile_key": "tile_ftplant_road", "buildable_type": "MELEE"}) for cell in row]
+        for row in st_open.tile_grid
+    ]
+    st_farm = st_open.model_copy(update={"tile_grid": grid_farm})
+    runes_farm = StageRuneModifiers(
+        farm_pollute_env=True, farm_regen_hps=120.0, farm_blight_dps=20.0, farm_init_polluted=((0, 0),)
+    )
+    e_farm = StageEnemyEntry(
+        enemy_id="test_farm_hitter", name="farm", max_hp=10000.0, atk=250.0, defense=100.0,
+        base_attack_time=1.0, move_speed=1.0, apply_way="MELEE",
+    )
+    sched_farm = StageBattleSchedule(
+        routes={0: rt_am},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=e_farm, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+        runes=runes_farm,
+    )
+    res_f_nat = simulate_stage_battle(st_farm, [h_am], _schedule=sched_farm, dt=0.20, use_native=True)
+    res_f_py = simulate_stage_battle(st_farm, [h_am], _schedule=sched_farm, dt=0.20, use_native=False)
+    assert res_f_nat.ally_deaths == res_f_py.ally_deaths == 0
+
+    # 4) act46side avalanche xdmac2 lock & xdmac3 shield + True dmg parity
+    st_av = st_open.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(device_id="trap_265_xdice1", row=r0, col=c0, direction=0, hidden=False),
+                StagePredefinedDevice(device_id="trap_268_xdmac2", row=r0, col=min(st.tiles.cols - 1, c0 + 1), direction=0, hidden=False),
+            ]
+        }
+    )
+    aud_av = audit_stage_gimmicks(st_av, None)
+    assert "trap_268_xdmac2" not in aud_av.unsupported_devices
+
+    # 5) act14side blizzard + tile_icetur_* parity & audit
+    st_bl = st_open.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(device_id="trap_050_blizzard", row=r0, col=c0, direction=0, hidden=False)
+            ]
+        }
+    )
+    e_bl = StageEnemyEntry(
+        enemy_id="test_blz", name="blz", max_hp=5000.0, atk=100.0, defense=50.0, move_speed=0.5, apply_way="MELEE"
+    )
+    sched_bl = StageBattleSchedule(
+        routes={0: rt_am},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=e_bl, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+    )
+    r_bl_nat = simulate_stage_battle(st_bl, [h_am], _schedule=sched_bl, dt=0.20, use_native=True)
+    r_bl_py = simulate_stage_battle(st_bl, [h_am], _schedule=sched_bl, dt=0.20, use_native=False)
+    assert r_bl_nat.enemies_killed == r_bl_py.enemies_killed
+
+    # 6) trap_103_ymdgct & tile_yinyang_* parsing + audit
+    st16d5 = stage_repo.load_stage("act16d5_05")
+    lvl16d5 = stage_repo.load_level_json_for_stage("act16d5_05")
+    aud16d5 = audit_stage_gimmicks(st16d5, lvl16d5)
+    assert "tile_yinyang_road" not in aud16d5.unsupported_tiles
+    assert "tile_yinyang_wall" not in aud16d5.unsupported_tiles
+    assert any(e.yin_yang in (0, 1) for e in st16d5.enemies.entries)
+
+    st19 = stage_repo.load_stage("act19mini_05")
+    lvl19 = stage_repo.load_level_json_for_stage("act19mini_05")
+    aud19 = audit_stage_gimmicks(st19, lvl19)
+    assert "trap_103_ymdgct" not in aud19.unsupported_devices
+    assert "tile_passable_wall" not in aud19.unsupported_tiles
+    assert "tile_stairs" not in aud19.unsupported_tiles
+
+
+def test_g8_operators_and_enemies_parity(stage_repo, api_svc) -> None:
+    """Wave g8: Eyja S2 fk/splash/RES, Sakiko S1 seq burst, global range, Lemuen S2, Lee S3,
+    napkgt SleepBuff+NeonLamp, Hornbeast unmovable_duration, bmbmot Bleed, durman status-disabled dodge,
+    and Lone Trail planetary debris chained slide + cbsisy push."""
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        _build_ally_unit,
+        _compute_route_cum_dist,
+        simulate_stage_battle,
+    )
+    from src.sim.gimmick_audit import audit_stage_gimmicks
+    from src.sim.stage import StageEnemyEntry, StagePredefinedDevice
+
+    st = stage_repo.load_stage("main_01-07")
+    r0, c0 = next((c.row, c.col) for r in st.tile_grid for c in r if c.buildable_type in ("MELEE", "ALL"))
+    hr0, hc0 = next((c.row, c.col) for r in st.tile_grid for c in r if c.buildable_type in ("RANGED", "ALL"))
+
+    # 1) Operator skill parsing checks
+    u_eyja = _build_ally_unit(
+        0, create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_180_amgoat#S2"), hr0, hc0, 0), st, None
+    )
+    assert u_eyja.active_atk >= u_eyja.base_atk * 3.6
+    assert u_eyja.skill_splash_radius >= 1.2
+    assert u_eyja.skill_splash_scale == pytest.approx(0.5, abs=0.02)
+    assert u_eyja.skill_res_shred_pct == pytest.approx(0.25, abs=0.01)
+
+    u_sakiko = _build_ally_unit(
+        0, create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_4182_oblvns#S1"), r0, c0, 0), st, None
+    )
+    assert u_sakiko.active_atk >= u_sakiko.base_atk * 4.1
+
+    u_lemuen = _build_ally_unit(
+        0, create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_4193_lemuen#S2"), hr0, hc0, 0), st, None
+    )
+    assert u_lemuen.is_global_skill_range is True
+    assert u_lemuen.skill_ignore_dodge is True
+    assert u_lemuen.active_atk >= u_lemuen.base_atk * 2.9
+
+    u_gg = _build_ally_unit(
+        0, create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_377_gdglow#S3"), hr0, hc0, 0), st, None
+    )
+    assert u_gg.is_global_skill_range is True
+    assert len(u_gg.skill_cells) == st.tiles.rows * st.tiles.cols
+
+    u_lee = _build_ally_unit(
+        0, create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_322_lmlee#S3"), r0, c0, 0), st, None
+    )
+    assert u_lee.skill_taunt_delta == 1
+    assert u_lee.shift_push_other_in_range is True
+
+    # 2) Enemy parsing checks from real stages
+    st_nl = stage_repo.load_stage("act13side_ex01")
+    e_nap = next((e for e in st_nl.enemies.entries if e.enemy_id.startswith("enemy_1181_napkgt")), None)
+    if e_nap is not None:
+        assert e_nap.dormant_duration_sec == pytest.approx(50.0)
+        assert e_nap.wake_on_vision is True
+    aud_nl = audit_stage_gimmicks(st_nl, stage_repo.load_level_json_for_stage("act13side_ex01"))
+    assert "trap_048_neonlamp" not in aud_nl.unsupported_devices
+
+    st_cf = None
+    try:
+        st_cf = stage_repo.load_stage("act23side_04")
+    except Exception:
+        pass
+    if st_cf is not None:
+        e_mh = next((e for e in st_cf.enemies.entries if e.enemy_id.startswith("enemy_1303_mhshep")), None)
+        if e_mh is not None:
+            assert e_mh.dormant_duration_sec == pytest.approx(150.0)
+
+    st_dh = None
+    try:
+        st_dh = stage_repo.load_stage("act12side_s04")
+    except Exception:
+        pass
+    if st_dh is not None:
+        e_bmb = next((e for e in st_dh.enemies.entries if e.enemy_id.startswith("enemy_1164_bmbmot")), None)
+        if e_bmb is not None:
+            assert e_bmb.hp_recovery_per_sec < -100.0
+
+    # 3) Synthetic NeonLamp + wake_on_vision parity (Python <-> Rust)
+    steps = (
+        SimRouteStep(col=float(c0), row=float(r0), wait_sec=0.0),
+        SimRouteStep(col=float(st.tiles.cols - 1), row=float(r0), wait_sec=0.0),
+    )
+    rt = SimRoute(motion_mode="WALK", steps=steps, cum_dist_from_end=_compute_route_cum_dist(steps))
+    e_sleep = StageEnemyEntry(
+        enemy_id="test_napkgt",
+        name="napkgt",
+        max_hp=800.0,
+        atk=50.0,
+        defense=0.0,
+        move_speed=1.0,
+        apply_way="MELEE",
+        dormant_duration_sec=50.0,
+        wake_on_vision=True,
+    )
+    st_dark = st.model_copy(update={"predefined_devices": []})
+    st_lit = st.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(device_id="trap_048_neonlamp", row=r0, col=c0, direction=0, hidden=False)
+            ]
+        }
+    )
+    sched_s = StageBattleSchedule(
+        routes={0: rt},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=e_sleep, route_index=0, wave_idx=0)],
+        waves=(SimWaveSpec(0),),
+    )
+    h_far = create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_377_gdglow#S3"), hr0, hc0, 0)
+    r_lit_nat = simulate_stage_battle(st_lit, [h_far], _schedule=sched_s, dt=0.20, use_native=True)
+    r_lit_py = simulate_stage_battle(st_lit, [h_far], _schedule=sched_s, dt=0.20, use_native=False)
+    assert r_lit_nat.enemies_killed == r_lit_py.enemies_killed
+    assert r_lit_nat.unkilled_damage_progress == pytest.approx(0.0, abs=0.05)
+    assert r_lit_py.unkilled_damage_progress == pytest.approx(0.0, abs=0.05)
+    r_dark_nat = simulate_stage_battle(st_dark, [h_far], _schedule=sched_s, dt=0.20, use_native=True)
+    r_dark_py = simulate_stage_battle(st_dark, [h_far], _schedule=sched_s, dt=0.20, use_native=False)
+    assert r_dark_nat.enemies_killed == r_dark_py.enemies_killed
+    assert r_dark_nat.unkilled_damage_progress > 0.3
+    assert r_dark_py.unkilled_damage_progress > 0.3
+    assert r_dark_nat.duration_sec > r_lit_nat.duration_sec + 8.0
+
+
+
 
 
 

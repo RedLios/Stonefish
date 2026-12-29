@@ -206,8 +206,39 @@ class StageRuneModifiers:
     enemy_skill_cd_mul: dict[str, float] = field(default_factory=dict)
     enemy_skill_init_cd_mul: dict[str, float] = field(default_factory=dict)
     enemy_boom_mul: float = 1.0
+    enemy_bb_add: dict[str, dict[str, float]] = field(default_factory=dict)  # enemy_id ("" = all) -> field -> add
+    enemy_bb_mul: dict[str, dict[str, float]] = field(default_factory=dict)  # enemy_id ("" = all) -> field -> mul
     enemy_replace: dict[str, str] = field(default_factory=dict)  # src_enemy_id -> dst_enemy_id
     enemy_dynamic_abilities: dict[str, tuple[str, ...]] = field(default_factory=dict)  # enemy_id ("" = all) -> ability keys
+    # Wave g6 stage environment modifiers (`env_system_new` / `env_gbuff_new` / `cbuff_max_cost`)
+    avalanche_env: bool = False
+    avalanche_enemy_dmg: float = 5000.0
+    avalanche_char_dmg_fail: float = 5000.0
+    avalanche_char_dmg_ok: float = 750.0
+    avalanche_stun_sec: float = 10.0
+    avalanche_char_sp: float = 3.0
+    steam_env: bool = False
+    steam_ally_dmg_res: float = 0.75
+    steam_pink_ally_dps: float = 0.0
+    steam_pink_ep: float = 350.0
+    steam_pink_enemy_dmg_scale: float = 1.5
+    carnival_env: bool = False
+    fate_env: bool = False
+    fate_init_score: float = 0.0
+    fate_total_score: float = 200.0
+    fate_duration: float = 35.0
+    fate_respawn_mult: float = 0.1
+    fate_sp_bonus: float = 100.0
+    fate_cost_delta: float = -99.0
+    sleep_env: bool = False
+    enemy_cancelable_def_buff: float = 0.0
+    main16_env: bool = False
+    farm_pollute_env: bool = False
+    farm_regen_hps: float = 50.0
+    farm_blight_dps: float = 20.0
+    farm_init_polluted: tuple[tuple[int, int], ...] = ()
+    dynamic_max_cost_init: float = 0.0
+    dynamic_max_cost_ceil: float = 0.0
     # Authentic `globalBuffs` (toxic mist `periodic_damage`, DP-on-kill `kill_to_add_cost`)
     global_periodic_true_dps: float = 0.0
     global_kill_dp_gain: float = 0.0

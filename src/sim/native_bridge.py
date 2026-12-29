@@ -95,9 +95,30 @@ SUPPORTED_DEVICE_KINDS: dict[str, str] = {
     "trap_119_rdrepair": "bridge_repair",
     "trap_046_oxygen": "waterproof",
     "trap_267_xdmac1": "avalanche_trig",
-    "trap_268_xdmac2": "avalanche_trig",
-    "trap_269_xdmac3": "avalanche_trig",
+    "trap_268_xdmac2": "avalanche_lock",
+    "trap_269_xdmac3": "avalanche_shield",
+    "trap_139_dhtl": "valve",
+    "trap_103_ymdgct": "terrain_dmg_ctrl",
+    "trap_265_xdice1": "avalanche_statue",
+    "trap_264_xdplat": "avalanche_plat",
+    "trap_162_lrctrl": "lr_ctrl",
+    "trap_159_lrcore": "lr_core",
+    "trap_122_stmpq": "steam_fountain",
+    "trap_123_stmbot": "steam_bottle",
+    "trap_252_pckstp": "fate_launcher",
+    "trap_253_boxnma": "fate_bumper",
+    "trap_254_boxmac": "fate_bumper",
+    "trap_235_hlnpcm": "sleep_statue",
+    "trap_237_hlnpcb": "sleep_healer",
+    "trap_250_hlctrl": "sleep_ctrl",
+    "trap_270_spawnp": "miner_tunnel",
+    "trap_271_fowstn": "pollute_facility",
+    "trap_272_nomstn": "crate",
+    "trap_020_roadblock": "crate",
+    "trap_097_hstone": "shelter",
     "trap_145_edd": "bomb",
+    "trap_048_neonlamp": "neon_lamp",
+    "trap_328_newlamp": "neon_lamp",
 }
 
 # Devices matched directly by `device_id` in `battle_sim.py` / Rust `engine.rs` (kind="other").
@@ -160,6 +181,23 @@ SUPPORTED_TILE_KEYS: frozenset[str] = frozenset(
         "tile_cnvfuse",
         "tile_cnvfuse_fbd",
         "tile_grvtybtn",
+        "tile_bnspck_road",
+        "tile_sleep_road",
+        "tile_sleep_wall",
+        "tile_icetur_lb",
+        "tile_icetur_rb",
+        "tile_icetur_lt",
+        "tile_icetur_rt",
+        "tile_pollution_road",
+        "tile_pollution_roadf",
+        "tile_pollution_wall",
+        "tile_passable_wall",
+        "tile_passable_wall_forbidden",
+        "tile_stairs",
+        "tile_yinyang_road",
+        "tile_yinyang_wall",
+        "tile_merope",
+        "tile_rarope",
     }
 )
 
@@ -280,6 +318,7 @@ def _serialize_enemy_spec(
         "evade_trigger_hp_ratio": float(ent.evade_trigger_hp_ratio),
         "drown_dps": float(ent.drown_dps),
         "dormant_duration_sec": float(ent.dormant_duration_sec),
+        "wake_on_vision": bool(ent.wake_on_vision),
         "dormant_awake_speed_mult": float(ent.dormant_awake_speed_mult),
         "is_sentinel": bool(ent.is_sentinel),
         "sentinel_atk_buff": float(ent.sentinel_atk_buff),
@@ -308,6 +347,39 @@ def _serialize_enemy_spec(
         "carnival_disables_stealth": bool(ent.carnival_disables_stealth),
         "carnival_disables_dr": bool(ent.carnival_disables_dr),
         "self_destruct_on_attack": bool(ent.self_destruct_on_attack),
+        "is_soul_vortex": bool(ent.is_soul_vortex),
+        "soul_absorb_max": int(ent.soul_absorb_max),
+        "soul_absorb_heal_ratio": float(ent.soul_absorb_heal_ratio),
+        "storm_aura_dps": float(ent.storm_aura_dps),
+        "storm_aura_radius": float(ent.storm_aura_radius),
+        "storm_sp_recover_ratio": float(ent.storm_sp_recover_ratio),
+        "is_storm_beacon": bool(ent.is_storm_beacon),
+        "highland_hit_dmg": float(ent.highland_hit_dmg),
+        "highland_hit_strip_def": bool(ent.highland_hit_strip_def),
+        "fly_land_wait_sec": float(ent.fly_land_wait_sec),
+        "fly_land_max_cnt": int(ent.fly_land_max_cnt),
+        "avalanche_shelter_behind": bool(ent.avalanche_shelter_behind),
+        "elk_charge_cd": float(ent.elk_charge_cd),
+        "elk_charge_dur": float(ent.elk_charge_dur),
+        "elk_charge_stun": float(ent.elk_charge_stun),
+        "hole_disguise_sec": float(ent.hole_disguise_sec),
+        "stun_after_shift_sec": float(ent.stun_after_shift_sec),
+        "shift_breaks_shield_def_pct": float(ent.shift_breaks_shield_def_pct),
+        "mcreep_block_cnt": int(ent.mcreep_block_cnt),
+        "is_norport_civilian": bool(ent.is_norport_civilian),
+        "civilian_max_cost_gain": float(ent.civilian_max_cost_gain),
+        "is_norport_spy": bool(ent.is_norport_spy),
+        "spy_first_hit_scale": float(ent.spy_first_hit_scale),
+        "explode_on_block_scale": float(ent.explode_on_block_scale),
+        "explode_on_block_ep_ratio": float(ent.explode_on_block_ep_ratio),
+        "death_pink_steam": bool(ent.death_pink_steam),
+        "first_hit_boom_steam": bool(ent.first_hit_boom_steam),
+        "spreads_creep_on_death": bool(ent.spreads_creep_on_death),
+        "enemy_max_ammo": int(ent.enemy_max_ammo),
+        "enemy_reload_interval": float(ent.enemy_reload_interval),
+        "enemy_stop_to_reload": bool(ent.enemy_stop_to_reload),
+        "yin_yang": int(ent.yin_yang),
+        "block_same_yinyang_only": bool(ent.block_same_yinyang_only),
         "death_spawn_spec_idx": death_spawn_spec_idx,
         "not_count_in_total": bool(ent.not_count_in_total),
         "elemental_type": _elem_str(ent.elemental_type),
@@ -507,8 +579,11 @@ def compile_stage_native(
                     "is_endpoint": tk in ("tile_start", "tile_end"),
                     "is_start": tk in ("tile_start", "tile_flystart", "tile_ftstart"),
                     "is_creep": tk in ("tile_creep", "tile_creepf"),
+                    "creep_init": bool(cell.creep_init),
+                    "creep_spread_cd": float(cell.creep_spread_cd),
                     "is_deepwater": tk in ("tile_deepwater", "tile_deepsea"),
-                    "is_ice": tk == "tile_icestr",
+                    "is_ice": tk in ("tile_icestr", "tile_ice", "tile_icetur_lb", "tile_icetur_lt", "tile_icetur_rb", "tile_icetur_rt"),
+                    "is_passable_wall": tk in ("tile_passable_wall", "tile_passable_wall_forbidden"),
                     "is_polluted_farm": tk in ("tile_ftplant_road", "tile_ftplant_roadf", "tile_ftplant_wall"),
                     "is_broken_woodrd": tk == "tile_woodrd" and float(tbb_cell.get("dynamic", 1.0)) <= 0.0,
                     "tile_slow_pct": (
@@ -523,6 +598,13 @@ def compile_stage_native(
                     ),
                     "is_ristar_road": tk in ("tile_ristar_road", "tile_ristar_road_forbidden"),
                     "is_cnvfuse": tk in ("tile_cnvfuse", "tile_cnvfuse_fbd"),
+                    "cnvfuse_idx": (
+                        int(round(float(tbb_cell.get("line_inedex", tbb_cell.get("line_index", -1.0)))))
+                        if tk in ("tile_cnvfuse", "tile_cnvfuse_fbd")
+                        else -1
+                    ),
+                    "is_bnspck_road": tk == "tile_bnspck_road",
+                    "is_sleep_tile": tk in ("tile_sleep_road", "tile_sleep_wall"),
                     "gravity_btn_dir": (
                         {0: 3, 1: 0, 2: 1, 3: 2}.get(int(round(float(tbb_cell.get("source_direction", 2.0)))), 1)
                         if tk == "tile_grvtybtn"
@@ -648,17 +730,22 @@ def compile_stage_native(
         )
 
     devices_out: list[dict[str, Any]] = []
+    blizzard_idx = 0
     for pdev in stage.predefined_devices:
         unl_t = float(schedule.predef_unlock_times.get(pdev.alias or pdev.device_id, 0.0))
-        init_cd = (
-            7.0
-            if pdev.device_id == "trap_011_ore"
-            else (
-                3.0
-                if pdev.device_id == "trap_007_ballis"
-                else (5.0 if pdev.device_id in ("trap_050_blizzard", "trap_019_electric") else 0.0)
+        if pdev.device_id == "trap_050_blizzard":
+            init_cd = 15.0 + blizzard_idx * 10.0
+            blizzard_idx += 1
+        else:
+            init_cd = (
+                7.0
+                if pdev.device_id == "trap_011_ore"
+                else (
+                    3.0
+                    if pdev.device_id == "trap_007_ballis"
+                    else (5.0 if pdev.device_id == "trap_019_electric" else 0.0)
+                )
             )
-        )
         bb = pdev.blackboard or {}
         devices_out.append(
             {
@@ -692,9 +779,18 @@ def compile_stage_native(
         max_hp_stage = 2000.0
     high_hp_thresh = max(2400.0, median_hp * 1.55)
 
+    mcreep_route_idx: int | None = None
+    _mc_evs = schedule.branch_spawns.get("mcreep_route") or []
+    if _mc_evs and _mc_evs[0].route_index in route_idx_map:
+        mcreep_route_idx = route_idx_map[_mc_evs[0].route_index]
+
     max_lp = max(1, int(runes.global_lifepoint if runes.global_lifepoint is not None else stage.max_life_point))
     initial_dp = max(0.0, float(stage.initial_cost) + float(runes.global_initial_cost_add))
-    max_dp = float(runes.global_max_cost if runes.global_max_cost is not None else stage.max_cost)
+    max_dp = float(
+        runes.dynamic_max_cost_init
+        if (runes.dynamic_max_cost_ceil > runes.dynamic_max_cost_init > 0.0)
+        else (runes.global_max_cost if runes.global_max_cost is not None else stage.max_cost)
+    )
     dp_rate = (
         0.0
         if runes.disable_natural_dp
@@ -714,6 +810,35 @@ def compile_stage_native(
         "char_limit": char_limit,
         "global_periodic_true_dps": float(runes.global_periodic_true_dps),
         "global_kill_dp_gain": float(runes.global_kill_dp_gain),
+        "avalanche_env": bool(runes.avalanche_env),
+        "avalanche_enemy_dmg": float(runes.avalanche_enemy_dmg),
+        "avalanche_char_dmg_fail": float(runes.avalanche_char_dmg_fail),
+        "avalanche_char_dmg_ok": float(runes.avalanche_char_dmg_ok),
+        "avalanche_stun_sec": float(runes.avalanche_stun_sec),
+        "avalanche_char_sp": float(runes.avalanche_char_sp),
+        "steam_env": bool(runes.steam_env),
+        "steam_ally_dmg_res": float(runes.steam_ally_dmg_res),
+        "steam_pink_ally_dps": float(runes.steam_pink_ally_dps),
+        "steam_pink_ep": float(runes.steam_pink_ep),
+        "steam_pink_enemy_dmg_scale": float(runes.steam_pink_enemy_dmg_scale),
+        "carnival_env": bool(runes.carnival_env),
+        "fate_env": bool(runes.fate_env),
+        "fate_init_score": float(runes.fate_init_score),
+        "fate_total_score": float(runes.fate_total_score),
+        "fate_duration": float(runes.fate_duration),
+        "fate_respawn_mult": float(runes.fate_respawn_mult),
+        "fate_sp_bonus": float(runes.fate_sp_bonus),
+        "fate_cost_delta": float(runes.fate_cost_delta),
+        "sleep_env": bool(runes.sleep_env),
+        "enemy_cancelable_def_buff": float(runes.enemy_cancelable_def_buff),
+        "main16_env": bool(runes.main16_env),
+        "farm_pollute_env": bool(runes.farm_pollute_env),
+        "farm_regen_hps": float(runes.farm_regen_hps),
+        "farm_blight_dps": float(runes.farm_blight_dps),
+        "farm_init_polluted": [[int(r_p), int(c_p)] for (r_p, c_p) in runes.farm_init_polluted],
+        "dynamic_max_cost_init": float(runes.dynamic_max_cost_init),
+        "dynamic_max_cost_ceil": float(runes.dynamic_max_cost_ceil),
+        "mcreep_route_idx": mcreep_route_idx,
         "tiles": tiles,
         "routes": routes_out,
         "waves": [
@@ -1110,6 +1235,11 @@ def _serialize_ally(u: _AllyUnit, *, excluded: bool, pre_deployed_override: bool
         "shift_global_weightless": bool(u.shift_global_weightless),
         "tile_force_bonus": int(u.tile_force_bonus),
         "shift_race_force_bonus": int(u.shift_race_force_bonus),
+        "is_global_skill_range": bool(u.is_global_skill_range),
+        "skill_splash_scale": float(u.skill_splash_scale),
+        "skill_taunt_delta": int(u.skill_taunt_delta),
+        "skill_ignore_dodge": bool(u.skill_ignore_dodge),
+        "shift_push_other_in_range": bool(u.shift_push_other_in_range),
         "on_damaged_heal_flat": float(u.on_damaged_heal_flat),
         "on_damaged_heal_low_hp_flat": float(u.on_damaged_heal_low_hp_flat),
         "on_damaged_heal_low_hp_ratio": float(u.on_damaged_heal_low_hp_ratio),

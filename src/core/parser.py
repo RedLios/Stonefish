@@ -1057,7 +1057,21 @@ def _extract_kit_profile(
         )
         else 0.0
     )
-    cap_stealth = 1.0 if _has_any("은신", "위장", "隐匿", "迷彩", "Invisibility", "Camouflage") else 0.0
+    cap_stealth = (
+        1.0
+        if _has_any(
+            "은신 효과 무효화",
+            "은신 무효화",
+            "은신 해제",
+            "은신을 해제",
+            "은신 상태의 적",
+            "은신 감지",
+            "反隐",
+            "隐匿失效",
+            "隐匿效果失效",
+        )
+        else 0.0
+    )
     cap_surv = (
         1.0
         if (

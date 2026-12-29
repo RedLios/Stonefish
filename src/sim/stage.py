@@ -245,7 +245,8 @@ class StageEnemyEntry(BaseModel):
     evade_duration_sec: float = Field(default=0.0, ge=0.0)  # IC Durins: timed physical dodge duration
     evade_trigger_hp_ratio: float = Field(default=0.0, ge=0.0, le=1.0)  # IC Durin Lifeguard: triggers below 50% HP
     drown_dps: float = Field(default=0.0, ge=0.0)  # DH Water Erosion (Drown.damage) on deepwater / High Tide
-    dormant_duration_sec: float = Field(default=0.0, ge=0.0)  # DM Sarkaz dormant sleep (revive.unmove_duration)
+    dormant_duration_sec: float = Field(default=0.0, ge=0.0)  # DM Sarkaz dormant sleep (revive.unmove_duration / unmovable_duration / sleepbuff.sleep_duration)
+    wake_on_vision: bool = False  # Near Light (`sleepbuff.sleep_duration`): wakes immediately when in lamp/ally vision
     dormant_awake_speed_mult: float = Field(default=1.0, ge=0.5, le=4.0)  # DM Sarkaz awake speed multiplier (revive.move_speed)
     is_sentinel: bool = False  # DM Sarkaz Sentinel (warn.hp_ratio): alerts all dormant enemies on damage
     sentinel_atk_buff: float = Field(default=0.0, ge=0.0)
@@ -273,6 +274,41 @@ class StageEnemyEntry(BaseModel):
     carnival_disables_stealth: bool = False  # act38side Carnival Time disables stealth
     carnival_disables_dr: bool = False  # act38side Carnival Time disables damage reduction
     self_destruct_on_attack: bool = False
+    # Wave g6 P0 event/chapter traits
+    is_soul_vortex: bool = False  # Ch.14 enemy_1428_lrsoul
+    soul_absorb_max: int = Field(default=0, ge=0)  # Ch.14 lrwzrd/lrmzrd (3), lrtsia (999)
+    soul_absorb_heal_ratio: float = Field(default=0.0, ge=0.0)  # Ch.14 lrtsia heal per soul
+    storm_aura_dps: float = Field(default=0.0, ge=0.0)  # Ch.14 enemy_1420_lrmm StormAura.damage
+    storm_aura_radius: float = Field(default=0.0, ge=0.0)  # Ch.14 enemy_1420_lrmm StormAura.range_radius
+    storm_sp_recover_ratio: float = Field(default=0.0)  # Ch.14 enemy_1420_lrmm StormAura.sp_recover_ratio
+    is_storm_beacon: bool = False  # Ch.14 enemy_1421_lrchld
+    highland_hit_dmg: float = Field(default=0.0, ge=0.0)  # act46side xdsnow hitWall.value
+    highland_hit_strip_def: bool = False  # act46side xdturt
+    fly_land_wait_sec: float = Field(default=0.0, ge=0.0)  # act46side xdbird wait.wait_duration
+    fly_land_max_cnt: int = Field(default=0, ge=0)  # act46side xdbird land_trigger.land_cnt_max
+    avalanche_shelter_behind: bool = False  # act46side xdmush
+    elk_charge_cd: float = Field(default=0.0, ge=0.0)  # act46side xdelk
+    elk_charge_dur: float = Field(default=0.0, ge=0.0)
+    elk_charge_stun: float = Field(default=0.0, ge=0.0)
+    hole_disguise_sec: float = Field(default=0.0, ge=0.0)  # act44side ymghol EndHole.duration
+    stun_after_shift_sec: float = Field(default=0.0, ge=0.0)  # act44side ymgds StunAfterUnbalance.stun
+    shift_breaks_shield_def_pct: float = Field(default=0.0, ge=0.0, le=1.0)  # act44side ymgsld DefDesc.def
+    mcreep_block_cnt: int = Field(default=0, ge=0)  # Ch.16 BlockMcreep.block_mcreep_cnt
+    is_norport_civilian: bool = False  # Ch.12 enemy_1313_wdfmr
+    civilian_max_cost_gain: float = Field(default=0.0, ge=0.0)
+    is_norport_spy: bool = False  # Ch.12 enemy_1314_wdnjd
+    spy_first_hit_scale: float = Field(default=1.0, ge=1.0)
+    explode_on_block_scale: float = Field(default=0.0, ge=0.0)  # act38side cnvpcar
+    explode_on_block_ep_ratio: float = Field(default=0.0, ge=0.0)
+    death_pink_steam: bool = False  # act27side ddlamb/tplamb/rllamb
+    first_hit_boom_steam: bool = False  # act27side rllamb
+    # Wave g7 P0/P1 event traits
+    spreads_creep_on_death: bool = False  # act17side reef/fish/mussel creep spread on death
+    enemy_max_ammo: int = Field(default=0, ge=0)  # act42side hlsnip ammo count
+    enemy_reload_interval: float = Field(default=0.0, ge=0.0)  # act42side AddBulletTrigger.interval
+    enemy_stop_to_reload: bool = False  # act42side hlsnip reloads in place
+    yin_yang: int = Field(default=-1, ge=-1, le=1)  # act16d5 yinyang.dynamic (-1 none, 0 hui, 1 ming)
+    block_same_yinyang_only: bool = False  # act16d5 same-color block rule
     # Full data-driven enemy attributes, stances, elemental/cold/heal/bind/summon skills
     attack_speed: float = Field(default=100.0, gt=0.0)
     not_count_in_total: bool = False
@@ -403,6 +439,8 @@ class StageTileCell(BaseModel):
     height_type: str = "LOWLAND"  # LOWLAND | HIGHLAND
     passable_mask: str = "ALL"  # ALL | FLY_ONLY | NONE
     blackboard: dict[str, float] = Field(default_factory=dict)
+    creep_init: bool = False
+    creep_spread_cd: float = Field(default=0.0, ge=0.0)
 
     @property
     def yin_yang(self) -> int | None:
@@ -920,15 +958,20 @@ def _extract_tiles_and_routes(
                                 t_bb[str(b_it["key"])] = float(b_it["value"])
                             except (TypeError, ValueError):
                                 pass
+                    _t_key_str = str(t_obj.get("tileKey") or "")
+                    _creep_init = _t_key_str in ("tile_creep", "tile_creepf") and float(t_bb.get("mode", 0.0)) >= 1.0
+                    _creep_cd = float(t_bb.get("cooldown", 0.0)) if _creep_init else 0.0
                     row_cells.append(
                         StageTileCell(
                             row=r_idx,
                             col=c_idx,
-                            tile_key=str(t_obj.get("tileKey") or ""),
+                            tile_key=_t_key_str,
                             buildable_type=str(t_obj.get("buildableType") or "NONE"),
                             height_type=str(t_obj.get("heightType") or "LOWLAND"),
                             passable_mask=str(t_obj.get("passableMask") or "ALL"),
                             blackboard=t_bb,
+                            creep_init=_creep_init,
+                            creep_spread_cd=max(0.0, _creep_cd),
                         )
                     )
                 else:
@@ -1816,6 +1859,17 @@ def _resolve_stage_enemy_entry(
         pd_int = max(0.5, float(bb_map.get("periodic_damage.interval") or 1.0))
         e_hp_rec -= pd_self_dmg / pd_int
         is_self_hp_drain = True
+    # Self-bleed enemies (e.g. `enemy_1164_bmbmot*` 4-5% max HP/s, `enemy_10014_sgrich*` 500-625 HP/s);
+    # excludes `unbalanced_bleed.*` and `crash_bleed.*` which only trigger on shift/crash.
+    bleed_hp_r = float(bb_map.get("bleed.hp_ratio") or 0.0)
+    bleed_dmg = float(bb_map.get("bleed.damage") or 0.0)
+    bleed_int = max(0.5, float(bb_map.get("bleed.interval") or 1.0))
+    if bleed_hp_r > 0.0:
+        e_hp_rec -= (e_hp * bleed_hp_r) / bleed_int
+        is_self_hp_drain = True
+    elif bleed_dmg > 0.0:
+        e_hp_rec -= bleed_dmg / bleed_int
+        is_self_hp_drain = True
     raw_p_hit = float(_extract_mval(attrs.get("damageHitratePhysical"), 1.0) or 1.0)
     raw_m_hit = float(_extract_mval(attrs.get("damageHitrateMagical"), 1.0) or 1.0)
     raw_evade = max(0.0, float(bb_map.get("evade.prob") or 0.0))
@@ -1828,7 +1882,14 @@ def _resolve_stage_enemy_entry(
         and ("물리 및 마법" not in ability_text)
     )
     evade_only_unblocked = ("저지당하고 있지 않을 때" in ability_text) and evade_p > 0.0
-    dodge_disabled_by_status = ("상태 이상" in ability_text and "무효" in ability_text and evade_p > 0.0)
+    dodge_disabled_by_status = (
+        evade_p > 0.0
+        and (
+            evade_dur > 0.0
+            or ("상태 이상" in ability_text and "무효" in ability_text)
+            or evade_phys_only
+        )
+    )
     phys_hitrate = max(0.10, min(1.0, (raw_p_hit if 0.0 < raw_p_hit <= 1.0 else 1.0) * (1.0 - evade_p)))
     arts_hitrate = max(
         0.10,
@@ -1838,8 +1899,16 @@ def _resolve_stage_enemy_entry(
     # Dossoles Holiday Water Erosion (Drown.damage on deepwater / High Tide)
     drown_dps = max(0.0, float(bb_map.get("drown.damage") or 0.0))
 
-    # Darknights Memoir Sarkaz Dormant + Sentinel Alert AI (data-driven from talentBlackboard)
-    dormant_dur = max(0.0, float(bb_map.get("revive.unmove_duration") or 0.0))
+    # Darknights Memoir / Hornbeast / Near Light dormant sleep (data-driven from talentBlackboard)
+    sleep_vis_dur = max(0.0, float(bb_map.get("sleepbuff.sleep_duration") or 0.0))
+    unmov_dur = max(0.0, float(bb_map.get("revive.unmovable_duration") or 0.0))
+    dormant_dur = max(
+        0.0,
+        float(bb_map.get("revive.unmove_duration") or 0.0),
+        unmov_dur,
+        sleep_vis_dur,
+    )
+    wake_on_vision = sleep_vis_dur > 0.0
     dormant_spd_mult = float(bb_map.get("revive.move_speed") or 1.0)
     if dormant_dur <= 0.0 or not (0.5 <= dormant_spd_mult <= 4.0):
         dormant_spd_mult = 1.0
@@ -1903,16 +1972,40 @@ def _resolve_stage_enemy_entry(
         lp_reduce = 0
         e_apply = "NONE"
 
+    _noncombat_explicit_ids = {
+        "enemy_1420_lrmm",
+        "enemy_1421_lrchld",
+        "enemy_1334_ristar",
+        "enemy_10092_hlslp",
+        "enemy_10092_hlslp_1",
+        "enemy_10092_hlslp_2",
+        "enemy_10092_hlslp_3",
+        "enemy_10111_ymgpck",
+        "enemy_10111_ymgpck_2",
+        "enemy_1265_durcar",
+        "enemy_1343_ltrock",
+        "enemy_1343_ltrock_2",
+        "enemy_1294_duchns",
+        "enemy_1294_duchns_2",
+        "enemy_1177_dufrbl_2",
+        "enemy_1211_msfsui",
+        "enemy_1312_ymillu",
+    }
     _is_noncombat_env = (
-        not_count
-        and lp_reduce == 0
-        and (
-            e_apply == "NONE"
-            or "stormaura.damage" in bb_map
-            or eid in ("enemy_1420_lrmm", "enemy_1421_lrchld", "enemy_1334_ristar")
-            or any(k in ability_text for k in ("공격 불가", "공격할 수 없", "无法被攻击", "永久无敌"))
+        eid in _noncombat_explicit_ids
+        or (
+            not_count
+            and lp_reduce == 0
+            and (
+                e_apply == "NONE"
+                or "stormaura.damage" in bb_map
+                or any(k in ability_text for k in ("공격 불가", "공격할 수 없", "无法被攻击", "永久无敌"))
+            )
         )
     )
+    if _is_noncombat_env:
+        not_count = True
+        lp_reduce = 0
     is_untargetable = _is_friendly_npc or _is_noncombat_env
 
     block_cost = 1
@@ -2003,6 +2096,8 @@ def _resolve_stage_enemy_entry(
     death_spawn_enemy_id = (
         bb_str_map.get("deadspawn.enemy_key")
         or bb_str_map.get("deathrattle.enemy_key")
+        or bb_str_map.get("boom[ddlamb].enemy_key")
+        or bb_str_map.get("boom[tplamb].enemy_key")
         or ""
     )
     death_spawn_cnt = min(
@@ -2013,8 +2108,11 @@ def _resolve_stage_enemy_entry(
         ),
     )
     if death_spawn_cnt == 0 and death_spawn_enemy_id:
-        m_dc = re.search(r"([2-4])\s*(?:마리|체|기|개)", ability_text)
-        death_spawn_cnt = int(m_dc.group(1)) if m_dc else 1
+        if "boom[ddlamb].enemy_key" in bb_str_map:
+            death_spawn_cnt = 1
+        else:
+            m_dc = re.search(r"([2-4])\s*(?:마리|체|기|개)", ability_text)
+            death_spawn_cnt = int(m_dc.group(1)) if m_dc else 1
     death_spawn_consume_on_attack = float(bb_map.get("deadspawn.cnt_add") or 0.0) < 0.0
     carnival_disables_stealth = "광란의 시간이 되면 은신 무효화" in ability_text
     carnival_disables_dr = ("광란의 시간이 되면 무효화" in ability_text) and not carnival_disables_stealth
@@ -2028,6 +2126,91 @@ def _resolve_stage_enemy_entry(
     )
     if charge_speed_bonus > 0.0 and charge_atk_scale <= 1.0:
         charge_atk_scale = 1.65
+
+    # Wave g6 P0 event/chapter enemy traits
+    # Ch.14 Soul Vortex & Active Originium Storm
+    is_soul_vortex = eid == "enemy_1428_lrsoul"
+    soul_absorb_max = 0
+    soul_absorb_heal_ratio = 0.0
+    if eid.startswith(("enemy_1429_lrwzrd", "enemy_1431_lrmzrd")):
+        soul_absorb_max = 3
+    elif eid.startswith("enemy_1554_lrtsia"):
+        soul_absorb_max = 999
+        soul_absorb_heal_ratio = 0.05
+    elif "영혼의 소용돌이를" in ability_text and "흡수" in ability_text:
+        m_sa = re.search(r"최대\s*(\d+)", ability_text)
+        soul_absorb_max = int(m_sa.group(1)) if m_sa else 3
+        if "회복" in ability_text:
+            soul_absorb_heal_ratio = 0.05
+    storm_aura_dps = max(0.0, float(bb_map.get("stormaura.damage") or 0.0))
+    storm_aura_radius = max(0.0, float(bb_map.get("stormaura.range_radius") or 0.0))
+    storm_sp_recover_ratio = float(bb_map.get("stormaura.sp_recover_ratio") or 0.0)
+    is_storm_beacon = eid == "enemy_1421_lrchld"
+    # Kjerag Avalanche (act46side)
+    highland_hit_dmg = max(0.0, float(bb_map.get("hitwall.value") or 0.0))
+    highland_hit_strip_def = "고지대에 부딪힐 시 모든 방어력과 마법 저항 상실" in ability_text
+    fly_land_wait_sec = max(0.0, float(bb_map.get("wait.wait_duration") or 0.0)) if eid.startswith("enemy_10140_xdbird") or "고지대에 착륙" in ability_text else 0.0
+    fly_land_max_cnt = max(0, int(round(float(bb_map.get("land_trigger.land_cnt_max") or 0.0)))) if fly_land_wait_sec > 0.0 else 0
+    avalanche_shelter_behind = "눈사태의 영향으로부터 면역" in ability_text
+    elk_charge_cd = 0.0
+    elk_charge_dur = 0.0
+    elk_charge_stun = 0.0
+    if eid.startswith("enemy_10144_xdelk") or "각력 대결" in ability_text:
+        elk_charge_stun = max(0.0, float(bb_map.get("data.attack@fail_duration") or 5.0))
+        elk_charge_cd = 20.0
+        elk_charge_dur = 8.0
+        for sk_el in (merged.get("skills") or []):
+            if str(sk_el.get("prefabKey") or "").lower() == "skill":
+                cd_el = float(sk_el.get("cooldown") or 0.0)
+                if cd_el > 0.0:
+                    elk_charge_cd = cd_el
+                for sb_el in (sk_el.get("blackboard") or []):
+                    if str(sb_el.get("key") or "").lower() == "duration":
+                        elk_charge_dur = max(1.0, float(sb_el.get("value") or 8.0))
+    # Ato / Fate (act44side)
+    hole_disguise_sec = max(0.0, float(bb_map.get("endhole.duration") or 0.0))
+    stun_after_shift_sec = max(0.0, float(bb_map.get("stunafterunbalance.stun") or 0.0))
+    _def_desc = float(bb_map.get("defdesc.def") or 0.0)
+    shift_breaks_shield_def_pct = min(0.95, max(0.0, abs(_def_desc))) if _def_desc < 0.0 else 0.0
+    # Ch.16 Miner Guerrilla block count
+    mcreep_block_cnt = max(0, int(round(float(bb_map.get("blockmcreep.block_mcreep_cnt") or 0.0))))
+    # Ch.12 Norport civilian / spy
+    is_norport_civilian = eid == "enemy_1313_wdfmr"
+    civilian_max_cost_gain = max(0.0, float(bb_map.get("civiliantalent.max_cost") or (2.0 if is_norport_civilian else 0.0)))
+    is_norport_spy = eid.startswith("enemy_1314_wdnjd")
+    spy_first_hit_scale = max(1.0, float(bb_map.get("enhancedattack.atk_scale") or 1.0)) if is_norport_spy else 1.0
+    # Carnevale (act38side) snack cart explode on block
+    explode_on_block_scale = 0.0
+    explode_on_block_ep_ratio = 0.0
+    if "저지당하면 폭발" in ability_text or eid.startswith("enemy_10037_cnvpcar"):
+        explode_on_block_scale = max(0.5, float(bb_map.get("killed.atk_scale") or 1.0))
+        explode_on_block_ep_ratio = max(0.0, float(bb_map.get("killed.ep_damage_ratio") or 0.2))
+        death_boom_atk_scale = 0.0  # avoid double-explosion on kill
+    # Volcano / Steam (act27side)
+    death_pink_steam = (
+        eid.startswith(("enemy_1344_ddlamb", "enemy_1345_tplamb", "enemy_1348_rllamb"))
+        or "처치당한 곳에 분홍 증기 생성" in ability_text
+    )
+    first_hit_boom_steam = eid.startswith("enemy_1348_rllamb") or "첫 공격 시 폭발을 일으켜" in ability_text
+    # Wave g7 P0/P1 traits: Stultifera Navis creep spread, Laterano enemy ammo/reload, Who is Real yinyang
+    spreads_creep_on_death = (
+        ("명흔" in ability_text and any(k in ability_text for k in ("생성", "남김", "퍼뜨")))
+        or eid.startswith(("enemy_1229_dsreef", "enemy_1230_dsfsh", "enemy_1232_dsmssl"))
+    )
+    enemy_reload_interval = max(0.0, float(bb_map.get("addbullettrigger.interval") or 0.0))
+    _ammo_m = re.search(r"최대\s*탄약\s*[:：]?\s*(\d+)", ability_text)
+    enemy_max_ammo = int(_ammo_m.group(1)) if _ammo_m else (1 if enemy_reload_interval > 0.0 else 0)
+    enemy_stop_to_reload = (
+        "탄약이 없을 시 그 자리에서 장전" in ability_text
+        or eid.startswith("enemy_10088_hlsnip")
+    )
+    if enemy_stop_to_reload and enemy_max_ammo <= 0:
+        enemy_max_ammo = 1
+    if enemy_stop_to_reload and enemy_reload_interval <= 0.0:
+        enemy_reload_interval = 8.0
+    _yy_raw = bb_map.get("yinyang.dynamic")
+    enemy_yin_yang = int(round(_yy_raw)) if _yy_raw in (0, 1, 0.0, 1.0) else -1
+    block_same_yinyang_only = "같은 속성의 아군 유닛만 막을 수 있다" in ability_text
 
     # Build concise Korean tactical gimmick tags for quick scanning in UI & CLI
     g_tags: list[str] = []
@@ -2131,6 +2314,7 @@ def _resolve_stage_enemy_entry(
         evade_trigger_hp_ratio=round(evade_hp_trig, 3),
         drown_dps=round(drown_dps, 1),
         dormant_duration_sec=round(dormant_dur, 1),
+        wake_on_vision=wake_on_vision,
         dormant_awake_speed_mult=round(dormant_spd_mult, 3),
         is_sentinel=is_sentinel,
         sentinel_atk_buff=round(sentinel_atk_buff, 3),
@@ -2158,6 +2342,39 @@ def _resolve_stage_enemy_entry(
         carnival_disables_stealth=carnival_disables_stealth,
         carnival_disables_dr=carnival_disables_dr,
         self_destruct_on_attack=self_destruct_on_attack,
+        is_soul_vortex=is_soul_vortex,
+        soul_absorb_max=soul_absorb_max,
+        soul_absorb_heal_ratio=round(soul_absorb_heal_ratio, 3),
+        storm_aura_dps=round(storm_aura_dps, 1),
+        storm_aura_radius=round(storm_aura_radius, 2),
+        storm_sp_recover_ratio=round(storm_sp_recover_ratio, 3),
+        is_storm_beacon=is_storm_beacon,
+        highland_hit_dmg=round(highland_hit_dmg, 1),
+        highland_hit_strip_def=highland_hit_strip_def,
+        fly_land_wait_sec=round(fly_land_wait_sec, 1),
+        fly_land_max_cnt=fly_land_max_cnt,
+        avalanche_shelter_behind=avalanche_shelter_behind,
+        elk_charge_cd=round(elk_charge_cd, 1),
+        elk_charge_dur=round(elk_charge_dur, 1),
+        elk_charge_stun=round(elk_charge_stun, 1),
+        hole_disguise_sec=round(hole_disguise_sec, 1),
+        stun_after_shift_sec=round(stun_after_shift_sec, 1),
+        shift_breaks_shield_def_pct=round(shift_breaks_shield_def_pct, 3),
+        mcreep_block_cnt=mcreep_block_cnt,
+        is_norport_civilian=is_norport_civilian,
+        civilian_max_cost_gain=round(civilian_max_cost_gain, 1),
+        is_norport_spy=is_norport_spy,
+        spy_first_hit_scale=round(spy_first_hit_scale, 2),
+        explode_on_block_scale=round(explode_on_block_scale, 3),
+        explode_on_block_ep_ratio=round(explode_on_block_ep_ratio, 3),
+        death_pink_steam=death_pink_steam,
+        first_hit_boom_steam=first_hit_boom_steam,
+        spreads_creep_on_death=spreads_creep_on_death,
+        enemy_max_ammo=enemy_max_ammo,
+        enemy_reload_interval=round(enemy_reload_interval, 2),
+        enemy_stop_to_reload=enemy_stop_to_reload,
+        yin_yang=enemy_yin_yang,
+        block_same_yinyang_only=block_same_yinyang_only,
         attack_speed=round(e_aspd, 1),
         not_count_in_total=not_count,
         elemental_type=elem_type,

@@ -31,15 +31,12 @@ from src.sim.stage import StageProfile, StageRepository
 # generic skill/talent parsing (e.g. civilian protection, Norport spy reveal, boss map scripts).
 SPECIAL_UNSUPPORTED_ENEMY_SCRIPTS: dict[str, str] = {
     "enemy_3001_upeopl": "우르수스 평민(보호 대상 민간인 미구현)",
-    "enemy_1313_wdfmr": "노포트 평민(시야/민간인 판별 미구현)",
-    "enemy_1314_wdnjd": "밀정(시야 판별 미구현)",
     "enemy_1367_dseed": "블러드 앰버(제단/선혈 기믹 미구현)",
     "enemy_1369_bmbcar1": "위상 폭탄(선혈/주술 기믹 미구현)",
     "enemy_1370_bmbcar2": "중립 위상 폭탄(미구현)",
     "enemy_1504_cqbw": "보스 W(지뢰/C4 특수 패턴 미구현)",
     "enemy_1508_faust": "보스 파우스트(보라 발리스타 소환/은신 저격 미구현)",
     "enemy_1266_nhapos": "나흐체러르 추종자(유충 포식 기믹 미구현)",
-    "enemy_1420_lrmm": "활성 오리지늄 폭풍(14지 특수 기믹 미구현)",
     "enemy_10072_mpprhd": "PRTS 침입 호출(15지 특수 기믹 미구현)",
     "enemy_10211_murad": "누출원(17지 균열 기믹 미구현)",
 }
