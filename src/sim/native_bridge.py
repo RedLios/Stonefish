@@ -69,34 +69,111 @@ def clear_native_stage_cache() -> None:
     _COMPILED_STAGE_CACHE.clear()
 
 
+# Single Source of Truth (SSOT) for simulator-supported devices & tiles.
+# Adding a new device/tile handler here automatically enables it in the simulator
+# AND clears the corresponding solid warning in `gimmick_audit`.
+SUPPORTED_DEVICE_KINDS: dict[str, str] = {
+    "trap_011_ore": "originium_altar",
+    "trap_007_ballis": "ballista",
+    "trap_012_mine": "mine",
+    "trap_018_bomb": "bomb",
+    "trap_014_tower": "gramophone",
+    "trap_058_gunctrl": "londinium_cannon",
+    "trap_050_blizzard": "blizzard",
+    "trap_019_electric": "electric",
+    "trap_001_crate": "crate",
+    "trap_043_dupilr": "pillar",
+    "trap_111_wdfarm": "supply",
+    "trap_121_gractrl": "gravity_ctrl",
+    "trap_141_sheltr": "shelter",
+    "trap_247_crfilm": "camera",
+    "trap_236_hlnpcs": "npc_turret",
+    "trap_186_cnvfwks": "fireworks",
+    "trap_060_bouncy": "saints_hand",
+    "trap_080_garage": "garage",
+    "trap_081_turngear": "turngear",
+    "trap_119_rdrepair": "bridge_repair",
+    "trap_046_oxygen": "waterproof",
+    "trap_267_xdmac1": "avalanche_trig",
+    "trap_268_xdmac2": "avalanche_trig",
+    "trap_269_xdmac3": "avalanche_trig",
+    "trap_145_edd": "bomb",
+}
+
+# Devices matched directly by `device_id` in `battle_sim.py` / Rust `engine.rs` (kind="other").
+SUPPORTED_DIRECT_DEVICE_IDS: frozenset[str] = frozenset({"trap_042_tidectrl"})
+
+SUPPORTED_DEVICE_IDS: frozenset[str] = frozenset(SUPPORTED_DEVICE_KINDS) | SUPPORTED_DIRECT_DEVICE_IDS
+
+# Decorative/non-combat devices that do not alter battle outcomes (reported as soft warnings in CLI).
+COSMETIC_DEVICE_IDS: frozenset[str] = frozenset()
+
+# Tiles fully handled by `compile_stage_native` below (structural + combat/buff/hazard).
+SUPPORTED_TILE_KEYS: frozenset[str] = frozenset(
+    {
+        # Structural / pathing
+        "tile_road",
+        "tile_wall",
+        "tile_start",
+        "tile_ftstart",
+        "tile_flystart",
+        "tile_end",
+        "tile_forbidden",
+        "tile_empty",
+        "tile_floor",
+        "tile_fence",
+        "tile_fence_bound",
+        "tile_telin",
+        "tile_telout",
+        "tile_hole",
+        # Buff / camouflage / shift
+        "tile_defup",
+        "tile_healing",
+        "tile_gazebo",
+        "tile_bigforce",
+        *CAMOUFLAGE_TILE_KEYS,
+        # Hazard / event terrain compiled in `compile_stage_native`
+        "tile_volcano",
+        "tile_volspread",
+        "tile_infection",
+        "tile_corrosion",
+        "tile_corrosion_2",
+        "tile_defbreak",
+        "tile_poison",
+        "tile_icestr",
+        "tile_mire",
+        "tile_quicksand",
+        "tile_toxic",
+        "tile_toxichill",
+        "tile_toxicroad",
+        "tile_toxicwall",
+        "tile_creep",
+        "tile_creepf",
+        "tile_deepwater",
+        "tile_deepsea",
+        "tile_ftplant_road",
+        "tile_ftplant_roadf",
+        "tile_ftplant_wall",
+        "tile_woodrd",
+        "tile_ristar_road",
+        "tile_ristar_road_forbidden",
+        "tile_cnvfuse",
+        "tile_cnvfuse_fbd",
+        "tile_grvtybtn",
+    }
+)
+
+# Visual/UI-hint tiles with zero combat impact (reported as soft warnings in CLI, hidden from GUI).
+COSMETIC_TILE_KEYS: frozenset[str] = frozenset(
+    {
+        "tile_rcm_crate",
+        "tile_rcm_operator",
+    }
+)
+
+
 def _device_kind_str(device_id: str) -> str:
-    return {
-        "trap_011_ore": "originium_altar",
-        "trap_007_ballis": "ballista",
-        "trap_012_mine": "mine",
-        "trap_018_bomb": "bomb",
-        "trap_014_tower": "gramophone",
-        "trap_058_gunctrl": "londinium_cannon",
-        "trap_050_blizzard": "blizzard",
-        "trap_019_electric": "electric",
-        "trap_001_crate": "crate",
-        "trap_043_dupilr": "pillar",
-        "trap_111_wdfarm": "supply",
-        "trap_121_gractrl": "gravity_ctrl",
-        "trap_141_sheltr": "shelter",
-        "trap_247_crfilm": "camera",
-        "trap_236_hlnpcs": "npc_turret",
-        "trap_186_cnvfwks": "fireworks",
-        "trap_060_bouncy": "saints_hand",
-        "trap_080_garage": "garage",
-        "trap_081_turngear": "turngear",
-        "trap_119_rdrepair": "bridge_repair",
-        "trap_046_oxygen": "waterproof",
-        "trap_267_xdmac1": "avalanche_trig",
-        "trap_268_xdmac2": "avalanche_trig",
-        "trap_269_xdmac3": "avalanche_trig",
-        "trap_145_edd": "bomb",
-    }.get(device_id, "other")
+    return SUPPORTED_DEVICE_KINDS.get(device_id, "other")
 
 
 def _elem_str(val: str) -> str:

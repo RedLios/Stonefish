@@ -21,14 +21,11 @@ from typing import Any, Sequence
 
 from src.core.roster import RosterEntry, UserRoster
 from src.ml.active_learner import can_place_loadout_on_cell, create_manual_placement_hint
-from src.ml.placement_transformer import (
-    _SUPPORTED_SIM_TILES,
-    _UNSUPPORTED_ENEMY_GIMMICKS,
-    _UNSUPPORTED_RUNE_KEYS,
-)
 from src.operators.loadout import LoadoutSimilarityEngine, OperatorLoadout
 from src.sim.battle_sim import simulate_stage_battle
+from src.sim.gimmick_audit import StageGimmickAudit, audit_stage_gimmicks
 from src.sim.native_bridge import (
+    SUPPORTED_DEVICE_IDS as _SUPPORTED_DEVICES,
     compile_episode_json,
     compile_full_action_episode_json,
     compile_stage_native,
@@ -40,34 +37,6 @@ try:
     import stonefish_sim as _native  # type: ignore[import-not-found]
 except Exception:
     _native = None
-
-
-_SUPPORTED_DEVICES: frozenset[str] = frozenset(
-    {
-        "trap_001_crate",
-        "trap_007_ballis",
-        "trap_011_ore",
-        "trap_012_mine",
-        "trap_014_tower",
-        "trap_018_bomb",
-        "trap_019_electric",
-        "trap_043_dupilr",
-        "trap_050_blizzard",
-        "trap_058_gunctrl",
-        "trap_111_wdfarm",
-    }
-)
-
-
-@dataclass
-class StageGimmickAudit:
-    stage_id: str
-    stage_code: str
-    is_clean: bool
-    unsupported_tiles: list[str] = field(default_factory=list)
-    unsupported_runes: list[str] = field(default_factory=list)
-    unsupported_enemies: list[str] = field(default_factory=list)
-    unsupported_devices: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -123,47 +92,6 @@ def _replay_class(failure_mode: str) -> str:
     if failure_mode == "unsupported_gimmick":
         return "unsupported_mechanics"
     return "failed_to_reproduce"
-
-
-def audit_stage_gimmicks(stage: StageProfile, level_json: dict[str, Any] | None) -> StageGimmickAudit:
-    """Classify whether `stage` uses any tiles, runes, devices, or enemies not yet modeled in the simulator."""
-    unsup_tiles: set[str] = set()
-    for row in stage.tile_grid:
-        for cell in row:
-            if cell.tile_key and cell.tile_key not in _SUPPORTED_SIM_TILES:
-                unsup_tiles.add(cell.tile_key)
-
-    unsup_runes: set[str] = set()
-    if level_json:
-        for rn in level_json.get("runes") or []:
-            rk = str(rn.get("key") or "")
-            if rk in _UNSUPPORTED_RUNE_KEYS:
-                unsup_runes.add(rk)
-        for gb in (level_json.get("globalBuffs") or []):
-            gk = str(gb.get("prefabKey") or "")
-            if gk in _UNSUPPORTED_RUNE_KEYS:
-                unsup_runes.add(gk)
-
-    unsup_enemies: set[str] = set()
-    for ent in stage.enemies.entries:
-        if ent.enemy_id in _UNSUPPORTED_ENEMY_GIMMICKS:
-            unsup_enemies.add(f"{ent.enemy_id}({ent.name})")
-
-    unsup_devices: set[str] = set()
-    for pdev in stage.predefined_devices:
-        if pdev.device_id and pdev.device_id not in _SUPPORTED_DEVICES:
-            unsup_devices.add(pdev.device_id)
-
-    is_clean = not (unsup_tiles or unsup_runes or unsup_enemies or unsup_devices)
-    return StageGimmickAudit(
-        stage_id=stage.stage_id,
-        stage_code=stage.code,
-        is_clean=is_clean,
-        unsupported_tiles=sorted(unsup_tiles),
-        unsupported_runes=sorted(unsup_runes),
-        unsupported_enemies=sorted(unsup_enemies),
-        unsupported_devices=sorted(unsup_devices),
-    )
 
 
 def _resolve_loadout(

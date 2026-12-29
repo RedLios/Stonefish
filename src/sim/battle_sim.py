@@ -123,6 +123,25 @@ def _matches_profession_mask(pmask: str, profession: str) -> bool:
     return pmask == profession
 
 
+# Cosmetic / UI-only runes & globalBuffs that have zero effect on battle simulation.
+# Still recorded in `StageRuneModifiers.soft_unhandled_runes` for CLI visibility,
+# but excluded from GUI solid warnings.
+COSMETIC_RUNE_KEYS: frozenset[str] = frozenset(
+    {
+        "level_bgm_change",
+        "level_camera_change",
+        "level_ui_hide",
+        "level_forbid_dialog",
+        "level_forbid_pause",
+        "level_forbid_speed",
+        "level_hide_stage_name",
+        "level_disable_auto_battle",
+        "level_ban_char_skill_hint",
+        "global_forbid_pause",
+    }
+)
+
+
 def _parse_stage_runes(
     level_json: dict[str, Any] | None,
     *,
@@ -169,6 +188,19 @@ def _parse_stage_runes(
     enabled_hg: set[str] = set()
     disabled_hg: set[str] = set()
     predef_overrides: dict[str, bool] = {}
+    unhandled_solid: list[str] = []
+    unhandled_soft: list[str] = []
+
+    def _record_unhandled(rkey: str, *, force_soft: bool = False) -> None:
+        if not rkey:
+            return
+        base_key = rkey.split("(", 1)[0]
+        if force_soft or base_key in COSMETIC_RUNE_KEYS:
+            if rkey not in unhandled_soft:
+                unhandled_soft.append(rkey)
+        else:
+            if rkey not in unhandled_solid:
+                unhandled_solid.append(rkey)
 
     for r in level_json.get("runes") or []:
         if not isinstance(r, dict):
@@ -207,6 +239,8 @@ def _parse_stage_runes(
             mc_ceil = bb_num.get("max_cost_ceil") or 0.0
             if mc_v > 0.0 and not (mc_ceil > mc_v):
                 max_cost_ov = mc_v
+            elif mc_ceil > mc_v:
+                _record_unhandled("cbuff_max_cost(dynamic)")
         elif key in ("global_placable_char_num_add", "gbuff_placable_char_num"):
             placable_delta += int(round(bb_num.get("value", 0.0)))
         elif key == "global_forbid_location":
@@ -272,9 +306,13 @@ def _parse_stage_runes(
             if sc > 0.1:
                 e_rng[target_eid] = e_rng.get(target_eid, 1.0) * sc
         elif key in ("enemy_talent_blackb_mul", "enemy_skill_blackb_mul"):
+            matched_boom = False
             for bk, bv in bb_num.items():
                 if "boom" in bk and "atk_scale" in bk and bv > 0.1:
                     e_boom_mul *= bv
+                    matched_boom = True
+            if not matched_boom:
+                _record_unhandled(key)
         elif key == "level_hidden_group_enable":
             hg_k = bb_str.get("key", "").strip()
             if hg_k:
@@ -326,6 +364,9 @@ def _parse_stage_runes(
             c_filt = bb_str.get("char", bb_str.get("character", "")).strip()
             if sc > 0.05 and abs(sc - 1.0) > 1e-4:
                 skill_cd_rules.append((pmask, bmask, c_filt, sc))
+        elif key:
+            # Automatically capture any rune key not implemented above (SSOT!)
+            _record_unhandled(key)
 
     # Parse `globalBuffs` (toxic mist `periodic_damage`, DP-on-kill `kill_to_add_cost`)
     g_toxic_dps = 0.0
@@ -349,6 +390,19 @@ def _parse_stage_runes(
         elif pk == "kill_to_add_cost":
             g_kill_dp += max(1.0, gbb.get("cost", 2.0))
             disable_nat_dp = True
+        elif pk:
+            _record_unhandled(pk)
+
+    # Inspect inactive-difficulty runes (e.g. FOUR_STAR/SIX_STAR CM runes in Normal mode)
+    # as soft warnings so CLI can see them without raising a GUI solid warning.
+    if not challenge_mode and any(
+        isinstance(r, dict) and str(r.get("difficultyMask") or "ALL").upper() not in allowed_masks
+        for r in (level_json.get("runes") or [])
+    ):
+        cm_runes = _parse_stage_runes(level_json, challenge_mode=True, map_rows=map_rows)
+        for rk_cm in cm_runes.unhandled_runes:
+            if rk_cm not in unhandled_solid:
+                _record_unhandled(f"{rk_cm}(CM)", force_soft=True)
 
     return StageRuneModifiers(
         global_lifepoint=g_lp,
@@ -386,6 +440,8 @@ def _parse_stage_runes(
         enabled_hidden_groups=frozenset(enabled_hg - disabled_hg),
         disabled_hidden_groups=frozenset(disabled_hg),
         predef_enable_overrides=predef_overrides,
+        unhandled_runes=tuple(unhandled_solid),
+        soft_unhandled_runes=tuple(unhandled_soft),
     )
 
 

@@ -1895,35 +1895,55 @@ export const MapViewerView: React.FC<Props> = ({
             </div>
           );
         })()}
-        {detail?.gimmick_audit && !detail.gimmick_audit.is_clean && (
-          <div
-            style={{
-              padding: "4px 8px",
-              border: "1px solid rgba(245,158,11,0.42)",
-              background: "rgba(69,26,3,0.38)",
-              fontSize: 10.5,
-              color: "#fcd34d",
-              display: "flex",
-              flexWrap: "wrap",
-              gap: 6,
-              alignItems: "center",
-            }}
-          >
-            <b>⚠ 시뮬레이터 미지원 기믹 감지:</b>
-            {detail.gimmick_audit.unsupported_tiles.length > 0 && (
-              <span>타일({detail.gimmick_audit.unsupported_tiles.join(", ")})</span>
-            )}
-            {detail.gimmick_audit.unsupported_devices.length > 0 && (
-              <span>장치({detail.gimmick_audit.unsupported_devices.join(", ")})</span>
-            )}
-            {detail.gimmick_audit.unsupported_runes.length > 0 && (
-              <span>룬({detail.gimmick_audit.unsupported_runes.join(", ")})</span>
-            )}
-            {detail.gimmick_audit.unsupported_enemies.length > 0 && (
-              <span>적({detail.gimmick_audit.unsupported_enemies.slice(0, 4).join(", ")})</span>
-            )}
-          </div>
-        )}
+        {detail?.gimmick_audit && !detail.gimmick_audit.is_clean && (() => {
+          const ga = detail.gimmick_audit;
+          const solid = ga.solid_warnings ?? [];
+          const tileItems = solid.length > 0
+            ? solid.filter((w) => w.category === "tile").map((w) => w.detail)
+            : ga.unsupported_tiles;
+          const deviceItems = solid.length > 0
+            ? solid.filter((w) => w.category === "device").map((w) => w.detail)
+            : ga.unsupported_devices;
+          const runeItems = solid.length > 0
+            ? solid.filter((w) => w.category === "rune").map((w) => w.detail)
+            : ga.unsupported_runes;
+          const enemyItems = solid.length > 0
+            ? solid.filter((w) => w.category === "enemy").map((w) => w.detail)
+            : ga.unsupported_enemies;
+          return (
+            <div
+              style={{
+                padding: "5px 9px",
+                border: "1px solid rgba(245,158,11,0.48)",
+                background: "rgba(69,26,3,0.42)",
+                fontSize: 10.5,
+                color: "#fcd34d",
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 8,
+                alignItems: "center",
+              }}
+              title="시뮬레이터 전투 결과에 영향을 주는 미구현 기믹/적 특성 (Solid Warn)"
+            >
+              <b>⚠ 미구현 기믹·특성 경고:</b>
+              {tileItems.length > 0 && (
+                <span>타일({tileItems.join(", ")})</span>
+              )}
+              {deviceItems.length > 0 && (
+                <span>장치({deviceItems.join(", ")})</span>
+              )}
+              {runeItems.length > 0 && (
+                <span>룬({runeItems.join(", ")})</span>
+              )}
+              {enemyItems.length > 0 && (
+                <span>
+                  적 특성({enemyItems.slice(0, 4).join(", ")}
+                  {enemyItems.length > 4 ? ` 외 ${enemyItems.length - 4}종` : ""})
+                </span>
+              )}
+            </div>
+          );
+        })()}
 
         {(busyMsg || banner) && (
           <div

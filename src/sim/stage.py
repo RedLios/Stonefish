@@ -345,6 +345,9 @@ class StageEnemyEntry(BaseModel):
     devour_move_speed_delta: float = Field(default=0.0)
     abilities: list[EnemyAbilityItem] = Field(default_factory=list)
     gimmick_tags: list[str] = Field(default_factory=list)
+    # Automatically tracked by `_resolve_stage_enemy_entry` (SSOT: no manual enemy list needed)
+    unhandled_skills: list[str] = Field(default_factory=list)
+    unhandled_talents: list[str] = Field(default_factory=list)
 
     @property
     def unconditional_boom_scale(self) -> float:
@@ -1104,6 +1107,35 @@ def parse_stage_layout_from_level_json(
     )
 
 
+class _TrackedDict(dict):
+    """Lightweight dict wrapper that records which existing keys were read by the parser."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.consumed: set[str] = set()
+
+    def mark(self, key: str) -> None:
+        if super().__contains__(key):
+            self.consumed.add(key)
+
+    def __getitem__(self, key: str) -> Any:
+        val = super().__getitem__(key)
+        self.consumed.add(key)
+        return val
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if super().__contains__(key):
+            self.consumed.add(key)
+            return super().__getitem__(key)
+        return default
+
+    def __contains__(self, key: object) -> bool:
+        hit = super().__contains__(key)
+        if hit and isinstance(key, str):
+            self.consumed.add(key)
+        return hit
+
+
 def _resolve_stage_enemy_entry(
     eid: str,
     cnt: int,
@@ -1212,17 +1244,17 @@ def _resolve_stage_enemy_entry(
     # Inspect combined official ability + description + talentBlackboard + skills for tactical gimmicks
     ability_text = " ".join(a.text for a in abilities)
     combined_text = f"{e_name} {db_desc} {hb_desc} {ability_text}"
-    bb_map: dict[str, float] = {}
-    bb_str_map: dict[str, str] = {}
+    bb_map: _TrackedDict = _TrackedDict()
+    bb_str_map: _TrackedDict = _TrackedDict()
     for b in (merged.get("talentBlackboard") or []):
         if isinstance(b, dict) and b.get("key") is not None:
             kl = str(b["key"]).lower()
             try:
-                bb_map[kl] = float(b.get("value") or 0.0)
+                dict.__setitem__(bb_map, kl, float(b.get("value") or 0.0))
             except (TypeError, ValueError):
                 pass
             if b.get("valueStr"):
-                bb_str_map[kl] = str(b["valueStr"]).strip()
+                dict.__setitem__(bb_str_map, kl, str(b["valueStr"]).strip())
     bb_keys = set(bb_map.keys()) | set(bb_str_map.keys())
 
     has_sil_ability = any(a.text_format == "SILENCE" for a in abilities)
@@ -1316,6 +1348,7 @@ def _resolve_stage_enemy_entry(
     for bk, bv in bb_map.items():
         if ("ep_damage_ratio" in bk or "epdamage" in bk) and "ratio" in bk and bv > 0.0:
             ep_ratio = max(ep_ratio, min(3.0, bv))
+            bb_map.mark(bk)
     deals_elem = bool(elem_type) or ep_ratio > 0.0 or any(
         k in combined_text for k in ("원소 손상", "원소 피해")
     )
@@ -1347,6 +1380,8 @@ def _resolve_stage_enemy_entry(
         reborn_dur = 0.0
         has_explicit_p2_atk = False
         for bk, bv in bb_map.items():
+            if "reborn" in bk or "revive" in bk:
+                bb_map.mark(bk)
             if ("reborn_invincible" in bk or "revive_invincible" in bk) and "duration" in bk and bv > 0.0:
                 invuln_dur = max(invuln_dur, bv)
             elif ("reborn" in bk or "revive" in bk) and bk.endswith("duration") and bv > 0.0:
@@ -1471,6 +1506,7 @@ def _resolve_stage_enemy_entry(
     def_down_flat = 0.0
     for bk, bv in bb_map.items():
         if ("defdown" in bk or "def_down" in bk or "def_debuff" in bk) and "def" in bk and bv < 0.0:
+            bb_map.mark(bk)
             val = abs(bv)
             if val <= 1.0:
                 splash_def_down_pct = max(splash_def_down_pct, min(0.85, val))
@@ -1484,12 +1520,14 @@ def _resolve_stage_enemy_entry(
         for bk, bv in bb_map.items():
             if "def" in bk and "penetrate" in bk and 0.0 < bv <= 1.0:
                 def_ignore_pct = max(def_ignore_pct, bv)
+                bb_map.mark(bk)
         if def_ignore_pct <= 0.0:
             def_ignore_pct = 0.5 if "50%" in ability_text else (0.3 if "30%" in ability_text else 0.4)
     if "마법 저항" in ability_text and "무시" in ability_text:
         for bk, bv in bb_map.items():
             if "magic_resist" in bk and "penetrate" in bk and bv > 0.0:
                 res_ignore_flat = max(res_ignore_flat, min(100.0, bv))
+                bb_map.mark(bk)
         if res_ignore_flat <= 0.0:
             res_ignore_flat = 20.0
 
@@ -1513,6 +1551,7 @@ def _resolve_stage_enemy_entry(
             if "atkup" in bk and bk.endswith(".atk") and bv > 0.0:
                 enrage_atk_bonus = max(enrage_atk_bonus, bv)
                 enrage_hp_ratio = max(enrage_hp_ratio, 0.5)
+                bb_map.mark(bk)
 
     # Cold / Freeze / Death-freeze / Frozen bonus damage
     cold_duration = 0.0
@@ -1606,6 +1645,8 @@ def _resolve_stage_enemy_entry(
     summon_cooldown = 0.0
     summon_init_cd = 0.0
 
+    unhandled_skills: list[str] = []
+    unhandled_passive_skills: list[str] = []
     for sk in (merged.get("skills") or []):
         if not isinstance(sk, dict):
             continue
@@ -1613,6 +1654,10 @@ def _resolve_stage_enemy_entry(
         is_phase2_sk_variant = any(tag in pkey for tag in ("[half]", "[phase2]", "[rage]"))
         cd = float(sk.get("cooldown") or 0.0)
         init_cd = float(sk.get("initCooldown") or 0.0)
+        sk_handled = any(
+            tok in pkey
+            for tok in ("immo_trigger[reborning]", "immo[rage]", "devour")
+        ) or pkey == "awake"
         s_bb: dict[str, float] = {}
         s_str: dict[str, str] = {}
         for item in (sk.get("blackboard") or []):
@@ -1630,21 +1675,26 @@ def _resolve_stage_enemy_entry(
             deals_elem = True
             if not elem_type:
                 elem_type = "NERVOUS"
+            sk_handled = True
 
         if "blink" in pkey:
             blink_dist = max(blink_dist, float(s_bb.get("dist") or 1.5))
             blink_cooldown = max(blink_cooldown, cd if cd > 0.5 else 15.0)
+            sk_handled = True
         if "stun" in pkey or (s_bb.get("stun", 0.0) > 0.0 and cd > 0.5):
             s_dur = float(s_bb.get("stun") or s_bb.get("duration") or 2.5)
             if s_dur > 0.0:
                 stun_on_hit_sec = max(stun_on_hit_sec, min(10.0, s_dur))
                 stun_skill_cooldown = max(stun_skill_cooldown, cd if cd > 0.5 else 8.0)
+                sk_handled = True
         if "cold" in pkey or "freeze" in s_bb:
             f_dur = float(s_bb.get("freeze") or s_bb.get("duration") or 5.0)
             if f_dur > 0.0:
                 cold_duration = max(cold_duration, min(5.0, f_dur))
+                sk_handled = True
         if "multiattack" in pkey:
             multi_target_count = max(multi_target_count, int(round(float(s_bb.get("max_target") or 2.0))))
+            sk_handled = True
         if pkey in ("boom", "boomb") or "boom" in pkey:
             b_sc = float(s_bb.get("atk_scale") or 0.0)
             if b_sc > 0.0:
@@ -1653,6 +1703,7 @@ def _resolve_stage_enemy_entry(
                 death_boom_radius = max(death_boom_radius, float(s_bb["range_radius"]))
             if float(s_bb.get("freeze") or 0.0) > 0.0:
                 freeze_on_death_sec = max(freeze_on_death_sec, min(5.0, float(s_bb["freeze"])))
+            sk_handled = True
         if "charge" in pkey and (
             float(s_bb.get("move_speed") or 0.0) > 0.0
             or float(s_bb.get("atk_scale") or 0.0) > 1.0
@@ -1660,6 +1711,7 @@ def _resolve_stage_enemy_entry(
         ):
             charge_speed_bonus = max(charge_speed_bonus, float(s_bb.get("move_speed") or 0.6))
             charge_atk_scale = max(charge_atk_scale, float(s_bb.get("atk_scale") or 1.6))
+            sk_handled = True
         if "heal" in pkey or float(s_bb.get("heal_scale") or 0.0) > 0.0:
             is_enemy_healer = True
             if float(s_bb.get("heal_scale") or 0.0) > 0.0:
@@ -1670,6 +1722,7 @@ def _resolve_stage_enemy_entry(
                 heal_targets = max(heal_targets, min(6, int(round(float(s_bb["max_target"])))))
             if cd > 0.5:
                 heal_cooldown = max(heal_cooldown, cd)
+            sk_handled = True
         if "lasso" in pkey or "bind" in pkey:
             b_dur = float(s_bb.get("hit_duration") or s_bb.get("duration") or 8.0)
             if b_dur > 0.0:
@@ -1677,10 +1730,12 @@ def _resolve_stage_enemy_entry(
                 bind_cooldown = max(bind_cooldown, cd if cd > 0.5 else 15.0)
                 bind_dps_scale = max(bind_dps_scale, float(s_bb.get("atk_scale") or 0.45))
                 bind_range = max(bind_range, float(s_bb.get("range_radius") or e_rng or 2.8))
+                sk_handled = True
         if "shield" in pkey and float(s_bb.get("max_cnt") or 0.0) > 0.0:
             enemy_shield_stacks = max(enemy_shield_stacks, min(20, int(round(float(s_bb["max_cnt"])))))
             if cd > 1.0:
                 enemy_shield_cooldown = max(enemy_shield_cooldown, cd)
+            sk_handled = True
         if "dragon_fire.basedamage" in s_bb and 0.5 < cd < 600.0:
             # Periodic burning DoT skill (e.g., Talulah DragonFire); do not let [Half] overwrite Phase-1 CDs!
             if dot_skill_dps <= 0.0 or ((not is_phase2_sk_variant) and cd < dot_skill_cooldown):
@@ -1689,49 +1744,62 @@ def _resolve_stage_enemy_entry(
                 dot_skill_burst_dmg = max(dot_skill_burst_dmg, float(s_bb.get("dragon_fire.addondamage") or 0.0))
                 dot_skill_cooldown = cd if (dot_skill_cooldown <= 0.0 or not is_phase2_sk_variant) else dot_skill_cooldown
                 dot_skill_init_cd = (init_cd if init_cd > 0.0 else cd) if (dot_skill_init_cd <= 0.0 or not is_phase2_sk_variant) else dot_skill_init_cd
+            sk_handled = True
         if ("summon" in pkey or pkey == "spawn") and s_str.get("enemy_key") and 1.0 < cd < 600.0:
             summon_enemy_id = s_str["enemy_key"]
             summon_count = max(1, min(4, int(round(float(s_bb.get("cnt") or 1.0)))))
             summon_cooldown = cd
             summon_init_cd = init_cd if init_cd > 0.0 else cd
+            sk_handled = True
 
-        if cd <= 0.5 or cd >= 600.0:
-            continue
-        s_rad = max(
-            float(s_bb.get("range_radius") or 0.0),
-            float(s_bb.get("projectile_range") or 0.0),
-        )
-        s_scale = max(float(s_bb.get("atk_scale") or 0.0), float(s_bb.get("magic_atk_scale") or 0.0))
-        if s_rad >= 0.8 and s_scale >= 0.5:
-            if s_scale > aoe_skill_atk_scale or (
-                s_scale == aoe_skill_atk_scale
-                and (aoe_skill_cooldown <= 0.0 or ((not is_phase2_sk_variant) and cd < aoe_skill_cooldown))
-            ):
-                aoe_skill_radius = s_rad
-                aoe_skill_atk_scale = s_scale
-                aoe_skill_cooldown = cd
-                aoe_skill_init_cd = init_cd if init_cd > 0.0 else cd
-                if float(s_bb.get("attack_speed") or 0.0) < 0.0:
-                    skill_aspd_debuff = min(skill_aspd_debuff, float(s_bb["attack_speed"]))
-                    skill_aspd_debuff_dur = max(skill_aspd_debuff_dur, float(s_bb.get("duration") or 6.0))
-        elif s_scale >= 1.15 and any(k in pkey for k in ("power", "bigattack", "heavy", "spear", "cross", "slash", "snipe")):
-            if s_scale > power_skill_atk_scale:
-                power_skill_atk_scale = s_scale
-                power_skill_cooldown = cd
-                power_skill_init_cd = init_cd if init_cd > 0.0 else cd
-                is_patriot_spear = ("spear" in pkey) or ("가장 먼 곳의 고지대" in ability_text)
-                power_skill_target_mode = "farthest_ranged" if is_patriot_spear else "aggro"
-                power_skill_range = 99.0 if is_patriot_spear else max(s_rad, 0.0)
-                power_skill_is_physical = is_patriot_spear and ("물리 대미지" in ability_text or "magic" not in pkey)
-                power_skill_is_arts = (not power_skill_is_physical) and (
-                    ("magic" in pkey) or ("magic_atk_scale" in s_bb) or deals_arts
-                )
+        if 0.5 < cd < 600.0:
+            s_rad = max(
+                float(s_bb.get("range_radius") or 0.0),
+                float(s_bb.get("projectile_range") or 0.0),
+            )
+            s_scale = max(float(s_bb.get("atk_scale") or 0.0), float(s_bb.get("magic_atk_scale") or 0.0))
+            if s_rad >= 0.8 and s_scale >= 0.5:
+                sk_handled = True
+                if s_scale > aoe_skill_atk_scale or (
+                    s_scale == aoe_skill_atk_scale
+                    and (aoe_skill_cooldown <= 0.0 or ((not is_phase2_sk_variant) and cd < aoe_skill_cooldown))
+                ):
+                    aoe_skill_radius = s_rad
+                    aoe_skill_atk_scale = s_scale
+                    aoe_skill_cooldown = cd
+                    aoe_skill_init_cd = init_cd if init_cd > 0.0 else cd
+                    if float(s_bb.get("attack_speed") or 0.0) < 0.0:
+                        skill_aspd_debuff = min(skill_aspd_debuff, float(s_bb["attack_speed"]))
+                        skill_aspd_debuff_dur = max(skill_aspd_debuff_dur, float(s_bb.get("duration") or 6.0))
+            elif s_scale >= 1.15 and any(k in pkey for k in ("power", "bigattack", "heavy", "spear", "cross", "slash", "snipe")):
+                sk_handled = True
+                if s_scale > power_skill_atk_scale:
+                    power_skill_atk_scale = s_scale
+                    power_skill_cooldown = cd
+                    power_skill_init_cd = init_cd if init_cd > 0.0 else cd
+                    is_patriot_spear = ("spear" in pkey) or ("가장 먼 곳의 고지대" in ability_text)
+                    power_skill_target_mode = "farthest_ranged" if is_patriot_spear else "aggro"
+                    power_skill_range = 99.0 if is_patriot_spear else max(s_rad, 0.0)
+                    power_skill_is_physical = is_patriot_spear and ("물리 대미지" in ability_text or "magic" not in pkey)
+                    power_skill_is_arts = (not power_skill_is_physical) and (
+                        ("magic" in pkey) or ("magic_atk_scale" in s_bb) or deals_arts
+                    )
+
+        if not sk_handled and pkey:
+            if 0.5 < cd < 600.0:
+                if pkey not in unhandled_skills:
+                    unhandled_skills.append(pkey)
+            else:
+                tag = f"skill:{pkey}"
+                if tag not in unhandled_passive_skills:
+                    unhandled_passive_skills.append(tag)
 
     # Extended authentic enemy attributes & talentBlackboard traits
     e_taunt = int(round(float(_extract_mval(attrs.get("tauntLevel"), 0) or 0)))
     for bk, bv in bb_map.items():
         if "taunt_level" in bk and bv != 0.0:
             e_taunt = max(e_taunt, int(round(bv)))
+            bb_map.mark(bk)
     e_hp_rec = float(_extract_mval(attrs.get("hpRecoveryPerSec"), 0.0) or 0.0)
     # Self-HP-draining enemies (Possessed Soldiers/Throwers, Bloodwitches, Sarkaz Drones):
     # `talentBlackboard.periodic_damage.damage` drains their own HP every second!
@@ -1917,6 +1985,7 @@ def _resolve_stage_enemy_entry(
         if bk.endswith(".damage_resistance") and 0.0 < bv < 0.95:
             cap_dr = 0.90 if dmg_red_only_unblocked else 0.80
             dmg_red = max(dmg_red, min(cap_dr, bv))
+            bb_map.mark(bk)
     if (
         not dmg_red_only_unblocked
         and dmg_red > 0.50
@@ -2159,6 +2228,15 @@ def _resolve_stage_enemy_entry(
         devour_move_speed_delta=round(devour_move_speed_delta, 3),
         abilities=abilities,
         gimmick_tags=g_tags,
+        unhandled_skills=unhandled_skills,
+        unhandled_talents=sorted(
+            {
+                k.split(".", 1)[0]
+                for k in (bb_keys - bb_map.consumed - bb_str_map.consumed)
+                if k
+            }
+        )
+        + unhandled_passive_skills,
     )
 
 

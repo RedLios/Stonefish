@@ -215,6 +215,9 @@ class StageRuneModifiers:
     enabled_hidden_groups: frozenset[str] = frozenset()
     disabled_hidden_groups: frozenset[str] = frozenset()
     predef_enable_overrides: dict[str, bool] = field(default_factory=dict)
+    # Automatically populated by `_parse_stage_runes` (SSOT: no separate manual list!)
+    unhandled_runes: tuple[str, ...] = ()
+    soft_unhandled_runes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
