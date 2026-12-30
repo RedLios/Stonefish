@@ -3782,6 +3782,119 @@ def test_g19_robots_and_core_operator_skills_parity(stage_repo, api_svc) -> None
     assert len(rep.infos) <= 5, f"expected <= 5 remaining ZERO_PARSED_EFFECT infos, got {len(rep.infos)}: {[(x.char_id, x.skill_slot) for x in rep.infos]}"
 
 
+def test_g20_cn_operator_fallback_and_parity(stage_repo, api_svc):
+    """Verify KR-primary + CN-fallback merge adds 20 CN-only operators (441 total) with Python↔Rust parity."""
+    import json
+    from pathlib import Path
+
+    from src.core.config import ARTIFACTS_DIR, DATA_DIR
+    from src.core.ranges import load_range_table
+    from src.operators.loadout import LoadoutSimilarityEngine
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        UserRoster,
+        _build_ally_unit,
+        _compute_route_cum_dist,
+        _lookup_char_table_data,
+        _lookup_skill_level_data,
+    )
+    from src.sim.stage import StageEnemyEntry
+
+    eng = LoadoutSimilarityEngine.from_artifacts(ARTIFACTS_DIR)
+    op_map = {lo.operator.char_id: lo.operator for lo in eng.bundle.loadouts}
+    lo_map = {f"{lo.operator.char_id}#S{lo.skill_slot}": lo for lo in eng.bundle.loadouts}
+
+    # 1) All 8 zoot CN-only ops + new CN-only subprofessions loaded
+    assert len(op_map) >= 441
+    for cid in (
+        "char_4217_makoto",
+        "char_1015_aglna2",
+        "char_4247_oxi",
+        "char_4244_tocka",
+        "char_4231_clemnt",
+        "char_4235_thumpy",
+        "char_4237_jcinta",
+        "char_4246_dminon",
+    ):
+        assert cid in op_map, f"Missing CN-only zoot operator {cid}"
+    assert op_map["char_4170_hdbell"].sub_profession_id == "dispatcher"
+    assert op_map["char_4240_roland"].sub_profession_id == "mechanizedrifleman"
+
+    # 2) KR primary preservation (never overwritten by CN)
+    assert op_map["char_002_amiya"].name == "아미야"
+
+    # 3) Runtime Excel table fallback lookups (skill, char, range)
+    assert _lookup_skill_level_data("skchr_makoto_3", 10) is not None
+    assert _lookup_char_table_data("char_4247_oxi") is not None
+    rt = load_range_table()
+    kr_rt_path = DATA_DIR / "kr" / "gamedata" / "excel" / "range_table.json"
+    cn_rt_path = DATA_DIR / "cn" / "gamedata" / "excel" / "range_table.json"
+    if kr_rt_path.exists() and cn_rt_path.exists():
+        kr_rids = set(json.loads(kr_rt_path.read_text(encoding="utf-8")).keys())
+        cn_rids = set(json.loads(cn_rt_path.read_text(encoding="utf-8")).keys())
+        for cn_only_rid in (cn_rids - kr_rids):
+            assert cn_only_rid in rt, f"Missing CN-only range ID {cn_only_rid}"
+
+    # 4) CN skill parsing checks (Aigis S1 self-stun, Talulah S3 fire wave channel, Jacinta S2 DP)
+    st = stage_repo.load_stage("main_01-07").model_copy(update={"initial_cost": 99})
+    roster = UserRoster()
+    u_aigis = _build_ally_unit(0, create_manual_placement_hint(st, lo_map["char_4218_aigis#S1"], 1, 2, 0), st, roster)
+    assert u_aigis.skill_end_self_stun_sec == pytest.approx(10.0)
+    assert u_aigis.skill_stun_sec == 0.0
+
+    u_oxi = _build_ally_unit(0, create_manual_placement_hint(st, lo_map["char_4247_oxi#S3"], 2, 2, 0), st, roster)
+    assert u_oxi.damage_type == "ARTS"
+    assert u_oxi.active_damage_type == "ARTS"
+    assert u_oxi.skill_stops_attacking is False
+    assert len(u_oxi.skill_cells) == st.tiles.rows * st.tiles.cols
+
+    u_mak = _build_ally_unit(0, create_manual_placement_hint(st, lo_map["char_4217_makoto#S3"], 2, 2, 0), st, roster)
+    assert u_mak.duration == 20.0
+    assert u_mak.is_power_strike is False
+    assert u_mak.active_damage_type == "ARTS"
+    assert u_mak.active_atk >= u_mak.base_atk * 4.0
+    assert u_mak.active_targets >= 4
+
+    u_clem = _build_ally_unit(0, create_manual_placement_hint(st, lo_map["char_4231_clemnt#S3"], 2, 2, 0), st, roster)
+    assert u_clem.ammo_max >= 10
+
+    u_jcin = _build_ally_unit(0, create_manual_placement_hint(st, lo_map["char_4237_jcinta#S2"], 2, 2, 0), st, roster)
+    assert u_jcin.dp_gen_amount >= 20.0
+
+    # 5) Python <-> Rust parity deploying CN-only operators (Makoto S3, Angelina Alter S3, Talulah S3)
+    mr, mc = next((c.row, c.col) for row in st.tile_grid for c in row if c.buildable_type == "MELEE" and c.row >= 1 and c.col >= 2)
+    rr, rc = next((c.row, c.col) for row in st.tile_grid for c in row if c.buildable_type == "RANGED" and c.row >= 1 and c.col >= 2)
+    steps = (SimRouteStep(col=float(mc + 1), row=float(mr), wait_sec=0.0), SimRouteStep(col=float(mc), row=float(mr), wait_sec=20.0))
+    rt_sim = SimRoute(motion_mode="WALK", steps=steps, cum_dist_from_end=_compute_route_cum_dist(steps))
+    sc = StageBattleSchedule(
+        routes={0: rt_sim},
+        spawns=[
+            SimSpawnEvent(
+                spawn_time=0.0,
+                enemy=StageEnemyEntry(enemy_id="cn_dummy", name="cn_dummy", max_hp=25000.0, atk=50.0, defense=200.0, magic_resistance=15.0, move_speed=0.5, apply_way="MELEE"),
+                route_index=0,
+                wave_idx=0,
+            )
+        ],
+        waves=(SimWaveSpec(0),),
+    )
+    hints = [
+        create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_4217_makoto#S3"), mr, mc, 0),
+        create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_1015_aglna2#S3"), rr, rc, 0),
+        create_manual_placement_hint(st, api_svc._resolve_loadout_spec("char_4247_oxi#S3"), mr, mc + 1, 0),
+    ]
+    r_py = simulate_stage_battle(st, hints, _schedule=sc, skill_timings={(mr, mc): "immediate", (rr, rc): "immediate", (mr, mc + 1): "immediate"}, dt=0.20, use_native=False)
+    r_rs = simulate_stage_battle(st, hints, _schedule=sc, skill_timings={(mr, mc): "immediate", (rr, rc): "immediate", (mr, mc + 1): "immediate"}, dt=0.20, use_native=True)
+    assert (r_rs.cleared, r_rs.enemies_killed, r_rs.leaked_count, r_rs.ally_deaths) == (
+        r_py.cleared, r_py.enemies_killed, r_py.leaked_count, r_py.ally_deaths
+    )
+    assert abs(r_rs.duration_sec - r_py.duration_sec) <= 0.4, (r_rs.duration_sec, r_py.duration_sec)
+
+
 
 
 

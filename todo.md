@@ -6,19 +6,19 @@
 # 시뮬레이터 기믹 구현 TODO 체크리스트
 
 > 기준 벤치마크:
-> - **최신 전체 기준 (`g19`, `records/zoot_full_actions.jsonl`, `n = 15,777`, 1,855개 스테이지, `--dt 0.20 --no-camp --realistic-roster --max-per-stage 10`)**: Overall Clear **69.01%** (`10,887/15,777`, `g18` 68.79% → **+0.22pp / +34 clears**, `g13` 68.34% → **+0.67pp / +106 clears**) · 3★ **57.37%** (`g18` **+0.10pp**) · AvgKill **80.25%** (**+0.10pp**) · **전 카테고리 미지원 0 (`Tiles 0 · Runes 0 · Devices 0 · Enemies 0`)** · Clean Non-Camp **n = 15,777** (**100.0%**) · Clean Static Core **n = 13,844** (**73.04%**, `10,111/13,844`, `g18` **+0.19pp / +26 clears**, Normal **75.34%** / CM **62.37%**, 3★ **61.13%**) · Failure Modes(전체): `dps_or_block_leak` **1,489** (-9) · `frontline_collapse` **1,400** (-17) · `early_dp_or_rush` **1,064** (-2) · `redeploy_script` **888** (-7) · `timeout` **49** · `unsupported_gimmick` **0** · Skipped: `uncached_stage` **1,107** · `missing_char` **422** · `camp_*` 제외 **2,272**
+> - **최신 전체 기준 (`g20`, `records/zoot_full_actions.jsonl`, `n = 15,856`, 1,855개 스테이지, `--dt 0.20 --no-camp --realistic-roster --max-per-stage 10`)**: **`missing_char` 422 → 0 (100% 해소)** · Overall Clear **68.88%** (`10,921/15,856`, `g19` 10,887 → **+34 clears / +79 evaluated**) · 3★ **57.20%** (`9,069`, **+17**) · AvgKill **80.19%** · **전 카테고리 미지원 0 (`Tiles 0 · Runes 0 · Devices 0 · Enemies 0`)** · Clean Static Core **n = 13,904** (**72.90%**, `10,136/13,904`, `g19` 10,111 → **+25 clears / +60 evaluated**, Normal **75.26%** / CM **61.96%**, 3★ **60.95%**) · **CN-only 422건 단독**: **47.6% → 64.5%** (**+16.9pp**, Clean Static **67.3%**, CM **11.5% → 55.8%**) · Failure Modes(Clean Static Core): `dps_or_block_leak` **1,394** · `frontline_collapse` **1,389** · `early_dp_or_rush` **947** · `timeout` **38** · Skipped: `uncached_stage` **1,107** · `missing_char` **0** · `camp_*` 제외 **2,272**
 > - **RL 목표선**: Overall Clear **75~78%** · Clean Static Core **82~85%** + Negative/Precision 테스트 구축
-> - **완료 기믹 및 이전 벤치마크 이력 (`g1`~`g19`)**: [docs/completed-gimmicks.md](docs/completed-gimmicks.md)
+> - **완료 기믹 및 이전 벤치마크 이력 (`g1`~`g20`)**: [docs/completed-gimmicks.md](docs/completed-gimmicks.md)
 
 ---
 
-## Phase 2 오차 저감 진행 (`g19` 완료 → `g20` 우선 과제)
+## Phase 2 오차 저감 진행 (`g20` 완료 → `g21` 우선 과제)
 
-> `g14`~`g19` 상세 완료 항목은 [docs/completed-gimmicks.md](docs/completed-gimmicks.md) 참고 (`g19`: 1★ 로봇 8종 `uses_deploy_limit=False` + 배치 즉시 재능(`Lancet-2`, `THRM-EX`, `Castle-3`, `Friston-3`, `CONFESS-47`), `데겐블레허 S3`·`위디 S2`·`Mon3tr S1/S2`·`슈 S3`·`르무엔 S2`·`ZERO_PARSED_EFFECT` 키 보강, `skill_audit` **오류 0 · 경고 0 · 정보 ≤ 5** → Overall **69.01% (+34 clears, 프리픽스 회귀 0)**, Clean Static Core **73.04% (+26 clears)**).
+> `g14`~`g20` 상세 완료 항목은 [docs/completed-gimmicks.md](docs/completed-gimmicks.md) 참고 (`g20`: **KR 우선 + CN 폴백 통합**으로 CN 전용 오퍼 20종·스킬 134종·사거리 2종·모듈/서브직군(`dispatcher`, `mechanizedrifleman`) 연동, **441 오퍼 / 991 로드아웃**, **`missing_char` 422 → 0**, `makoto`/`oxi`/`clemnt`/`tocka`/`jcinta`/`aigis` 중문 파싱 및 스킬 수정 → CN-only 422건 **47.6% → 64.5%**, Overall **10,921/15,856 (+34 clears)**, `skill_audit` **오류 0 · 경고 0 · 정보 3**, 7개 스위트 **112/112** 통과).
 
-### 1. 우선 오차 저감 대상 (`g20` 후보)
-- [ ] **1★ 로봇 & 저재현 오퍼 잔여 메커니즘 심화**: `Friston-3`(`20.8%`), `THRM-EX`(`23.8%`, 3s 지연 자폭), `Castle-3`(`27.8%`), `위디 S2`(`20.0%`, 물대포 소환수+밀치기), `네크라스 S3`(`26.7%`, 망령 소환/합체), `Mon3tr S1`(`35.9%`), `노시스 S1`(`38.5%`), `리 S3`(`39.1%`), `실버애쉬 더 레인프로스트 S2`(`37.5%`, `counsellor` 특성)
-- [ ] **CN 전용 오퍼 8종 폴백 연동** (`missing_char` **422건 스킵** 복원: `char_4217_makoto`, `char_1015_aglna2`, `char_4247_oxi` 등 `data/cn/gamedata` 연동)
+### 1. 우선 오차 저감 대상 (`g21` 후보)
+- [ ] **1★ 로봇 & 저재현 오퍼 잔여 메커니즘 심화**: `Friston-3`(`17.4%`), `위디 S2`(`20.0%`, 물대포 소환수+밀치기), `THRM-EX`(`23.8%`, 3s 지연 자폭), `네크라스 S3`(`26.7%`, 망령 소환/합체), `Castle-3`(`27.8%`), `Mon3tr S1`(`38.5%`), `노시스 S1`(`38.5%`), `실버애쉬 더 레인프로스트 S2`(`38.9%`), `리 S3`(`39.7%`), `링 S1`(`41.2%`), `르무엔 S2`(`41.7%`), `휴머스 S1`(`43.8%`)
+- [x] ~~**CN 전용 오퍼 폴백 연동** (`missing_char` **422건 스킵** 복원 → **0건**)~~ — `g20` 완료 (`char_4217_makoto`, `char_1015_aglna2`, `char_4247_oxi`, `char_4244_tocka`, `char_4231_clemnt`, `char_4235_thumpy`, `char_4237_jcinta`, `char_4246_dminon` 외 12종)
 - [ ] **`timeout` 49건 (Clean Static Core 38건)** 및 `main_09` 미세 변동 (`172→170`) 점검
 - [ ] **`battle_sim.py` 무음 `pass` 룬 실구현 검토**: `env_system_new` 8종 (`env_038_act47side`, `env_044_act51side`, `env_039_act50side`, `env_v073_mainline17*`, `env_035_act1break_boss[hud]`, `env_v060_mainline15_prtsCtrl`, `env_005_mainline12_sightSystem`)
 - [ ] **Rust `engine.rs` 잔여 no-op 장치 실구현 검토**: `FateBumper`, `MagicCircle`, `WaterCannon`, `MujicaShadow`, `ForestTree`, `StageProp`, `PrintType`, `SeaShell`, `VendettaCtrl`
@@ -34,11 +34,11 @@
 - [ ] `MT-S-2` (`act42side_s02`, 2/15) / `SL-EX-5` (`act27side_ex05`, 4/17)
 - [ ] `AS-EX-1` (`act35side_ex01`, 0/12, `파손된 대형 그릇`) / `SN-EX-6` (`act17side_ex06`, 1/13, `부영양의 분출자`)
 
-### 3. 저재현 핵심 오퍼레이터 (`g19` Clean Static Core, `n >= 15`)
-- [ ] `char_400_weedy#S2` (20.0%, 12/15) / `char_4093_frston#S0` (20.8%, 19/24) / `char_376_therex#S0` (23.8%, 16/21)
+### 3. 저재현 핵심 오퍼레이터 (`g20` Clean Static Core, `n >= 15`)
+- [ ] `char_4093_frston#S0` (17.4%, 19/23) / `char_400_weedy#S2` (20.0%, 12/15) / `char_376_therex#S0` (23.8%, 16/21)
 - [ ] `char_450_necras#S3` (26.7%, 11/15) / `char_286_cast3#S0` (27.8%, 26/36)
-- [ ] `char_4179_monstr#S1` (35.9%, 25/39) / `char_1045_svash2#S2` (37.5%, 10/16) / `char_206_gnosis#S1` (38.5%, 16/26)
-- [ ] `char_322_lmlee#S3` (39.1%, 39/64) / `char_2023_ling#S1` (41.2%, 10/17) / `char_4182_oblvns#S3` (42.9%, 12/21) / `char_491_humus#S1` (43.8%, 9/16)
+- [ ] `char_4179_monstr#S1` (38.5%, 24/39) / `char_206_gnosis#S1` (38.5%, 16/26) / `char_1045_svash2#S2` (38.9%, 11/18)
+- [ ] `char_322_lmlee#S3` (39.7%, 38/63) / `char_2023_ling#S1` (41.2%, 10/17) / `char_4193_lemuen#S2` (41.7%, 28/48) / `char_491_humus#S1` (43.8%, 9/16)
 
 ---
 

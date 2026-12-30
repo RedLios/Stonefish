@@ -3924,6 +3924,24 @@ class StageRepository:
                     out[ks] = (name, desc)
             except Exception:
                 pass
+            if self.server != "cn":
+                cn_ct = self.data_dir / "cn" / "gamedata" / "excel" / "character_table.json"
+                if cn_ct.exists():
+                    try:
+                        cn_raw = json.loads(cn_ct.read_text(encoding="utf-8"))
+                        for k, v in cn_raw.items():
+                            if not isinstance(v, dict):
+                                continue
+                            ks = str(k)
+                            if ks in out:
+                                continue
+                            if not (ks.startswith("trap_") or str(v.get("profession") or "") == "TRAP"):
+                                continue
+                            name = str(v.get("name") or ks).strip()
+                            desc = clean_rich_text(str(v.get("description") or "")).strip()
+                            out.setdefault(ks, (name, desc))
+                    except Exception:
+                        pass
             self._trap_info = out
         return self._trap_info
 

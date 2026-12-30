@@ -2344,15 +2344,37 @@ _BATTLE_EQUIP_CACHE: dict[str, Any] | None = None
 
 
 def _load_excel_json_cached(filename: str) -> dict[str, Any]:
+    primary_lang = ""
+    data: dict[str, Any] = {}
     for lang in ("kr", "en", "cn"):
         p = DATA_DIR / lang / "gamedata" / "excel" / filename
         if p.exists():
             try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-                return data if isinstance(data, dict) else {}
+                loaded = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+                    primary_lang = lang
+                    break
             except Exception:
                 return {}
-    return {}
+    if not primary_lang:
+        return {}
+    if primary_lang != "cn":
+        cn_p = DATA_DIR / "cn" / "gamedata" / "excel" / filename
+        if cn_p.exists():
+            try:
+                cn_data = json.loads(cn_p.read_text(encoding="utf-8"))
+                if isinstance(cn_data, dict):
+                    use_nested = filename == "uniequip_table.json"
+                    for k, v in cn_data.items():
+                        if k not in data:
+                            data[k] = v
+                        elif use_nested and isinstance(data[k], dict) and isinstance(v, dict):
+                            for sk, sv in v.items():
+                                data[k].setdefault(sk, sv)
+            except Exception:
+                pass
+    return data
 
 
 _STAGE_CARD_LOADOUT_CACHE: dict[str, Any] = {}
@@ -3200,6 +3222,7 @@ def _build_ally_unit(
         has_dp_skill = (
             op.sub_profession_id == "bearer"
             or "코스트" in sdesc_dp
+            or "部署费用" in sdesc_dp
             or ("cost" in bb and float(bb.get("cost") or 0.0) > 0.0)
         )
         if has_dp_skill:
@@ -3210,7 +3233,7 @@ def _build_ally_unit(
                 sc_iv = max(0.5, float(bb.get("svash2_s_3[cost].interval") or 2.0))
                 dp_gen = sc0 + (sc_tick / sc_iv) * max(0.0, float(sk.duration or 48.0))
             else:
-                dp_gen = max(4.0, min(22.0, dp_gen))
+                dp_gen = max(4.0, min(30.0, dp_gen))
 
     # Gate talents & blackboards accurately by (phase, level, potential_rank) + merge fixed Module `parts` overrides!
     mod_trait_bb: dict[str, float] = {}
@@ -3352,7 +3375,7 @@ def _build_ally_unit(
                     dp_gen = sc0 + (sc_tick / sc_iv) * max(0.0, dur)
                 else:
                     lv_dp = float(bb_lv.get("value") or bb_lv.get("cost") or dp_gen)
-                    dp_gen = max(4.0, min(22.0, lv_dp))
+                    dp_gen = max(4.0, min(30.0, lv_dp))
 
     # --- Data-driven extraction of Sub-Profession Traits, Talents (blackboard), and Skill Modifiers ---
     subp = op.sub_profession_id or ""
@@ -4296,14 +4319,14 @@ def _build_ally_unit(
         if "화살 2발" in sdesc or ("다른 목표 우선 공격" in sdesc and eff_active_targets >= 2):
             focus_multi_single = True
 
-        if "공격 중지" in sdesc:
+        if "공격 중지" in sdesc or "停止攻击" in sdesc:
             # Exclude skills that STILL attack/heal during skill duration:
             # drone/funnel skills (Goldenglow S3), post-skill self-stun (Gitano S2),
             # reload/cooking startup (Ray S3, Gummy S2), ammo firing (Lemuen S3, Rmixer S3),
             # summon-only stop (Mitm S2), and channeling AoE (Penance S2, Entelechia S2).
             _false_stop = (
                 (not act.stops_attacking and subp in ("funnel", "hunter", "sniper", "longrange", "guardian", "unyield", "reaper"))
-                or ("종료 후" in sdesc and "공격 중지" in sdesc)
+                or (("종료 후" in sdesc and "공격 중지" in sdesc) or ("结束后" in sdesc and "停止攻击" in sdesc))
                 or ("재장전이 끝날 때까지" in sdesc)
                 or ("요리 시작 후" in sdesc)
                 or ("공중 유닛을 사용하여" in sdesc)
@@ -4381,7 +4404,9 @@ def _build_ally_unit(
 
         # Distinguish end-of-skill SELF-STUN (Amiya S2, Specter S2, Liskarm S2, Broca S2, Eunectes S3, Aurora S1, Bryophyta S2, Corroserum S1)
         # and summon-end stun (Scene S2) from enemy on-hit stun!
-        bare_stun_is_self = bool(re.search(r"종료\s*후[^.。\n]{0,24}기절", sdesc)) and (
+        bare_stun_is_self = bool(
+            re.search(r"(?:종료\s*후[^.。\n]{0,24}기절|结束后[^.。\n]{0,16}晕眩)", sdesc)
+        ) and (
             "해당 상태 종료 후" not in sdesc
             and "주변의 지상 적" not in sdesc
             and not any(k in sdesc for k in ("종료 후 적", "종료 후 목표", "종료 후 주변"))
@@ -4435,13 +4460,13 @@ def _build_ally_unit(
         # One-time cast AoE damage without stun (e.g. Yu S2 `skchr_yu_2`: instant 100% Arts AoE around self)
         if sk.skill_id == "skchr_yu_2" and float(sbb.get("atk_scale", 0.0)) > 0.0:
             sk_cast_aoe_scale = max(sk_cast_aoe_scale, float(sbb["atk_scale"]))
-        if "속박" in sdesc and float(sbb.get("duration", 0.0)) > 0.0 and "배치" not in sdesc:
+        if ("속박" in sdesc or "束缚" in sdesc) and float(sbb.get("duration", 0.0)) > 0.0 and "배치" not in sdesc:
             sk_bind = max(sk_bind, min(6.0, float(sbb["duration"])))
-        if "부양" in sdesc and float(sbb.get("duration", 0.0)) > 0.0:
+        if ("부양" in sdesc or "浮空" in sdesc) and float(sbb.get("duration", 0.0)) > 0.0:
             sk_levitate = max(sk_levitate, min(6.0, float(sbb["duration"])))
-        if "수면" in sdesc and float(sbb.get("sleep", sbb.get("duration", 0.0))) > 0.0 and "무적" not in sdesc:
+        if ("수면" in sdesc or "沉睡" in sdesc) and float(sbb.get("sleep", sbb.get("duration", 0.0))) > 0.0 and "무적" not in sdesc:
             sk_sleep = max(sk_sleep, min(8.0, float(sbb.get("sleep", sbb.get("duration", 0.0)))))
-        if "공포" in sdesc and float(sbb.get("fear", sbb.get("duration", 0.0))) > 0.0:
+        if ("공포" in sdesc or "恐惧" in sdesc) and float(sbb.get("fear", sbb.get("duration", 0.0))) > 0.0:
             sk_fear = max(sk_fear, min(6.0, float(sbb.get("fear", sbb.get("duration", 0.0)))))
         if is_primal_melee and not ally_elem_type:
             ally_elem_type = "BURN" if "소각" in (sdesc + kit_txt) else "NECROSIS"
@@ -4905,6 +4930,89 @@ def _build_ally_unit(
                 _lm_atk_b = 1.0 + float(sbb.get("atk", 0.7) or 0.7)
                 _lm_mid = 0.5 * (float(sbb.get("attack@main_atk_scale", 1.8) or 1.8) + float(sbb.get("attack@fin_atk_scale", 4.25) or 4.25))
                 a_atk = max(a_atk, b_atk * _lm_atk_b * _lm_mid)
+            elif sk.skill_id == "skchr_oxi_3":
+                # Wave g20: Talulah (char_4247_oxi) S3 sweeps 5->13 row fire waves across map (Overload 2.0s, T1 +18% ramp, T2 footprints, Burn burst)
+                sk_stops = False
+                b_dmg = "ARTS"
+                a_dmg = "ARTS"
+                is_global_sk_range = True
+                a_atk = max(
+                    a_atk,
+                    round(b_atk * (1.0 + float(sbb.get("atk", 1.4))) * float(sbb.get("heatwave_atk_scale", 2.5)) * 1.18),
+                )
+                a_bat = max(0.5, float(sbb.get("overload_interval", 2.0)))
+                eff_active_targets = max(eff_active_targets, 20)
+                ally_splash_r = max(ally_splash_r, float(sbb.get("range_radius", 1.5)))
+                sk_bonus_true_sc = max(sk_bonus_true_sc, 0.35)
+            elif sk.skill_id == "skchr_oxi_2":
+                # Wave g20: Talulah S2 retaliation + 5s stacking buff (up to 5 stacks)
+                dur = 5.0
+                is_ps = False
+                b_dmg = "ARTS"
+                a_dmg = "ARTS"
+                a_atk = max(a_atk, round(b_atk * 2.5))
+                a_def = max(a_def, round(b_def * 2.2))
+                sk_dmg_red = max(sk_dmg_red, 0.50)
+                eff_active_targets = max(eff_active_targets, 2)
+            elif sk.skill_id == "skchr_oxi_1":
+                b_dmg = "ARTS"
+                a_dmg = "ARTS"
+            elif sk.skill_id in ("skchr_makoto_1", "skchr_makoto_2", "skchr_makoto_3"):
+                # Wave g20: Makoto Yuki (char_4217_makoto) skills enter 20s <替身> Persona state (T1 +85% ATK/+35% HP/+0.4s BAT/8s sluggish, T2 450% True AoE)
+                dur = 20.0
+                is_ps = False
+                sk_hp_bonus += hp * 0.35
+                sk_sluggish = max(sk_sluggish, 8.0)
+                _mk_atk_base = b_atk * (1.0 + 0.85)
+                _mk_bat_base = b_bat + 0.4
+                sk_cast_aoe_scale = max(sk_cast_aoe_scale, 4.5)
+                a_dmg = "ARTS"
+                if sk.skill_id == "skchr_makoto_1":
+                    a_atk = max(a_atk, round(_mk_atk_base * float(sbb.get("attack@atk_scale", 2.8))))
+                    a_bat = _mk_bat_base
+                    sk_range_ally_heal_r = max(sk_range_ally_heal_r, float(sbb.get("attack@heal_scale", 0.6)))
+                elif sk.skill_id == "skchr_makoto_2":
+                    a_atk = max(a_atk, round(_mk_atk_base * float(sbb.get("attack@atk_scale", 2.5))))
+                    a_bat = _mk_bat_base
+                    eff_active_targets = max(eff_active_targets, int(round(float(sbb.get("attack@max_target", 4.0)))))
+                    sk_fear = max(sk_fear, float(sbb.get("attack@fear", 1.5)))
+                else:
+                    a_atk = max(a_atk, round(_mk_atk_base * float(sbb.get("attack@atk_scale", 2.3))))
+                    a_bat = max(
+                        0.25,
+                        _mk_bat_base / max(0.2, 1.0 + float(sbb.get("talent@attack_speed", 60.0)) / 100.0),
+                    )
+                    eff_active_targets = max(eff_active_targets, int(round(float(sbb.get("attack@max_target", 4.0)))))
+                    sk_range_ally_heal_r = max(sk_range_ally_heal_r, float(sbb.get("attack@heal_scale", 0.35)))
+                    sk_dodge_prob = max(sk_dodge_prob, float(sbb.get("attack@prob", 0.4)))
+            elif sk.skill_id == "skchr_clemnt_2":
+                # Wave g20: Clementia (char_4231_clemnt) S2 +100 ASPD, 250% AoE (5 targets), vortex 300%/s Phys DoT
+                a_atk = max(a_atk, round(b_atk * float(sbb.get("attack@aoe_atk_scale", 2.5))))
+                a_bat = max(0.25, b_bat / max(0.2, 1.0 + float(sbb.get("attack_speed", 100.0)) / 100.0))
+                eff_active_targets = max(eff_active_targets, 5)
+                ally_splash_r = max(ally_splash_r, 1.25)
+                sk_zone_ratio = max(sk_zone_ratio, 0.60)
+            elif sk.skill_id == "skchr_clemnt_3":
+                # Wave g20: Clementia S3 trigger_time=10 ammo (was parsed as 1), 235% + burst Erosion damage
+                ammo_max = max(ammo_max, int(round(float(sbb.get("trigger_time", 10.0)))))
+                a_atk = max(
+                    a_atk,
+                    round(b_atk * (float(sbb.get("attack@atk_scale", 2.35)) + 0.45 * float(sbb.get("s3_atk_scale", 3.0)))),
+                )
+                eff_active_targets = max(eff_active_targets, 3)
+                sk_bonus_true_sc = max(sk_bonus_true_sc, 0.35)
+            elif sk.skill_id == "skchr_tocka_2":
+                # Wave g20: Tocka (char_4244_tocka) S2 trigger +50 ASPD buff
+                dur = float(sbb.get("buff_duration", 15.0))
+                is_ps = False
+                sk_range_ally_atk_p = max(sk_range_ally_atk_p, 0.25)
+                a_bat = max(0.25, b_bat / 1.5)
+            if op.char_id == "char_4247_oxi":
+                b_dmg = "ARTS"
+                if a_dmg == "PHYSICAL":
+                    a_dmg = "ARTS"
+            elif op.char_id == "char_4231_clemnt":
+                dmg_red = max(dmg_red, 0.30)
             if "광역 공격으로 변경" in sdesc:
                 ally_splash_r = max(ally_splash_r, 1.0)
                 eff_active_targets = max(eff_active_targets, 6)
@@ -4988,6 +5096,8 @@ def _build_ally_unit(
     if is_liberator:
         eff_active_blk = max(2, eff_base_blk, eff_active_blk)
         eff_base_blk = 0
+    if sk is not None and sk.skill_id == "skchr_makoto_3":
+        eff_active_blk = max(eff_active_blk, 2)
 
     # Wave g19: authentic 1-star robot on-deploy talents (uses_deploy_limit=False below)
     if op.char_id == "char_285_medic2":

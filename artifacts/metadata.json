@@ -5,8 +5,8 @@
   "server": "kr",
   "commit_sha": "e8da5de2b4534c13faa4f69a8785fc62ad2dfda9",
   "committed_at": "2026-12-27T07:59:18Z",
-  "operator_count": 421,
-  "loadout_count": 944,
+  "operator_count": 441,
+  "loadout_count": 991,
   "stat_groups": {
     "offense": [
       "effective_atk",
@@ -180,6 +180,7 @@
     "subprof:counsellor",
     "subprof:craftsman",
     "subprof:crusher",
+    "subprof:dispatcher",
     "subprof:dollkeeper",
     "subprof:duelist",
     "subprof:executor",
@@ -200,6 +201,7 @@
     "subprof:longrange",
     "subprof:loopshooter",
     "subprof:lord",
+    "subprof:mechanizedrifleman",
     "subprof:mercenary",
     "subprof:merchant",
     "subprof:musha",
@@ -234,5 +236,5 @@
     "subprof:wandermedic",
     "subprof:watchman"
   ],
-  "total_dimensions": 135
+  "total_dimensions": 137
 }

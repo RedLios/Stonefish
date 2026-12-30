@@ -254,13 +254,27 @@ def build_loadout_record(
     sub_id = (op.sub_profession_id or "").lower()
     trait_bb = op.trait_blackboard or {}
 
-    cap_arts = 1.0 if (ev.damage_type == "ARTS" or _has("마법 대미지", "마법 피해")) else 0.0
-    cap_true = 1.0 if (ev.damage_type == "TRUE" or _has("트루 대미지")) else 0.0
+    cap_arts = 1.0 if (ev.damage_type == "ARTS" or _has("마법 대미지", "마법 피해", "法术伤害")) else 0.0
+    cap_true = 1.0 if (ev.damage_type == "TRUE" or _has("트루 대미지", "真实伤害")) else 0.0
     cap_elem = (
         1.0
         if (
             ev.damage_type == "ELEMENTAL"
-            or _has("원소 피해", "원소 대미지", "원소 손상", "쇠약 피해", "신경 손상", "소각 피해", "침식 피해")
+            or _has(
+                "원소 피해",
+                "원소 대미지",
+                "원소 손상",
+                "쇠약 피해",
+                "신경 손상",
+                "소각 피해",
+                "침식 피해",
+                "元素损伤",
+                "元素伤害",
+                "凋亡损伤",
+                "神经损伤",
+                "灼燃损伤",
+                "侵蚀损伤",
+            )
         )
         else 0.0
     )
@@ -292,7 +306,7 @@ def build_loadout_record(
         if (
             ev.damage_type == "HEAL"
             or hybrid_healer > 0.0
-            or _has("아군을 치료", "아군의 HP를", "아군 유닛의 HP 회복", "주변 아군 오퍼레이터의 HP 회복")
+            or _has("아군을 치료", "아군의 HP를", "아군 유닛의 HP 회복", "주변 아군 오퍼레이터의 HP 회복", "治疗友方", "恢复生命值")
         )
         else 0.0
     )
@@ -301,7 +315,18 @@ def build_loadout_record(
         if (
             ev.max_targets >= 2
             or inact.inactive_max_targets >= 2
-            or _has("범위 내 모든 적", "주위 모든 적", "주변의 모든 적", "광역", "동시에 목표", "저지하고 있는 모든 적")
+            or _has(
+                "범위 내 모든 적",
+                "주위 모든 적",
+                "주변의 모든 적",
+                "광역",
+                "동시에 목표",
+                "저지하고 있는 모든 적",
+                "群体",
+                "所有敌人",
+                "同时攻击",
+                "阻挡的所有敌人",
+            )
         )
         else 0.0
     )
@@ -340,14 +365,14 @@ def build_loadout_record(
         if _has("아군의 공격력", "아군의 공격 속도", "아군의 SP", "아군 유닛의", "고무", "격려")
         else 0.0
     )
-    cap_dp = 1.0 if _has("배치 코스트", "코스트를", "코스트 +") else 0.0
-    cap_frd = 1.0 if ("쾌속부활" in tag_set or op.respawn_time <= 25) else 0.0
+    cap_dp = 1.0 if (sub_id == "bearer" or _has("배치 코스트", "코스트를", "코스트 +", "部署费用", "回复费用")) else 0.0
+    cap_frd = 1.0 if ("쾌속부활" in tag_set or "快速复活" in tag_set or op.respawn_time <= 25) else 0.0
     cap_shift = (
         1.0
-        if ("force" in skill_bb or _has("밀쳐", "끌어당", "강제 이동"))
+        if ("force" in skill_bb or _has("밀쳐", "끌어당", "강제 이동", "推开", "拉拽", "位移"))
         else 0.0
     )
-    cap_summon = 1.0 if ("소환" in tag_set or _has("소환물", "소환할 수", "전술 포인트")) else 0.0
+    cap_summon = 1.0 if ("소환" in tag_set or "召唤" in tag_set or _has("소환물", "소환할 수", "전술 포인트", "召唤物", "召唤一个")) else 0.0
     cap_stealth_reveal = 1.0 if text_has_stealth_reveal(corpus) else 0.0
     cap_self_stealth = 1.0 if text_has_self_stealth(corpus) else 0.0
     cap_immortal = 1.0 if _IMMORTAL_RE.search(corpus) else 0.0
@@ -1016,15 +1041,14 @@ def resolve_story_operator_loadout(
     if char_id not in _STORY_OP_CACHE:
         global _STORY_TABLES_CACHE
         if _STORY_TABLES_CACHE is None:
-            import json as _json
             from src.core.config import DATA_DIR, LOCK_FILE
+            from src.core.parser import load_merged_excel_json
             from src.core.sync import load_lock
 
             try:
                 server = load_lock(LOCK_FILE).get("server", "kr")
             except Exception:
                 server = "kr"
-            excel_dir = DATA_DIR / server / "gamedata" / "excel"
             tables: dict[str, dict] = {}
             for name in (
                 "character_table.json",
@@ -1033,13 +1057,14 @@ def resolve_story_operator_loadout(
                 "uniequip_table.json",
                 "battle_equip_table.json",
             ):
-                p = excel_dir / name
-                if p.exists():
-                    try:
-                        tables[name] = _json.loads(p.read_text(encoding="utf-8"))
-                    except Exception:
-                        tables[name] = {}
-                else:
+                try:
+                    tables[name] = load_merged_excel_json(
+                        name,
+                        data_dir=DATA_DIR,
+                        server=server,
+                        nested=(name == "uniequip_table.json"),
+                    )
+                except Exception:
                     tables[name] = {}
             _STORY_TABLES_CACHE = tables
 
