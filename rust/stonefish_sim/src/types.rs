@@ -318,6 +318,24 @@ pub enum DeviceKind {
     AudioCondtr,
     PortalEntry,
     PortalExit,
+    Barrel,
+    PrismRay,
+    PrismLink,
+    BabelBallista,
+    MujicaShadow,
+    ForestTree,
+    StageProp,
+    PrintType,
+    BloodAltar,
+    BombOutset,
+    WaterPump,
+    AllerdaleGuard,
+    MonasteryStatue,
+    SeaShell,
+    VendettaCtrl,
+    ArsenalPlatform,
+    AntiDrone,
+    PowerArmor,
 }
 
 #[inline]
@@ -364,6 +382,8 @@ pub struct TileCellSpec {
     #[serde(default)]
     pub yin_yang: Option<u8>,
     pub is_fly_only: bool,
+    #[serde(default)]
+    pub is_ground_walkable: Option<bool>,
     pub is_wall: bool,
     pub is_hole: bool,
     #[serde(default)]
@@ -378,6 +398,8 @@ pub struct TileCellSpec {
     pub creep_spread_cd: f64,
     #[serde(default)]
     pub is_yinyang_switch: bool,
+    #[serde(default)]
+    pub is_character_tile: bool,
     #[serde(default)]
     pub is_deepwater: bool,
     pub is_ice: bool,
@@ -442,6 +464,8 @@ pub struct RouteStepSpec {
     pub wait_sec: f64,
     pub teleport_jump: bool,
     pub wait_until_play_time: f64,
+    #[serde(default)]
+    pub is_checkpoint: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -595,6 +619,24 @@ pub struct EnemySpec {
     pub refraction_res: f64,
     pub damage_reduction: f64,
     pub dmg_red_only_unblocked: bool,
+    pub dmg_red_requires_gems: bool,
+    pub dmg_red_only_after_revive: bool,
+    pub dmg_red_only_with_barrier: bool,
+    pub barrel_disables_dr: bool,
+    pub is_crystal_gem: bool,
+    pub courage_cd: f64,
+    pub courage_init_cd: f64,
+    pub courage_dur: f64,
+    pub courage_aspd: f64,
+    pub courage_ms: f64,
+    pub spin_aoe_cd: f64,
+    pub spin_aoe_init_cd: f64,
+    pub spin_aoe_dur: f64,
+    pub spin_aoe_scale: f64,
+    pub spin_aoe_radius: f64,
+    pub sky_proj_cd: f64,
+    pub sky_proj_init_cd: f64,
+    pub sky_proj_scale: f64,
     pub grants_blocker_block: bool,
     pub death_spawn_count: i32,
     pub death_spawn_consume_on_attack: bool,
@@ -801,6 +843,24 @@ impl EnemySpec {
             refraction_res: jf(v, "refraction_res", 0.0),
             damage_reduction: jf(v, "damage_reduction", 0.0),
             dmg_red_only_unblocked: jb(v, "dmg_red_only_unblocked", false),
+            dmg_red_requires_gems: jb(v, "dmg_red_requires_gems", false),
+            dmg_red_only_after_revive: jb(v, "dmg_red_only_after_revive", false),
+            dmg_red_only_with_barrier: jb(v, "dmg_red_only_with_barrier", false),
+            barrel_disables_dr: jb(v, "barrel_disables_dr", false),
+            is_crystal_gem: jb(v, "is_crystal_gem", false),
+            courage_cd: jf(v, "courage_cd", 0.0),
+            courage_init_cd: jf(v, "courage_init_cd", 0.0),
+            courage_dur: jf(v, "courage_dur", 0.0),
+            courage_aspd: jf(v, "courage_aspd", 0.0),
+            courage_ms: jf(v, "courage_ms", 0.0),
+            spin_aoe_cd: jf(v, "spin_aoe_cd", 0.0),
+            spin_aoe_init_cd: jf(v, "spin_aoe_init_cd", 0.0),
+            spin_aoe_dur: jf(v, "spin_aoe_dur", 0.0),
+            spin_aoe_scale: jf(v, "spin_aoe_scale", 0.0),
+            spin_aoe_radius: jf(v, "spin_aoe_radius", 0.0),
+            sky_proj_cd: jf(v, "sky_proj_cd", 0.0),
+            sky_proj_init_cd: jf(v, "sky_proj_init_cd", 0.0),
+            sky_proj_scale: jf(v, "sky_proj_scale", 0.0),
             grants_blocker_block: jb(v, "grants_blocker_block", false),
             death_spawn_count: ji(v, "death_spawn_count", 0),
             death_spawn_consume_on_attack: jb(v, "death_spawn_consume_on_attack", false),
@@ -946,6 +1006,23 @@ pub struct StageData {
     pub carnival_env: bool,
     pub fountain_env: bool,
     pub audio_phases: Vec<(i32, f64)>,
+    pub prism_env: bool,
+    pub prism_enemy_aspd_debuff: f64,
+    pub babel_env: bool,
+    pub babel_stun_sec: f64,
+    pub mujica_light_env: bool,
+    pub mujica_light_duration: f64,
+    pub mujica_ally_aspd_buff: f64,
+    pub mujica_enemy_aspd_buff: f64,
+    pub mujica_enemy_ms_buff: f64,
+    pub print_env: bool,
+    pub print_init_cd: f64,
+    pub print_cd: f64,
+    pub print_enemy_dmg: f64,
+    pub print_ally_dmg: f64,
+    pub forest_env: bool,
+    pub theater_env: bool,
+    pub theater_speed_scale: f64,
     pub fate_env: bool,
     pub fate_init_score: f64,
     pub fate_total_score: f64,
@@ -1026,6 +1103,23 @@ impl StageData {
             steam_pink_enemy_dmg_scale: jf(&v, "steam_pink_enemy_dmg_scale", 1.5),
             carnival_env: jb(&v, "carnival_env", false),
             fountain_env: jb(&v, "fountain_env", false),
+            prism_env: jb(&v, "prism_env", false),
+            prism_enemy_aspd_debuff: jf(&v, "prism_enemy_aspd_debuff", -60.0),
+            babel_env: jb(&v, "babel_env", false),
+            babel_stun_sec: jf(&v, "babel_stun_sec", 10.0),
+            mujica_light_env: jb(&v, "mujica_light_env", false),
+            mujica_light_duration: jf(&v, "mujica_light_duration", 75.0),
+            mujica_ally_aspd_buff: jf(&v, "mujica_ally_aspd_buff", 0.0),
+            mujica_enemy_aspd_buff: jf(&v, "mujica_enemy_aspd_buff", 0.0),
+            mujica_enemy_ms_buff: jf(&v, "mujica_enemy_ms_buff", 0.0),
+            print_env: jb(&v, "print_env", false),
+            print_init_cd: jf(&v, "print_init_cd", 25.0),
+            print_cd: jf(&v, "print_cd", 40.0),
+            print_enemy_dmg: jf(&v, "print_enemy_dmg", 3000.0),
+            print_ally_dmg: jf(&v, "print_ally_dmg", 1000.0),
+            forest_env: jb(&v, "forest_env", false),
+            theater_env: jb(&v, "theater_env", false),
+            theater_speed_scale: jf(&v, "theater_speed_scale", 0.1),
             audio_phases: v
                 .get("audio_phases")
                 .and_then(Value::as_array)
@@ -1106,7 +1200,7 @@ impl StageData {
                 if t.is_hole {
                     false
                 } else {
-                    t.is_highland || t.is_fly_only || t.is_wall || t.is_forbidden
+                    t.is_highland || t.is_fly_only || t.is_wall
                 }
             }
         }

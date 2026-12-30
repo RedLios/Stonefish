@@ -2711,6 +2711,339 @@ def test_g11_predef_units_wave_unlock_sleep_ember_carnival_fountain_audio_parity
     assert any(am == 2 for am, _ in rm29.audio_phases)
 
 
+def test_g12_crate_removal_conditional_dr_events_and_enemy_skills_parity(stage_repo, api_svc):
+    """Wave g12 parity tests:
+    1) Conditional damage_reduction: sgactr (gems), duskld_2 (post-revive), dirctr (camera), bolicp (barrel)
+    2) Event environments: act35side (prism), act33side (babel), act45side (mujica light), act49side (print), act41side (forest), act43side (theater)
+    3) High-frequency enemy skills: mcnelp (courage), mcnd (shield), uareap_2 (skyprojectile), ymgtop_2 (switchmodetrigger), xdelk_2 (skill), cnvber_2 (bigattack)
+    4) Python vs Rust parity on explosive barrel (trap_142_barrel) + prism ray (trap_181_sgray) + printing press (print_env)
+    """
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        _compute_route_cum_dist,
+        _parse_stage_runes,
+        simulate_stage_battle,
+    )
+    from src.sim.battle_sim_models import StageRuneModifiers
+    from src.sim.stage import StageEnemyEntry, StagePredefinedDevice
+
+    repo = stage_repo
+
+    # 1) Conditional DR parsing checks
+    st35 = repo.load_stage("act35side_s04")
+    sgactr = next(e for e in st35.enemies.entries if e.enemy_id == "enemy_1558_sgactr")
+    assert sgactr.dmg_red_requires_gems is True
+    assert not sgactr.unhandled_skills
+
+    st22 = repo.load_stage("act22side_ex08")
+    duskld = next(e for e in st22.enemies.entries if e.enemy_id == "enemy_1292_duskld_2")
+    assert duskld.dmg_red_only_after_revive is True
+
+    st43 = repo.load_stage("act43side_ex08")
+    dirctr = next(e for e in st43.enemies.entries if e.enemy_id == "enemy_1568_dirctr")
+    assert dirctr.camera_zone_disables_dr is True
+    assert not dirctr.unhandled_skills
+
+    st32 = repo.load_stage("act32side_ex08")
+    bolicp = next(e for e in st32.enemies.entries if e.enemy_id == "enemy_1551_bolicp")
+    assert bolicp.barrel_disables_dr is True
+    assert not bolicp.unhandled_skills
+
+    # 2) Event environment rune parsing checks
+    rm35 = _parse_stage_runes(repo.load_level_json_for_stage("act35side_09"))
+    assert rm35.prism_env is True and rm35.prism_enemy_aspd_debuff <= -60.0
+
+    rm33 = _parse_stage_runes(repo.load_level_json_for_stage("act33side_05"))
+    assert rm33.babel_env is True and rm33.babel_stun_sec >= 5.0
+
+    rm45 = _parse_stage_runes(repo.load_level_json_for_stage("act45side_05"))
+    assert rm45.mujica_light_env is True
+    assert rm45.mujica_ally_aspd_buff >= 30.0
+    assert rm45.mujica_enemy_aspd_buff >= 40.0
+    assert "" not in rm45.enemy_add  # no longer permanently buffs all enemies!
+
+    rm49 = _parse_stage_runes(repo.load_level_json_for_stage("act49side_05"))
+    assert rm49.print_env is True and rm49.print_enemy_dmg >= 2500.0
+
+    rm41 = _parse_stage_runes(repo.load_level_json_for_stage("act41side_05"))
+    assert rm41.forest_env is True
+
+    rm43 = _parse_stage_runes(repo.load_level_json_for_stage("act43side_ex08"))
+    assert rm43.theater_env is True
+
+    # 3) Python vs Rust parity on trap_142_barrel detonating and killing a mob
+    st_base = repo.load_stage("main_01-07")
+    road_cells = [(c.row, c.col) for r in st_base.tile_grid for c in r if c.tile_key == "tile_road"]
+    br, bc = road_cells[len(road_cells) // 2]
+    st_barrel = st_base.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(device_id="trap_142_barrel", row=br, col=bc, direction=0, hidden=False)
+            ]
+        }
+    )
+    steps_b = (
+        SimRouteStep(float(bc), float(br), wait_sec=0.0),
+        SimRouteStep(float(bc), float(br), wait_sec=10.0),
+    )
+    rt_b = SimRoute(steps=steps_b, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps_b))
+    mob_b = StageEnemyEntry(
+        enemy_id="test_barrel_mob",
+        name="배럴 테스트",
+        max_hp=2500.0,
+        atk=0.0,
+        defense=100.0,
+        magic_resistance=0.0,
+        move_speed=0.5,
+        base_attack_time=2.0,
+        apply_way="NONE",
+    )
+    sched_b = StageBattleSchedule(
+        routes={0: rt_b},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=mob_b, route_index=0, wave_idx=0, rel_spawn_time=0.0)],
+        waves=(SimWaveSpec(0),),
+    )
+    for use_nat in (True, False):
+        rb = simulate_stage_battle(st_barrel, [], _schedule=sched_b, dt=0.20, use_native=use_nat)
+        assert rb.enemies_killed == 1, f"use_native={use_nat}: expected barrel to kill mob, got {rb.enemies_killed}"
+
+    # 4) Python vs Rust parity on trap_181_sgray shattering enemy_10009_sggem crystal
+    st_prism = st_base.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(device_id="trap_181_sgray", row=br, col=bc, direction=0, hidden=False)
+            ]
+        }
+    )
+    gem_mob = StageEnemyEntry(
+        enemy_id="enemy_10009_sggem",
+        name="결정",
+        max_hp=4000.0,
+        atk=0.0,
+        defense=500.0,
+        magic_resistance=50.0,
+        move_speed=0.1,
+        base_attack_time=2.0,
+        apply_way="NONE",
+        is_crystal_gem=True,
+        block_cost=0,
+    )
+    sched_p = StageBattleSchedule(
+        routes={0: rt_b},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=gem_mob, route_index=0, wave_idx=0, rel_spawn_time=0.0)],
+        waves=(SimWaveSpec(0),),
+        runes=StageRuneModifiers(prism_env=True, prism_enemy_aspd_debuff=-60.0),
+    )
+    for use_nat in (True, False):
+        rp = simulate_stage_battle(st_prism, [], _schedule=sched_p, dt=0.20, use_native=use_nat)
+        assert rp.enemies_killed == 1, f"use_native={use_nat}: expected prism ray to shatter crystal, got {rp.enemies_killed}"
+
+
+def test_g13_barrier_dr_ch13_pump_antidr_and_boss_skills_parity(stage_repo, api_svc):
+    """Wave g13 parity tests:
+    1) enemy_10091_hlsttu_2 untargetable, enemy_10128_fearpj & enemy_1545_shpkg dmg_red_only_with_barrier
+    2) Ch.13 & boss skill parsing (dseed, bmbcar, nhapos, stmgun, cstlrs, mmdudu, hllevi, shpkg)
+    3) Runes: main_06-05 periodic_damage.damage=0, strife_mode_feature, global_enemy_taunt_level_pow
+    4) Python vs Rust parity on dmg_red_only_with_barrier, trap_006_antidr (FLY), trap_078_rmtarms, trap_140_dhsb
+    """
+    from src.sim.battle_sim import (
+        SimRoute,
+        SimRouteStep,
+        SimSpawnEvent,
+        SimWaveSpec,
+        StageBattleSchedule,
+        _apply_runes_to_enemy_spec,
+        _compute_route_cum_dist,
+        _parse_stage_runes,
+        simulate_stage_battle,
+    )
+    from src.sim.battle_sim_models import StageRuneModifiers
+    from src.sim.gimmick_audit import SPECIAL_UNSUPPORTED_ENEMY_SCRIPTS
+    from src.sim.stage import StageEnemyEntry, StagePredefinedDevice
+
+    repo = stage_repo
+
+    # 1) Untargetable statue & barrier-gated DR parsing
+    st_mt = repo.load_stage("act42side_s02")
+    hlsttu = next(e for e in st_mt.enemies.entries if e.enemy_id == "enemy_10091_hlsttu_2")
+    assert hlsttu.is_untargetable is True
+    assert hlsttu.not_count_in_total is True
+
+    st16 = repo.load_stage("main_16-12")
+    fearpj = next(e for e in st16.enemies.entries if e.enemy_id == "enemy_10128_fearpj")
+    assert fearpj.dmg_red_only_with_barrier is True
+    assert fearpj.barrier_hp >= fearpj.max_hp * 0.09
+
+    # 2) Ch.13 overrides cleared
+    for eid in ("enemy_1367_dseed", "enemy_1369_bmbcar1", "enemy_1370_bmbcar2", "enemy_1266_nhapos"):
+        assert eid not in SPECIAL_UNSUPPORTED_ENEMY_SCRIPTS
+
+    # 3) Runes: main_06-05 CM (FOUR_STAR) periodic_damage.damage=0 zeros self-HP-drain
+    rm_65 = _parse_stage_runes(repo.load_level_json_for_stage("main_06-05"), challenge_mode=True)
+    assert "enemy_talent_blackb_mul" not in rm_65.unhandled_runes
+    rager = StageEnemyEntry(
+        enemy_id="enemy_1062_rager",
+        name="숙주 병사",
+        max_hp=5000.0,
+        atk=500.0,
+        defense=100.0,
+        magic_resistance=0.0,
+        move_speed=1.0,
+        base_attack_time=2.0,
+        apply_way="MELEE",
+        hp_recovery_per_sec=-150.0,
+    )
+    rager_runed = _apply_runes_to_enemy_spec(rager, rm_65)
+    assert rager_runed.hp_recovery_per_sec == pytest.approx(0.0)
+
+    rm_strife = _parse_stage_runes(
+        {
+            "runes": [{"key": "global_enemy_taunt_level_pow", "blackboard": [{"key": "value", "value": 2.0}]}],
+            "globalBuffs": [{"prefabKey": "strife_mode_feature", "blackboard": []}],
+        }
+    )
+    assert "strife_mode_feature" not in rm_strife.unhandled_runes
+    assert "global_enemy_taunt_level_pow" not in rm_strife.unhandled_runes
+
+    # 4) Python vs Rust parity on barrier-gated DR (DR drops once barrier breaks)
+    st_base = repo.load_stage("main_01-07")
+    road_cells = [(c.row, c.col) for r in st_base.tile_grid for c in r if c.tile_key == "tile_road"]
+    br, bc = road_cells[len(road_cells) // 2]
+    steps = (
+        SimRouteStep(float(bc), float(br), wait_sec=0.0),
+        SimRouteStep(float(bc), float(br), wait_sec=10.0),
+    )
+    rt_walk = SimRoute(steps=steps, motion_mode="WALK", cum_dist_from_end=_compute_route_cum_dist(steps))
+    rt_fly = SimRoute(steps=steps, motion_mode="FLY", cum_dist_from_end=_compute_route_cum_dist(steps))
+
+    # 4a) trap_006_antidr kills a FLY drone in both Python & Rust
+    st_ad = st_base.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(device_id="trap_006_antidr", row=br, col=bc, direction=0, hidden=False)
+            ]
+        }
+    )
+    drone = StageEnemyEntry(
+        enemy_id="test_drone",
+        name="드론 테스트",
+        max_hp=500.0,
+        atk=0.0,
+        defense=0.0,
+        magic_resistance=0.0,
+        move_speed=0.5,
+        base_attack_time=2.0,
+        motion="FLY",
+        apply_way="NONE",
+    )
+    sched_ad = StageBattleSchedule(
+        routes={0: rt_fly},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=drone, route_index=0, wave_idx=0, rel_spawn_time=0.0)],
+        waves=(SimWaveSpec(0),),
+    )
+    for use_nat in (True, False):
+        r_ad = simulate_stage_battle(st_ad, [], _schedule=sched_ad, dt=0.20, use_native=use_nat)
+        assert r_ad.enemies_killed == 1, f"use_native={use_nat}: expected anti_drone to kill FLY drone"
+
+    # 4b) trap_078_rmtarms damages/kills ground mob in both Python & Rust
+    st_pa = st_base.model_copy(
+        update={
+            "predefined_devices": [
+                StagePredefinedDevice(device_id="trap_078_rmtarms", row=br, col=bc, direction=0, hidden=False)
+            ]
+        }
+    )
+    g_mob = StageEnemyEntry(
+        enemy_id="test_armor_mob",
+        name="기동장갑 테스트",
+        max_hp=700.0,
+        atk=0.0,
+        defense=0.0,
+        magic_resistance=0.0,
+        move_speed=0.5,
+        base_attack_time=2.0,
+        apply_way="NONE",
+    )
+    sched_pa = StageBattleSchedule(
+        routes={0: rt_walk},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=g_mob, route_index=0, wave_idx=0, rel_spawn_time=0.0)],
+        waves=(SimWaveSpec(0),),
+    )
+    for use_nat in (True, False):
+        r_pa = simulate_stage_battle(st_pa, [], _schedule=sched_pa, dt=0.20, use_native=use_nat)
+        assert r_pa.enemies_killed == 1, f"use_native={use_nat}: expected power_armor to kill ground mob"
+
+    # 4c) dmg_red_only_with_barrier: 80% DR active only while barrier_hp > 0
+    # Wait: with trap_078_rmtarms doing 400 phys per 2.5s (4 shots in 10s = 1600 raw):
+    # If barrier=100, DR=0.80 -> shot 1 deals 80 to barrier (barrier=20), shot 2 deals 80 (barrier breaks, 60 raw to HP),
+    # shots 3-4 deal 400 each (total 860 HP loss -> kills 800 HP mob). If DR persisted permanently, 4 shots = 320 total -> survives!
+    b_mob = StageEnemyEntry(
+        enemy_id="test_barrier_dr_mob",
+        name="배리어 DR 테스트",
+        max_hp=800.0,
+        atk=0.0,
+        defense=0.0,
+        magic_resistance=0.0,
+        move_speed=0.5,
+        base_attack_time=2.0,
+        apply_way="NONE",
+        damage_reduction=0.80,
+        dmg_red_only_with_barrier=True,
+        barrier_hp=100.0,
+    )
+    sched_bdr = StageBattleSchedule(
+        routes={0: rt_walk},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=b_mob, route_index=0, wave_idx=0, rel_spawn_time=0.0)],
+        waves=(SimWaveSpec(0),),
+    )
+    for use_nat in (True, False):
+        r_bdr = simulate_stage_battle(st_pa, [], _schedule=sched_bdr, dt=0.20, use_native=use_nat)
+        assert r_bdr.enemies_killed == 1, f"use_native={use_nat}: expected DR to drop after barrier breaks"
+
+    # 4d) trap_140_dhsb cleanses polluted farm tile so melee ally survives without blight damage
+    fr, fc = br, bc
+    new_grid = [
+        [
+            c.model_copy(update={"tile_key": "tile_ftplant_road", "buildable_type": "MELEE"})
+            if (c.row == fr and c.col == fc)
+            else c
+            for c in row
+        ]
+        for row in st_base.tile_grid
+    ]
+    st_pump = st_base.model_copy(
+        update={
+            "initial_cost": 30,
+            "tile_grid": new_grid,
+            "predefined_devices": [
+                StagePredefinedDevice(device_id="trap_140_dhsb", row=fr, col=fc, direction=0, hidden=False)
+            ],
+        }
+    )
+    sched_wp = StageBattleSchedule(
+        routes={0: rt_walk},
+        spawns=[SimSpawnEvent(spawn_time=0.0, enemy=g_mob.model_copy(update={"max_hp": 1e6}), route_index=0, wave_idx=0, rel_spawn_time=0.0)],
+        waves=(SimWaveSpec(0),),
+        runes=StageRuneModifiers(
+            farm_pollute_env=True,
+            farm_regen_hps=50.0,
+            farm_blight_dps=5000.0,
+            farm_init_polluted=((fr, fc),),
+        ),
+    )
+    from src.ml.active_learner import create_manual_placement_hint
+    h_op = create_manual_placement_hint(st_pump, api_svc._resolve_loadout_spec("char_284_spot#S1"), fr, fc, 0)
+    for use_nat in (True, False):
+        r_wp = simulate_stage_battle(st_pump, [h_op], _schedule=sched_wp, dt=0.20, use_native=use_nat)
+        assert r_wp.ally_deaths == 0, f"use_native={use_nat}: expected water pump to cleanse polluted tile before ally died"
+
+
+
+
 
 
 

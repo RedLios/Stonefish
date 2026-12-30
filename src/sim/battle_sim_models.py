@@ -148,6 +148,7 @@ class SimRouteStep:
     wait_sec: float = 0.0
     teleport_jump: bool = False
     wait_until_play_time: float = 0.0
+    is_checkpoint: bool = False
 
 
 @dataclass(frozen=True)
@@ -226,6 +227,24 @@ class StageRuneModifiers:
     carnival_env: bool = False
     fountain_env: bool = False
     audio_phases: tuple[tuple[int, float], ...] = ()
+    # Wave g12 event environment modifiers
+    prism_env: bool = False  # act35side / act1break env_017_act35side
+    prism_enemy_aspd_debuff: float = -60.0
+    babel_env: bool = False  # act33side env_012_act33side
+    babel_stun_sec: float = 10.0
+    mujica_light_env: bool = False  # act45side env_034_act45side_light
+    mujica_light_duration: float = 75.0
+    mujica_ally_aspd_buff: float = 0.0
+    mujica_enemy_aspd_buff: float = 0.0
+    mujica_enemy_ms_buff: float = 0.0
+    print_env: bool = False  # act49side env_037_act49side_print_manager
+    print_init_cd: float = 25.0
+    print_cd: float = 40.0
+    print_enemy_dmg: float = 3000.0
+    print_ally_dmg: float = 1000.0
+    forest_env: bool = False  # act41side env_026_act41side
+    theater_env: bool = False  # act43side env_031_act43side
+    theater_speed_scale: float = 0.1
     fate_env: bool = False
     fate_init_score: float = 0.0
     fate_total_score: float = 200.0

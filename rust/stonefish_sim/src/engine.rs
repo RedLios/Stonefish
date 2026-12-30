@@ -496,6 +496,16 @@ pub struct EnemyState {
     // Wave g11 Dublinn ember hit-count revive
     pub ember_hp_left: i32,
     pub ember_timer: f64,
+    // Wave g12 dynamic rerouting, conditional DR, prism debuff, high-freq skills
+    pub was_detoured: bool,
+    pub barrel_dr_stripped: bool,
+    pub prism_debuff_left: f64,
+    pub courage_cd_left: f64,
+    pub courage_left: f64,
+    pub spin_aoe_cd_left: f64,
+    pub spin_aoe_left: f64,
+    pub spin_aoe_tick: f64,
+    pub sky_proj_cd_left: f64,
     // Wave g9 dynamic yin-yang, Mudrock shield refresh, Emperor's Blade BlackFog
     pub yin_yang: i32,
     pub last_yy_switch_rc: (i32, i32),
@@ -621,6 +631,7 @@ impl TickBuffs {
 pub struct SimWorld {
     pub stage: Arc<StageData>,
     pub live_routes: Option<Vec<RouteSpec>>,
+    pub route_detoured: Vec<bool>,
     pub allies: Vec<AllyState>,
     pub deploy_queue: Vec<usize>,
     pub enemies: Vec<EnemyState>,
@@ -660,6 +671,7 @@ pub struct SimWorld {
     pub has_terrain_dmg_ctrl: bool,
     pub has_fountain_dev: bool,
     pub fragrance_tiles: GridMask,
+    pub print_timer: f64,
     pub cleaned_creep: GridMask,
     pub active_creep: GridMask,
     pub all_creep: GridMask,
@@ -1087,9 +1099,12 @@ impl SimWorld {
             .map(|c| (c.row, c.col))
             .collect();
 
+        let init_route_detoured = vec![false; stage.routes.len()];
+        let init_print_timer = if stage.print_env { stage.print_init_cd } else { 0.0 };
         let mut world = Self {
             stage,
             live_routes: None,
+            route_detoured: init_route_detoured,
             allies,
             deploy_queue: input.deploy_order_uids.clone(),
             enemies: Vec::with_capacity(spawns_cap),
@@ -1129,6 +1144,7 @@ impl SimWorld {
             has_terrain_dmg_ctrl,
             has_fountain_dev,
             fragrance_tiles: GridMask::new(rows, cols),
+            print_timer: init_print_timer,
             cleaned_creep: GridMask::new(rows, cols),
             active_creep,
             all_creep,
@@ -1356,6 +1372,18 @@ impl SimWorld {
         } else {
             0
         }
+    }
+
+    #[inline]
+    fn is_mujica_lit(&self, r: f64, c: f64) -> bool {
+        if !self.stage.mujica_light_env {
+            return false;
+        }
+        let dur = self.stage.mujica_light_duration.max(10.0);
+        let ang = 2.0 * std::f64::consts::PI * ((self.t % dur) / dur);
+        let cr = (self.stage.rows - 1) as f64 * 0.5;
+        let cc = (self.stage.cols - 1) as f64 * 0.5;
+        ((c - cc) * ang.cos() + (r - cr) * ang.sin()) >= 0.0
     }
 
     #[inline]
@@ -2048,6 +2076,7 @@ impl SimWorld {
         orig_steps: &[RouteStepSpec],
         start_idx: usize,
         start_xy_override: Option<(i32, i32)>,
+        force_recompute: bool,
     ) -> Option<Vec<RouteStepSpec>> {
         if start_idx >= orig_steps.len() {
             return None;
@@ -2062,7 +2091,7 @@ impl SimWorld {
             if st.teleport_jump && (i - 1) > *anchors.last().unwrap() {
                 anchors.push(i - 1);
             }
-            if st.wait_sec > 0.0 || st.wait_until_play_time > 0.0 || st.teleport_jump {
+            if st.is_checkpoint || st.wait_sec > 0.0 || st.wait_until_play_time > 0.0 || st.teleport_jump {
                 if !crate_mask.contains(st.row.round() as i32, st.col.round() as i32) && i > *anchors.last().unwrap() {
                     anchors.push(i);
                 }
@@ -2098,6 +2127,7 @@ impl SimWorld {
                         wait_sec: w0,
                         teleport_jump: false,
                         wait_until_play_time: wu0,
+                        is_checkpoint: if is_live_start { false } else { a0.is_checkpoint },
                     },
                     a1.clone(),
                 ]
@@ -2106,13 +2136,14 @@ impl SimWorld {
                     .iter()
                     .any(|s| crate_mask.contains(s.row.round() as i32, s.col.round() as i32));
                 let orig_p0 = (a0.col.round() as i32, a0.row.round() as i32);
-                if !seg_hits && (!is_live_start || p0 == orig_p0) {
+                if !force_recompute && !seg_hits && (!is_live_start || p0 == orig_p0) {
                     let mut v = seg.to_vec();
                     if is_live_start {
                         v[0].col = p0.0 as f64;
                         v[0].row = p0.1 as f64;
                         v[0].wait_sec = 0.0;
                         v[0].wait_until_play_time = 0.0;
+                        v[0].is_checkpoint = false;
                     }
                     v
                 } else {
@@ -2132,6 +2163,7 @@ impl SimWorld {
                                     wait_sec: w0,
                                     teleport_jump: false,
                                     wait_until_play_time: wu0,
+                                    is_checkpoint: if is_live_start { false } else { a0.is_checkpoint },
                                 }
                             } else if k + 1 == plen {
                                 RouteStepSpec {
@@ -2140,6 +2172,7 @@ impl SimWorld {
                                     wait_sec: a1.wait_sec,
                                     teleport_jump: a1.teleport_jump,
                                     wait_until_play_time: a1.wait_until_play_time,
+                                    is_checkpoint: a1.is_checkpoint,
                                 }
                             } else {
                                 RouteStepSpec {
@@ -2148,6 +2181,7 @@ impl SimWorld {
                                     wait_sec: 0.0,
                                     teleport_jump: false,
                                     wait_until_play_time: 0.0,
+                                    is_checkpoint: false,
                                 }
                             }
                         })
@@ -2190,8 +2224,61 @@ impl SimWorld {
         let n_base_routes = self.stage.routes.len();
         if !any_crate {
             if let Some(ref mut lroutes) = self.live_routes {
+                if self.route_detoured.len() < lroutes.len() {
+                    self.route_detoured.resize(lroutes.len(), false);
+                }
+                let tiles = &self.stage.tiles;
+                // Compute new routes for live detoured enemies FIRST while `lroutes` still holds their actual detoured routes!
+                let mut new_enemy_routes: Vec<(usize, RouteSpec)> = Vec::new();
+                for (ei, e) in self.enemies.iter().enumerate() {
+                    if !e.alive || e.invisible || !e.was_detoured {
+                        continue;
+                    }
+                    let rt = &lroutes[e.route_idx];
+                    if rt.motion != MotionMode::Walk || rt.steps.len() < 2 || e.step_idx + 1 >= rt.steps.len() {
+                        continue;
+                    }
+                    let cur_xy = (e.col.round() as i32, e.row.round() as i32);
+                    if let Some(steps) = Self::reroute_steps_around_crates(
+                        tiles,
+                        rows,
+                        cols,
+                        &crate_mask,
+                        &rt.steps,
+                        e.step_idx,
+                        Some(cur_xy),
+                        true,
+                    ) {
+                        let plen = steps.len();
+                        let mut cum = vec![0.0; plen];
+                        for i in (0..plen - 1).rev() {
+                            let dx = steps[i + 1].col - steps[i].col;
+                            let dy = steps[i + 1].row - steps[i].row;
+                            cum[i] = cum[i + 1] + if steps[i + 1].teleport_jump { 0.0 } else { dx.hypot(dy) };
+                        }
+                        new_enemy_routes.push((
+                            ei,
+                            RouteSpec {
+                                route_index: -1,
+                                motion: MotionMode::Walk,
+                                steps,
+                                cum_dist_from_end: cum,
+                                ends_at_defense_goal: rt.ends_at_defense_goal,
+                            },
+                        ));
+                    }
+                }
                 for r_idx in 0..n_base_routes {
                     lroutes[r_idx] = self.stage.routes[r_idx].clone();
+                }
+                self.route_detoured[..n_base_routes].fill(false);
+                for (ei, nrt) in new_enemy_routes {
+                    let new_idx = lroutes.len();
+                    lroutes.push(nrt);
+                    self.route_detoured.push(false);
+                    self.enemies[ei].route_idx = new_idx;
+                    self.enemies[ei].step_idx = 0;
+                    self.enemies[ei].was_detoured = false;
                 }
             }
             return;
@@ -2201,6 +2288,9 @@ impl SimWorld {
         }
         let tiles = &self.stage.tiles;
         if let Some(ref mut lroutes) = self.live_routes {
+            if self.route_detoured.len() < lroutes.len() {
+                self.route_detoured.resize(lroutes.len(), false);
+            }
             // 1) Reroute LIVE enemies FIRST against their current unmutated routes, preserving checkpoints & waits!
             let mut new_enemy_routes: Vec<(usize, RouteSpec)> = Vec::new();
             for (ei, e) in self.enemies.iter().enumerate() {
@@ -2214,13 +2304,20 @@ impl SimWorld {
                 let hits_crate = rt.steps[(e.step_idx + 1)..]
                     .iter()
                     .any(|st| crate_mask.contains(st.row.round() as i32, st.col.round() as i32));
-                if !hits_crate {
+                if !hits_crate && !e.was_detoured {
                     continue;
                 }
                 let cur_xy = (e.col.round() as i32, e.row.round() as i32);
-                if let Some(steps) =
-                    Self::reroute_steps_around_crates(tiles, rows, cols, &crate_mask, &rt.steps, e.step_idx, Some(cur_xy))
-                {
+                if let Some(steps) = Self::reroute_steps_around_crates(
+                    tiles,
+                    rows,
+                    cols,
+                    &crate_mask,
+                    &rt.steps,
+                    e.step_idx,
+                    Some(cur_xy),
+                    e.was_detoured,
+                ) {
                     let plen = steps.len();
                     let mut cum = vec![0.0; plen];
                     for i in (0..plen - 1).rev() {
@@ -2243,8 +2340,10 @@ impl SimWorld {
             for (ei, nrt) in new_enemy_routes {
                 let new_idx = lroutes.len();
                 lroutes.push(nrt);
+                self.route_detoured.push(true);
                 self.enemies[ei].route_idx = new_idx;
                 self.enemies[ei].step_idx = 0;
+                self.enemies[ei].was_detoured = true;
             }
 
             // 2) Reroute template routes [0..n_base_routes] from ORIGINAL base routes so opened pillars/moved debris unblock cleanly!
@@ -2252,6 +2351,7 @@ impl SimWorld {
                 let rt_base = &self.stage.routes[r_idx];
                 if rt_base.motion != MotionMode::Walk || rt_base.steps.len() < 2 {
                     lroutes[r_idx] = rt_base.clone();
+                    self.route_detoured[r_idx] = false;
                     continue;
                 }
                 let hits_crate = rt_base
@@ -2260,6 +2360,7 @@ impl SimWorld {
                     .any(|st| crate_mask.contains(st.row.round() as i32, st.col.round() as i32));
                 if !hits_crate {
                     lroutes[r_idx] = rt_base.clone();
+                    self.route_detoured[r_idx] = false;
                     continue;
                 }
                 if let Some(steps) = Self::reroute_steps_around_crates(
@@ -2270,6 +2371,7 @@ impl SimWorld {
                     &rt_base.steps,
                     0,
                     None,
+                    false,
                 ) {
                     let plen = steps.len();
                     let mut cum = vec![0.0; plen];
@@ -2285,8 +2387,10 @@ impl SimWorld {
                         cum_dist_from_end: cum,
                         ends_at_defense_goal: rt_base.ends_at_defense_goal,
                     };
+                    self.route_detoured[r_idx] = true;
                 } else {
                     lroutes[r_idx] = rt_base.clone();
+                    self.route_detoured[r_idx] = false;
                 }
             }
         }
@@ -2604,6 +2708,17 @@ impl SimWorld {
         let mut res_m = 1.0;
         let mut aspd_v = sp.attack_speed;
         let mut spd_v = en.speed_override.unwrap_or(sp.move_speed);
+        if en.prism_debuff_left > 0.0 && self.stage.prism_enemy_aspd_debuff < 0.0 {
+            aspd_v += self.stage.prism_enemy_aspd_debuff;
+        }
+        if en.courage_left > 0.0 {
+            aspd_v += sp.courage_aspd;
+            spd_v += sp.courage_ms;
+        }
+        if self.stage.mujica_light_env && !self.is_mujica_lit(en.row, en.col) {
+            aspd_v += self.stage.mujica_enemy_aspd_buff;
+            spd_v += self.stage.mujica_enemy_ms_buff;
+        }
         let mut bat_base = sp.base_attack_time;
 
         if sp.has_phase_revive && !en.no_revive && !en.revived_once {
@@ -3257,6 +3372,14 @@ impl SimWorld {
         let dmg_red = sp.damage_reduction;
         let dmg_red_unblk_only = sp.dmg_red_only_unblocked;
         let carnival_dr_off = self.has_carnival_env && self.t >= self.carnival_start_t && sp.carnival_disables_dr;
+        let gems_dr_off = sp.dmg_red_requires_gems
+            && !self
+                .enemies
+                .iter()
+                .any(|eg| eg.alive && self.stage.enemy_specs[eg.spec_idx].is_crystal_gem);
+        let revive_dr_off = sp.dmg_red_only_after_revive && !self.enemies[eid].revived_once;
+        let barrier_dr_off = sp.dmg_red_only_with_barrier && self.enemies[eid].barrier_hp <= 0.0;
+        let barrel_dr_off = sp.barrel_disables_dr && self.enemies[eid].barrel_dr_stripped;
         let (er_dm, ec_dm) = enemy_tile_rc(self.enemies[eid].row, self.enemies[eid].col);
         let in_cam_dm = self.has_camera_dev && self.camera_zone.contains(er_dm, ec_dm);
         let cam_dr_off = sp.camera_zone_disables_dr && in_cam_dm;
@@ -3336,6 +3459,10 @@ impl SimWorld {
             && dmg_red > 0.0
             && self.enemies[eid].silenced_left <= 0.0
             && !(dmg_red_unblk_only && self.enemies[eid].blocked_by_uid >= 0)
+            && !gems_dr_off
+            && !revive_dr_off
+            && !barrier_dr_off
+            && !barrel_dr_off
             && !carnival_dr_off
             && !cam_dr_off
         {
@@ -3837,6 +3964,15 @@ impl SimWorld {
             reload_cd: 0.0,
             ember_hp_left: 0,
             ember_timer: 0.0,
+            was_detoured: self.route_detoured.get(route_idx).copied().unwrap_or(false),
+            barrel_dr_stripped: false,
+            prism_debuff_left: 0.0,
+            courage_cd_left: if sp.courage_init_cd > 0.0 { sp.courage_init_cd } else { sp.courage_cd },
+            courage_left: 0.0,
+            spin_aoe_cd_left: if sp.spin_aoe_init_cd > 0.0 { sp.spin_aoe_init_cd } else { sp.spin_aoe_cd },
+            spin_aoe_left: 0.0,
+            spin_aoe_tick: 0.0,
+            sky_proj_cd_left: if sp.sky_proj_init_cd > 0.0 { sp.sky_proj_init_cd } else { sp.sky_proj_cd },
             yin_yang: sp.yin_yang,
             last_yy_switch_rc: (-1, -1),
             barrier_refresh_timer: sp.barrier_refresh_cd,
@@ -5346,6 +5482,117 @@ impl SimWorld {
                 self.allies[auid].audio_buff_left = (self.allies[auid].audio_buff_left - dt).max(0.0);
                 if self.allies[auid].audio_buff_left <= 0.0 {
                     self.allies[auid].audio_buff_mode = 0;
+                }
+            }
+        }
+        // Wave g12: act49side periodic printing press on tile_character / tile_characterf
+        if self.stage.print_env {
+            self.print_timer -= dt;
+            if self.print_timer <= 1e-6 {
+                self.print_timer = self.stage.print_cd.max(5.0);
+                let pe_dmg = self.stage.print_enemy_dmg;
+                let pa_dmg = self.stage.print_ally_dmg;
+                let n_en_p = self.enemies.len();
+                for eid in 0..n_en_p {
+                    if !self.enemies[eid].alive || self.enemies[eid].invisible || self.enemies[eid].revive_invuln > 0.0 {
+                        continue;
+                    }
+                    let (er_p, ec_p) = enemy_tile_rc(self.enemies[eid].row, self.enemies[eid].col);
+                    if self.stage.cell(er_p, ec_p).map_or(false, |cl| cl.is_character_tile) {
+                        self.damage_enemy(eid, pe_dmg, DamageType::True, None);
+                    }
+                }
+                let dep_p: Vec<usize> = self.deployed_uids.clone();
+                for auid in dep_p {
+                    let a = &self.allies[auid];
+                    if !a.deployed || a.spec.is_trap || a.skill_invuln_left > 0.0 || a.devoured_by_eid >= 0 {
+                        continue;
+                    }
+                    if self.stage.cell(a.row, a.col).map_or(false, |cl| cl.is_character_tile) {
+                        self.apply_damage_to_ally(auid, pa_dmg, DamageType::Physical, None, 0.0, 0.0, 0.0, ElemType::None, false);
+                    }
+                }
+            }
+        }
+        // Wave g12: high-frequency enemy skills (courage, spin_aoe, sky_proj) & prism debuff decay
+        {
+            let n_en12 = self.enemies.len();
+            let dep_g12: Vec<usize> = self.deployed_uids.clone();
+            for eid in 0..n_en12 {
+                if !self.enemies[eid].alive {
+                    continue;
+                }
+                if self.enemies[eid].prism_debuff_left > 0.0 {
+                    self.enemies[eid].prism_debuff_left = (self.enemies[eid].prism_debuff_left - dt).max(0.0);
+                }
+                if self.enemies[eid].courage_left > 0.0 {
+                    self.enemies[eid].courage_left = (self.enemies[eid].courage_left - dt).max(0.0);
+                }
+                let sp_idx12 = self.enemies[eid].spec_idx;
+                let can_act12 = self.enemies[eid].silenced_left <= 0.0
+                    && self.enemies[eid].stun_left <= 0.0
+                    && self.enemies[eid].frozen_left <= 0.0;
+                let c_cd = self.stage.enemy_specs[sp_idx12].courage_cd;
+                let c_dur = self.stage.enemy_specs[sp_idx12].courage_dur;
+                if c_cd > 0.0 && can_act12 {
+                    self.enemies[eid].courage_cd_left -= dt;
+                    if self.enemies[eid].courage_cd_left <= 1e-6 {
+                        self.enemies[eid].courage_cd_left = c_cd;
+                        self.enemies[eid].courage_left = self.enemies[eid].courage_left.max(c_dur);
+                    }
+                }
+                let sp_cd = self.stage.enemy_specs[sp_idx12].spin_aoe_cd;
+                if sp_cd > 0.0 && can_act12 {
+                    if self.enemies[eid].spin_aoe_left > 0.0 {
+                        self.enemies[eid].spin_aoe_left = (self.enemies[eid].spin_aoe_left - dt).max(0.0);
+                        self.enemies[eid].spin_aoe_tick -= dt;
+                        if self.enemies[eid].spin_aoe_tick <= 1e-6 {
+                            self.enemies[eid].spin_aoe_tick = 1.0;
+                            let s_rad = self.stage.enemy_specs[sp_idx12].spin_aoe_radius.max(0.8);
+                            let s_dmg = self.stage.enemy_specs[sp_idx12].atk * self.stage.enemy_specs[sp_idx12].spin_aoe_scale.max(0.5);
+                            let er12 = self.enemies[eid].row;
+                            let ec12 = self.enemies[eid].col;
+                            for &auid in &dep_g12 {
+                                let a = &self.allies[auid];
+                                if a.deployed && !a.spec.is_trap && a.skill_invuln_left <= 0.0 && a.devoured_by_eid < 0 {
+                                    if (a.row as f64 - er12).hypot(a.col as f64 - ec12) <= s_rad + 0.4 {
+                                        self.apply_damage_to_ally(auid, s_dmg, DamageType::Physical, Some(eid), 0.0, 0.0, 0.0, ElemType::None, false);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.enemies[eid].spin_aoe_cd_left -= dt;
+                        if self.enemies[eid].spin_aoe_cd_left <= 1e-6 {
+                            self.enemies[eid].spin_aoe_cd_left = sp_cd;
+                            self.enemies[eid].spin_aoe_left = self.stage.enemy_specs[sp_idx12].spin_aoe_dur;
+                            self.enemies[eid].spin_aoe_tick = 0.0;
+                        }
+                    }
+                }
+                let sk_cd = self.stage.enemy_specs[sp_idx12].sky_proj_cd;
+                if sk_cd > 0.0 && can_act12 && !self.enemies[eid].invisible {
+                    self.enemies[eid].sky_proj_cd_left -= dt;
+                    if self.enemies[eid].sky_proj_cd_left <= 1e-6 {
+                        self.enemies[eid].sky_proj_cd_left = sk_cd;
+                        let er12 = self.enemies[eid].row;
+                        let ec12 = self.enemies[eid].col;
+                        let rng12 = (self.stage.enemy_specs[sp_idx12].range_radius + 1.0).max(2.5);
+                        let mut cands: Vec<(i32, i32, usize)> = Vec::new();
+                        for &auid in &dep_g12 {
+                            let a = &self.allies[auid];
+                            if a.deployed && !a.spec.is_trap && a.skill_invuln_left <= 0.0 && a.devoured_by_eid < 0 {
+                                if (a.row as f64 - er12).hypot(a.col as f64 - ec12) <= rng12 {
+                                    cands.push((self.ally_eff_taunt(auid), a.deploy_order, auid));
+                                }
+                            }
+                        }
+                        cands.sort_by(|x, y| y.0.cmp(&x.0).then(y.1.cmp(&x.1)));
+                        let sk_dmg = self.stage.enemy_specs[sp_idx12].atk * self.stage.enemy_specs[sp_idx12].sky_proj_scale.max(0.3);
+                        for &(_, _, auid) in cands.iter().take(3) {
+                            self.apply_damage_to_ally(auid, sk_dmg, DamageType::Physical, Some(eid), 0.0, 0.0, 0.0, ElemType::None, false);
+                        }
+                    }
                 }
             }
         }
@@ -8029,6 +8276,222 @@ impl SimWorld {
                         }
                     }
                 }
+                DeviceKind::Barrel => {
+                    // act32side Explosive Barrel: detonates when enemy approaches, deals 3500 Phys + 3s stun & strips Mateo DR
+                    let n_en_b = self.enemies.len();
+                    let trig_b = (0..n_en_b).any(|eid| {
+                        self.enemies[eid].alive
+                            && !self.enemies[eid].invisible
+                            && (self.enemies[eid].row - d_row as f64).hypot(self.enemies[eid].col - d_col as f64) <= 1.5
+                    });
+                    if trig_b {
+                        self.devices[di].triggered = true;
+                        self.devices[di].active = false;
+                        for eid in 0..n_en_b {
+                            if !self.enemies[eid].alive || self.enemies[eid].invisible {
+                                continue;
+                            }
+                            if (self.enemies[eid].row - d_row as f64).hypot(self.enemies[eid].col - d_col as f64) <= 1.85 {
+                                self.enemies[eid].barrel_dr_stripped = true;
+                                let (_, e_def, e_res, _, _) = self.enemy_eff_stats(eid);
+                                let d_b = calc_damage(3500.0, DamageType::Physical, e_def, e_res);
+                                self.damage_enemy(eid, d_b, DamageType::Physical, None);
+                                if !self.stage.enemy_specs[self.enemies[eid].spec_idx].stun_immune {
+                                    self.enemies[eid].stun_left = self.enemies[eid].stun_left.max(3.0);
+                                }
+                            }
+                        }
+                    }
+                }
+                DeviceKind::PrismRay | DeviceKind::PrismLink => {
+                    // act35side / act1break Refraction Prism Ray
+                    self.devices[di].cd_left -= dt;
+                    if self.devices[di].cd_left <= 1e-6 {
+                        self.devices[di].cd_left = 1.0;
+                        let dir_p = d_dir.rem_euclid(4) as usize;
+                        const DIRS_P: [(f64, f64); 4] = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)];
+                        let (pdr, pdc) = DIRS_P[dir_p];
+                        let n_en_p = self.enemies.len();
+                        for eid in 0..n_en_p {
+                            if !self.enemies[eid].alive || self.enemies[eid].invisible || self.enemies[eid].revive_invuln > 0.0 {
+                                continue;
+                            }
+                            let drp = self.enemies[eid].row - d_row as f64;
+                            let dcp = self.enemies[eid].col - d_col as f64;
+                            let along = drp * pdr + dcp * pdc;
+                            let perp = (drp * pdc - dcp * pdr).abs();
+                            if (-0.4..=8.5).contains(&along) && perp <= 0.85 {
+                                if self.stage.enemy_specs[self.enemies[eid].spec_idx].is_crystal_gem {
+                                    self.damage_enemy(eid, 5000.0, DamageType::True, None);
+                                } else {
+                                    let (_, e_def, e_res, _, _) = self.enemy_eff_stats(eid);
+                                    let d_p = calc_damage(250.0, DamageType::Arts, e_def, e_res);
+                                    self.damage_enemy(eid, d_p, DamageType::Arts, None);
+                                    self.enemies[eid].prism_debuff_left = self.enemies[eid].prism_debuff_left.max(3.0);
+                                }
+                            }
+                        }
+                    }
+                }
+                DeviceKind::BabelBallista => {
+                    // act33side Babel Ballista
+                    self.devices[di].cd_left -= dt;
+                    if self.devices[di].cd_left <= 1e-6 {
+                        self.devices[di].cd_left = 8.0;
+                        let dir_b = d_dir.rem_euclid(4) as usize;
+                        const DIRS_B: [(f64, f64); 4] = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)];
+                        let (bdr, bdc) = DIRS_B[dir_b];
+                        let n_en_bb = self.enemies.len();
+                        for eid in 0..n_en_bb {
+                            if !self.enemies[eid].alive || self.enemies[eid].invisible || self.enemies[eid].revive_invuln > 0.0 {
+                                continue;
+                            }
+                            let drb = self.enemies[eid].row - d_row as f64;
+                            let dcb = self.enemies[eid].col - d_col as f64;
+                            let along = drb * bdr + dcb * bdc;
+                            let perp = (drb * bdc - dcb * bdr).abs();
+                            if (0.0..=10.0).contains(&along) && perp <= 0.65 {
+                                let (_, e_def, e_res, _, _) = self.enemy_eff_stats(eid);
+                                let d_bb = calc_damage(500.0, DamageType::Physical, e_def, e_res);
+                                self.damage_enemy(eid, d_bb, DamageType::Physical, None);
+                            }
+                        }
+                        for &auid in &dep_copy {
+                            let a = &self.allies[auid];
+                            if !a.deployed || a.spec.is_trap || a.skill_invuln_left > 0.0 || a.devoured_by_eid >= 0 {
+                                continue;
+                            }
+                            let drb = a.row as f64 - d_row as f64;
+                            let dcb = a.col as f64 - d_col as f64;
+                            let along = drb * bdr + dcb * bdc;
+                            let perp = (drb * bdc - dcb * bdr).abs();
+                            if (0.0..=10.0).contains(&along) && perp <= 0.65 {
+                                self.apply_damage_to_ally(auid, 500.0, DamageType::Physical, None, 0.0, 0.0, 0.0, ElemType::None, false);
+                            }
+                        }
+                    }
+                }
+                DeviceKind::BloodAltar => {
+                    // Ch.13 Blood Altar: periodically deals 150 Arts damage to nearby allies
+                    self.devices[di].cd_left -= dt;
+                    if self.devices[di].cd_left <= 1e-6 {
+                        self.devices[di].cd_left = 5.0;
+                        for &auid in &dep_copy {
+                            let a = &self.allies[auid];
+                            if !a.spec.is_trap && a.skill_invuln_left <= 0.0 && a.devoured_by_eid < 0 {
+                                if (a.row as f64 - d_row as f64).hypot(a.col as f64 - d_col as f64) <= 1.6 {
+                                    self.apply_damage_to_ally(auid, 150.0, DamageType::Arts, None, 0.0, 0.0, 0.0, ElemType::None, false);
+                                }
+                            }
+                        }
+                    }
+                }
+                DeviceKind::WaterPump => {
+                    // act31side Water Pump: cleanses polluted farm tiles in 3x3 and up to 4 tiles ahead
+                    self.devices[di].cd_left -= dt;
+                    if self.devices[di].cd_left <= 1e-6 {
+                        self.devices[di].cd_left = 5.0;
+                        for dr_w in -1..=1 {
+                            for dc_w in -1..=1 {
+                                self.polluted_farm.clear_cell(d_row + dr_w, d_col + dc_w);
+                            }
+                        }
+                        const DIRS_W: [(i32, i32); 4] = [(0, 1), (1, 0), (0, -1), (-1, 0)];
+                        let (wdr, wdc) = DIRS_W[d_dir.rem_euclid(4) as usize];
+                        for step_w in 1..=4 {
+                            self.polluted_farm.clear_cell(d_row + wdr * step_w, d_col + wdc * step_w);
+                        }
+                    }
+                }
+                DeviceKind::AllerdaleGuard => {
+                    // Ch.11 Allerdale's Protection: heals nearby allies every 10s
+                    self.devices[di].cd_left -= dt;
+                    if self.devices[di].cd_left <= 1e-6 {
+                        self.devices[di].cd_left = 10.0;
+                        for &auid in &dep_copy {
+                            let a = &mut self.allies[auid];
+                            if !a.spec.is_trap && !a.spec.cannot_be_healed_by_allies {
+                                if (a.row as f64 - d_row as f64).hypot(a.col as f64 - d_col as f64) <= 2.5 {
+                                    a.hp = (a.hp + 300.0).min(a.max_hp);
+                                }
+                            }
+                        }
+                    }
+                }
+                DeviceKind::MonasteryStatue => {
+                    // act26side Monastery Statue: periodic minor heal
+                    self.devices[di].cd_left -= dt;
+                    if self.devices[di].cd_left <= 1e-6 {
+                        self.devices[di].cd_left = 10.0;
+                        for &auid in &dep_copy {
+                            let a = &mut self.allies[auid];
+                            if !a.spec.is_trap && !a.spec.cannot_be_healed_by_allies {
+                                if (a.row as f64 - d_row as f64).hypot(a.col as f64 - d_col as f64) <= 2.0 {
+                                    a.hp = (a.hp + 100.0).min(a.max_hp);
+                                }
+                            }
+                        }
+                    }
+                }
+                DeviceKind::AntiDrone => {
+                    // Anti-drone jammer: damages & slows FLY enemies within 3.5 tiles every 3s
+                    self.devices[di].cd_left -= dt;
+                    if self.devices[di].cd_left <= 1e-6 {
+                        self.devices[di].cd_left = 3.0;
+                        let n_en_ad = self.enemies.len();
+                        for eid in 0..n_en_ad {
+                            let e_ok = self.enemies[eid].alive
+                                && !self.enemies[eid].invisible
+                                && self.enemies[eid].revive_invuln <= 0.0
+                                && self.stage.enemy_specs[self.enemies[eid].spec_idx].motion == MotionMode::Fly
+                                && (self.enemies[eid].row - d_row as f64).hypot(self.enemies[eid].col - d_col as f64) <= 3.5;
+                            if e_ok {
+                                let (_, e_def, e_res, _, _) = self.enemy_eff_stats(eid);
+                                let d_ad = calc_damage(300.0, DamageType::Arts, e_def, e_res);
+                                self.damage_enemy(eid, d_ad, DamageType::Arts, None);
+                                self.enemies[eid].sluggish_left = self.enemies[eid].sluggish_left.max(2.0);
+                            }
+                        }
+                    }
+                }
+                DeviceKind::PowerArmor => {
+                    // R-11a Power Armor: fires at nearest enemy within 2.0 tiles every 2.5s
+                    self.devices[di].cd_left -= dt;
+                    if self.devices[di].cd_left <= 1e-6 {
+                        self.devices[di].cd_left = 2.5;
+                        let n_en_pa = self.enemies.len();
+                        let mut best_pa: Option<(f64, usize)> = None;
+                        for eid in 0..n_en_pa {
+                            if !self.enemies[eid].alive || self.enemies[eid].invisible || self.enemies[eid].revive_invuln > 0.0 {
+                                continue;
+                            }
+                            let dist = (self.enemies[eid].row - d_row as f64).hypot(self.enemies[eid].col - d_col as f64);
+                            if dist <= 2.0 && best_pa.map_or(true, |(bd, _)| dist < bd) {
+                                best_pa = Some((dist, eid));
+                            }
+                        }
+                        if let Some((_, eid)) = best_pa {
+                            let (_, e_def, e_res, _, _) = self.enemy_eff_stats(eid);
+                            let d_pa = calc_damage(400.0, DamageType::Physical, e_def, e_res);
+                            self.damage_enemy(eid, d_pa, DamageType::Physical, None);
+                        }
+                    }
+                }
+                DeviceKind::ArsenalPlatform => {
+                    // Arsenal Platform: heals nearby allies every 10s
+                    self.devices[di].cd_left -= dt;
+                    if self.devices[di].cd_left <= 1e-6 {
+                        self.devices[di].cd_left = 10.0;
+                        for &auid in &dep_copy {
+                            let a = &mut self.allies[auid];
+                            if !a.spec.is_trap && !a.spec.cannot_be_healed_by_allies {
+                                if (a.row as f64 - d_row as f64).hypot(a.col as f64 - d_col as f64) <= 1.5 {
+                                    a.hp = (a.hp + 200.0).min(a.max_hp);
+                                }
+                            }
+                        }
+                    }
+                }
                 DeviceKind::Sandstorm => {
                     for &auid in &dep_copy {
                         let a = &self.allies[auid];
@@ -8293,6 +8756,13 @@ impl SimWorld {
                 | DeviceKind::FountainBasin
                 | DeviceKind::PortalEntry
                 | DeviceKind::PortalExit
+                | DeviceKind::MujicaShadow
+                | DeviceKind::ForestTree
+                | DeviceKind::StageProp
+                | DeviceKind::PrintType
+                | DeviceKind::BombOutset
+                | DeviceKind::SeaShell
+                | DeviceKind::VendettaCtrl
                 | DeviceKind::Other => {}
             }
         }
@@ -9414,6 +9884,8 @@ impl SimWorld {
                     || e.ember_hp_left > 0
                     || (self.stage.enemy_specs[e.spec_idx].p1_immobile
                         && !e.revived_once
+                        && !(self.has_carnival_env && self.t >= self.carnival_start_t)
+                        && self.t < 45.0
                         && (e.step_idx >= 1
                             || self.live_routes.as_deref().unwrap_or(&self.stage.routes)[e.route_idx].steps.len() <= 2))
                     || (self.stage.enemy_specs[e.spec_idx].camera_zone_freezes
@@ -9852,6 +10324,12 @@ impl SimWorld {
                     } else if a.audio_buff_mode == 2 {
                         dyn_aspd -= 10.0;
                     }
+                }
+                if self.stage.mujica_light_env
+                    && self.stage.mujica_ally_aspd_buff != 0.0
+                    && self.is_mujica_lit(a.row as f64, a.col as f64)
+                {
+                    dyn_aspd += self.stage.mujica_ally_aspd_buff;
                 }
                 if a.spec.berserk_max_aspd > 0.0 {
                     let hp_r = (a.hp / a.max_hp.max(1.0)).clamp(a.spec.berserk_min_hp_ratio, 1.0);

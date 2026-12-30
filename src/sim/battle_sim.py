@@ -74,6 +74,17 @@ from src.sim.battle_sim_models import (  # noqa: F401
     compute_sim_total_score,
 )
 
+_ROADBLOCK_DEVICE_IDS: tuple[str, ...] = (
+    "trap_001_crate",
+    "trap_043_dupilr",
+    "trap_141_sheltr",
+    "trap_032_mound",
+    "trap_020_roadblock",
+    "trap_272_nomstn",
+    "trap_097_hstone",
+)
+
+
 def _compute_route_cum_dist(steps: Sequence[SimRouteStep]) -> tuple[float, ...]:
     """Precompute exact continuous Euclidean remaining path distance from each step to goal."""
     n = len(steps)
@@ -209,6 +220,23 @@ def _parse_stage_runes(
     carnival_env = False
     fountain_env = False
     audio_phases: list[tuple[int, float]] = []
+    prism_env = False
+    prism_enemy_aspd_debuff = -60.0
+    babel_env = False
+    babel_stun_sec = 10.0
+    mujica_light_env = False
+    mujica_light_duration = 75.0
+    mujica_ally_aspd_buff = 0.0
+    mujica_enemy_aspd_buff = 0.0
+    mujica_enemy_ms_buff = 0.0
+    print_env = False
+    print_init_cd = 25.0
+    print_cd = 40.0
+    print_enemy_dmg = 3000.0
+    print_ally_dmg = 1000.0
+    forest_env = False
+    theater_env = False
+    theater_speed_scale = 0.1
     fate_env = False
     fate_init_score = 0.0
     fate_total_score = 200.0
@@ -391,6 +419,8 @@ def _parse_stage_runes(
                     norm_f = "blink_dist"
                 elif "polluted_damage" in bk:
                     norm_f = "ep_damage_ratio"
+                elif bk in ("periodic_damage.damage", "bleed.hp_ratio"):
+                    norm_f = "hp_recovery_per_sec"
                 if norm_f:
                     matched_bb = True
                     store = e_bb_add if is_add else e_bb_mul
@@ -463,24 +493,67 @@ def _parse_stage_runes(
                                 farm_init_polluted.append((top_pr, pc_raw))
                         except (TypeError, ValueError):
                             pass
-            elif env_k in ("env_005_mainline12_sightSystem", "env_v060_mainline15_prtsCtrl"):
+            elif env_k in (
+                "env_005_mainline12_sightSystem",
+                "env_v060_mainline15_prtsCtrl",
+                "env_035_act1break_boss[hud]",
+                "env_038_act47side",
+                "env_044_act51side",
+                "env_039_act50side",
+                "env_v073_mainline17_ctrl",
+                "env_v073_mainline17_boss_ctrl",
+            ):
                 pass
+            elif env_k == "env_017_act35side":
+                prism_env = True
+                if "attack_speed" in bb_num:
+                    prism_enemy_aspd_debuff = min(prism_enemy_aspd_debuff, float(bb_num["attack_speed"]))
+            elif env_k == "env_012_act33side":
+                babel_env = True
+                babel_stun_sec = max(1.0, float(bb_num.get("stun_duration", 10.0)))
+            elif env_k == "env_034_act45side_light":
+                mujica_light_env = True
+                mujica_light_duration = max(10.0, float(bb_num.get("duration", 75.0)))
+            elif env_k in ("env_037_act49side_print_manager", "env_040_act49side_boss_manager"):
+                print_env = True
+                if "print_initial_sp" in bb_num:
+                    print_init_cd = max(1.0, float(bb_num["print_initial_sp"]))
+                if "print_sp" in bb_num:
+                    print_cd = max(5.0, float(bb_num["print_sp"]))
+                if "print_dmg_to_enemy" in bb_num:
+                    print_enemy_dmg = max(0.0, float(bb_num["print_dmg_to_enemy"]))
+                if "print_dmg_to_ally" in bb_num:
+                    print_ally_dmg = max(0.0, float(bb_num["print_dmg_to_ally"]))
+            elif env_k in ("env_026_act41side", "env_028_act41side_boss"):
+                forest_env = True
+            elif env_k == "env_031_act43side":
+                theater_env = True
+                theater_speed_scale = max(0.0, float(bb_num.get("speed_scale", 0.1)))
             else:
                 _record_unhandled(f"env_system_new({env_k})" if env_k else key)
         elif key in ("env_gbuff_new", "env_gbuff_new_with_verify"):
             gb_k = bb_str.get("key", "").strip()
             if gb_k == "defense_buff_add_if_cancelable_buff[enemy]":
                 enemy_cancelable_def_buff = max(enemy_cancelable_def_buff, bb_num.get("def", 100.0) or 100.0)
-            elif gb_k in ("mainline16_enemy_target_free", "cooperate_get_branch", "act44side_enemy_fall_down_grade", "common_char_melee_built"):
+            elif gb_k in (
+                "mainline16_enemy_target_free",
+                "cooperate_get_branch",
+                "act44side_enemy_fall_down_grade",
+                "common_char_melee_built",
+                "act45side_mujica_special",
+                "act49side_enemy_report_info",
+                "act49side_character_report_born",
+                "act2break_napkgt_log",
+            ):
                 pass
             elif gb_k == "act45side_enemy_global_buff":
-                bucket = e_add.setdefault(target_eid, {})
                 if bb_num.get("attack_speed", 0.0) != 0.0:
-                    bucket["attack_speed"] = bucket.get("attack_speed", 0.0) + bb_num["attack_speed"]
+                    mujica_enemy_aspd_buff = max(mujica_enemy_aspd_buff, float(bb_num["attack_speed"]))
                 if bb_num.get("move_speed", 0.0) != 0.0:
-                    bucket["move_speed"] = bucket.get("move_speed", 0.0) + bb_num["move_speed"]
+                    mujica_enemy_ms_buff = max(mujica_enemy_ms_buff, float(bb_num["move_speed"]))
             elif gb_k == "act45side_ally_global_buff":
-                pass
+                if bb_num.get("attack_speed", 0.0) != 0.0:
+                    mujica_ally_aspd_buff = max(mujica_ally_aspd_buff, float(bb_num["attack_speed"]))
             else:
                 # Generic stat-modifier env_gbuff_new handling
                 matched_gb = False
@@ -553,7 +626,7 @@ def _parse_stage_runes(
                     continue
                 for ot in t_targets:
                     t_store.setdefault(ot, {})[tbk] = tbv
-        elif key == "char_skill_blackb_add":
+        elif key in ("char_skill_blackb_add", "global_enemy_taunt_level_pow", "char_talent_blackb_assign"):
             # Soft-handled stage device skill tweaks (e.g. sea_drown[ally].value on act12side CM)
             pass
         elif key == "char_skill_cd_mul":
@@ -595,7 +668,7 @@ def _parse_stage_runes(
                 magic_circuit_out_sp_ratio = float(gbb["sp_recover_ratio"])
             if "character_in_magiccircuit[normal].sp_recover_ratio" in gbb:
                 magic_circuit_in_sp_ratio = float(gbb["character_in_magiccircuit[normal].sp_recover_ratio"])
-        elif pk in ("act27sisde_enemy_global_buff", "mainline12_sightManager"):
+        elif pk in ("act27sisde_enemy_global_buff", "mainline12_sightManager", "strife_mode_feature"):
             pass
         elif pk:
             _record_unhandled(pk)
@@ -665,6 +738,23 @@ def _parse_stage_runes(
         carnival_env=carnival_env,
         fountain_env=fountain_env,
         audio_phases=tuple(audio_phases),
+        prism_env=prism_env,
+        prism_enemy_aspd_debuff=prism_enemy_aspd_debuff,
+        babel_env=babel_env,
+        babel_stun_sec=babel_stun_sec,
+        mujica_light_env=mujica_light_env,
+        mujica_light_duration=mujica_light_duration,
+        mujica_ally_aspd_buff=mujica_ally_aspd_buff,
+        mujica_enemy_aspd_buff=mujica_enemy_aspd_buff,
+        mujica_enemy_ms_buff=mujica_enemy_ms_buff,
+        print_env=print_env,
+        print_init_cd=print_init_cd,
+        print_cd=print_cd,
+        print_enemy_dmg=print_enemy_dmg,
+        print_ally_dmg=print_ally_dmg,
+        forest_env=forest_env,
+        theater_env=theater_env,
+        theater_speed_scale=theater_speed_scale,
         fate_env=fate_env,
         fate_init_score=fate_init_score,
         fate_total_score=fate_total_score,
@@ -824,6 +914,13 @@ def _apply_runes_to_enemy_spec(spec: StageEnemyEntry, runes: StageRuneModifiers)
                     updates["summon_count"] = min(6, max(0, int(round(float(updates.get("summon_count", spec.summon_count)) + dv))))
                 elif fk in ("defense", "magic_resistance", "move_speed", "range_radius", "barrier_hp", "drown_dps"):
                     updates[fk] = max(0.0, float(updates.get(fk, getattr(spec, fk))) + dv)
+                elif fk == "hp_recovery_per_sec":
+                    cur_hr = float(updates.get("hp_recovery_per_sec", spec.hp_recovery_per_sec))
+                    if abs(dv) < 1.0 and cur_hr < 0.0:
+                        # bleed.hp_ratio delta (e.g. -0.02 lowers bleed drain by 2% max HP/s)
+                        updates["hp_recovery_per_sec"] = min(0.0, cur_hr - dv * float(updates.get("max_hp", spec.max_hp)))
+                    else:
+                        updates["hp_recovery_per_sec"] = cur_hr + dv
         bb_muls = runes.enemy_bb_mul.get(scope_key)
         if bb_muls:
             for fk, mv in bb_muls.items():
@@ -837,6 +934,10 @@ def _apply_runes_to_enemy_spec(spec: StageEnemyEntry, runes: StageRuneModifiers)
                         cur = float(updates.get(cdf, getattr(spec, cdf)))
                         if cur > 0.0:
                             updates[cdf] = max(0.5, cur * mv)
+                elif fk == "hp_recovery_per_sec":
+                    cur = float(updates.get(fk, spec.hp_recovery_per_sec))
+                    if cur < 0.0:
+                        updates[fk] = cur * mv
                 elif fk in ("ep_damage_ratio", "drown_dps", "heal_scale", "move_speed", "range_radius", "barrier_hp", "blink_dist"):
                     cur = float(updates.get(fk, getattr(spec, fk)))
                     if cur > 0.0:
@@ -889,21 +990,40 @@ def extract_battle_schedule(
                 cur_xy = (int(sp["col"]), (rows - 1) - int(sp["row"]))
                 steps.append(SimRouteStep(float(cur_xy[0]), float(cur_xy[1])))
 
-            def _append_move(target_xy: tuple[int, int], wait_t: float = 0.0) -> None:
+            def _append_move(target_xy: tuple[int, int], wait_t: float = 0.0, *, is_checkpoint: bool = False) -> None:
                 nonlocal cur_xy
                 if cur_xy is None:
                     cur_xy = target_xy
-                    steps.append(SimRouteStep(float(target_xy[0]), float(target_xy[1]), wait_sec=wait_t))
+                    steps.append(
+                        SimRouteStep(
+                            float(target_xy[0]),
+                            float(target_xy[1]),
+                            wait_sec=wait_t,
+                            is_checkpoint=is_checkpoint,
+                        )
+                    )
                     return
                 if target_xy == cur_xy:
-                    if wait_t > 0.0 and steps:
+                    if (wait_t > 0.0 or is_checkpoint) and steps:
                         last = steps[-1]
                         steps[-1] = SimRouteStep(
-                            last.col, last.row, last.wait_sec + wait_t, last.teleport_jump, last.wait_until_play_time
+                            last.col,
+                            last.row,
+                            last.wait_sec + wait_t,
+                            last.teleport_jump,
+                            last.wait_until_play_time,
+                            last.is_checkpoint or is_checkpoint,
                         )
                     return
                 if is_fly:
-                    steps.append(SimRouteStep(float(target_xy[0]), float(target_xy[1]), wait_sec=wait_t))
+                    steps.append(
+                        SimRouteStep(
+                            float(target_xy[0]),
+                            float(target_xy[1]),
+                            wait_sec=wait_t,
+                            is_checkpoint=is_checkpoint,
+                        )
+                    )
                 else:
                     mkey = (cur_xy, target_xy, allow_diag)
                     sub = path_memo.get(mkey)
@@ -911,8 +1031,16 @@ def extract_battle_schedule(
                         sub = _find_ground_path(grid, cur_xy, target_xy, allow_diagonal=allow_diag)
                         path_memo[mkey] = sub
                     for pt_i, pt in enumerate(sub[1:]):
-                        w = wait_t if pt_i == len(sub) - 2 else 0.0
-                        steps.append(SimRouteStep(float(pt[0]), float(pt[1]), wait_sec=w))
+                        is_last = pt_i == len(sub) - 2
+                        w = wait_t if is_last else 0.0
+                        steps.append(
+                            SimRouteStep(
+                                float(pt[0]),
+                                float(pt[1]),
+                                wait_sec=w,
+                                is_checkpoint=is_checkpoint if is_last else False,
+                            )
+                        )
                 cur_xy = target_xy
 
             disappeared = False
@@ -937,6 +1065,7 @@ def extract_battle_schedule(
                             last.wait_sec,
                             last.teleport_jump,
                             max(last.wait_until_play_time, t_val),
+                            last.is_checkpoint,
                         )
                     continue
                 if ctype == "WAIT_CURRENT_FRAGMENT_TIME":
@@ -962,7 +1091,12 @@ def extract_battle_schedule(
                     elif steps:
                         last = steps[-1]
                         steps[-1] = SimRouteStep(
-                            last.col, last.row, last.wait_sec + w_sec, last.teleport_jump, last.wait_until_play_time
+                            last.col,
+                            last.row,
+                            last.wait_sec + w_sec,
+                            last.teleport_jump,
+                            last.wait_until_play_time,
+                            last.is_checkpoint,
                         )
                     continue
                 if ctype == "DISAPPEAR":
@@ -983,6 +1117,7 @@ def extract_battle_schedule(
                                 wait_sec=pending_disappear_wait,
                                 teleport_jump=True,
                                 wait_until_play_time=pending_disappear_until,
+                                is_checkpoint=True,
                             )
                         )
                         si_a = len(steps) - 1
@@ -1010,6 +1145,7 @@ def extract_battle_schedule(
                                 wait_sec=pending_disappear_wait,
                                 teleport_jump=True,
                                 wait_until_play_time=pending_disappear_until,
+                                is_checkpoint=True,
                             )
                         )
                         si_m = len(steps) - 1
@@ -1024,13 +1160,13 @@ def extract_battle_schedule(
                         pending_disappear_frag = 0.0
                         pending_disappear_wave = 0.0
                     else:
-                        _append_move(pt)
+                        _append_move(pt, is_checkpoint=True)
 
             ep = rt.get("endPosition")
             ends_at_goal = True
             if isinstance(ep, dict) and "col" in ep and "row" in ep:
                 ept = (int(ep["col"]), (rows - 1) - int(ep["row"]))
-                _append_move(ept)
+                _append_move(ept, is_checkpoint=True)
                 if has_any_end_tile:
                     ends_at_goal = (
                         0 <= ept[1] < rows
@@ -1077,10 +1213,14 @@ def extract_battle_schedule(
                     stps_b = list(rt_obj.steps)
                     for si_b, wt_b in fw_map.items():
                         s_old = stps_b[si_b]
-                        stps_b[si_b] = SimRouteStep(s_old.col, s_old.row, s_old.wait_sec + wt_b, s_old.teleport_jump, s_old.wait_until_play_time)
+                        stps_b[si_b] = SimRouteStep(
+                            s_old.col, s_old.row, s_old.wait_sec + wt_b, s_old.teleport_jump, s_old.wait_until_play_time, s_old.is_checkpoint
+                        )
                     for si_b, wt_b in ww_map.items():
                         s_old = stps_b[si_b]
-                        stps_b[si_b] = SimRouteStep(s_old.col, s_old.row, s_old.wait_sec + wt_b, s_old.teleport_jump, s_old.wait_until_play_time)
+                        stps_b[si_b] = SimRouteStep(
+                            s_old.col, s_old.row, s_old.wait_sec + wt_b, s_old.teleport_jump, s_old.wait_until_play_time, s_old.is_checkpoint
+                        )
                     rt_obj = SimRoute(rt_obj.motion_mode, tuple(stps_b), rt_obj.cum_dist_from_end, rt_obj.ends_at_defense_goal)
                 routes[mapped_key] = rt_obj
                 extra_route_key_map[er_idx] = mapped_key
@@ -1109,6 +1249,7 @@ def extract_battle_schedule(
                         s_old.wait_sec,
                         s_old.teleport_jump,
                         max(s_old.wait_until_play_time, frag_start_abs + fw_t),
+                        s_old.is_checkpoint,
                     )
             if ww_m:
                 for si_w, ww_t in ww_m.items():
@@ -1119,6 +1260,7 @@ def extract_battle_schedule(
                         s_old.wait_sec,
                         s_old.teleport_jump,
                         max(s_old.wait_until_play_time, wave_start_abs + ww_t),
+                        s_old.is_checkpoint,
                     )
             rk_new = next_spec_route_key
             next_spec_route_key += 1
@@ -1895,6 +2037,16 @@ class _EnemyUnit:
     # Wave g11 Dublinn ember hit-count revive
     ember_hp_left: int = 0
     ember_timer: float = 0.0
+    # Wave g12 dynamic rerouting, conditional DR, prism debuff, high-freq skills
+    was_detoured: bool = False
+    barrel_dr_stripped: bool = False
+    prism_debuff_left: float = 0.0
+    courage_cd_left: float = 0.0
+    courage_left: float = 0.0
+    spin_aoe_cd_left: float = 0.0
+    spin_aoe_left: float = 0.0
+    spin_aoe_tick: float = 0.0
+    sky_proj_cd_left: float = 0.0
 
     @property
     def remaining_steps(self) -> float:
@@ -6487,6 +6639,7 @@ def simulate_stage_battle(
         wait_left: float = 0.0,
         wait_until_play_time: float = 0.0,
         is_child: bool = False,
+        was_detoured: bool = False,
     ) -> _EnemyUnit:
         nonlocal next_eid
         aoe_init = (
@@ -6553,6 +6706,10 @@ def simulate_stage_battle(
             barrier_refresh_timer=float(ent.barrier_refresh_cd),
             black_fog_stage=0,
             last_attacker_rc=(-1.0, -1.0),
+            courage_cd_left=float(ent.courage_init_cd if ent.courage_init_cd > 0.0 else ent.courage_cd),
+            spin_aoe_cd_left=float(ent.spin_aoe_init_cd if ent.spin_aoe_init_cd > 0.0 else ent.spin_aoe_cd),
+            sky_proj_cd_left=float(ent.sky_proj_init_cd if ent.sky_proj_init_cd > 0.0 else ent.sky_proj_cd),
+            was_detoured=was_detoured,
         )
         next_eid += 1
         enemies.append(en_u)
@@ -6610,6 +6767,14 @@ def simulate_stage_battle(
         res_m = 1.0
         aspd_v = float(sp.attack_speed)
         spd_v = float(sp.move_speed)
+        if en.prism_debuff_left > 0.0 and runes.prism_enemy_aspd_debuff < 0.0:
+            aspd_v += float(runes.prism_enemy_aspd_debuff)
+        if en.courage_left > 0.0:
+            aspd_v += float(sp.courage_aspd)
+            spd_v += float(sp.courage_ms)
+        if runes.mujica_light_env and not _is_mujica_lit(en.row, en.col, t):
+            aspd_v += float(runes.mujica_enemy_aspd_buff)
+            spd_v += float(runes.mujica_enemy_ms_buff)
         bat_base = float(sp.base_attack_time)
 
         if sp.has_phase_revive and not en.revived_once:
@@ -6819,12 +6984,14 @@ def simulate_stage_battle(
                 finish_route_end(unit)
 
     routes_live: dict[int, SimRoute] = dict(schedule.routes)
+    detoured_route_indices: set[int] = set()
 
     def _reroute_steps_around_crates(
         orig_steps: tuple[SimRouteStep, ...],
         start_idx: int,
         start_xy_override: tuple[int, int] | None,
         crate_tiles: set[tuple[int, int]],
+        force_recompute: bool = False,
     ) -> tuple[SimRouteStep, ...] | None:
         rem = orig_steps[start_idx:]
         if len(rem) < 2:
@@ -6834,7 +7001,7 @@ def simulate_stage_battle(
             st = rem[i]
             if st.teleport_jump and (i - 1) > anchors[-1]:
                 anchors.append(i - 1)
-            if st.wait_sec > 0.0 or st.wait_until_play_time > 0.0 or st.teleport_jump:
+            if st.is_checkpoint or st.wait_sec > 0.0 or st.wait_until_play_time > 0.0 or st.teleport_jump:
                 if (int(round(st.row)), int(round(st.col))) not in crate_tiles:
                     if i > anchors[-1]:
                         anchors.append(i)
@@ -6858,15 +7025,27 @@ def simulate_stage_battle(
 
             if a1.teleport_jump and len(seg) == 2:
                 sub = [
-                    SimRouteStep(float(p0[0]), float(p0[1]), wait_sec=w0, wait_until_play_time=wu0),
+                    SimRouteStep(
+                        float(p0[0]),
+                        float(p0[1]),
+                        wait_sec=w0,
+                        wait_until_play_time=wu0,
+                        is_checkpoint=(False if is_live_start else a0.is_checkpoint),
+                    ),
                     a1,
                 ]
             else:
                 seg_hits = any((int(round(s.row)), int(round(s.col))) in crate_tiles for s in seg)
-                if not seg_hits and (not is_live_start or p0 == (int(round(a0.col)), int(round(a0.row)))):
+                if (not force_recompute) and (not seg_hits) and (not is_live_start or p0 == (int(round(a0.col)), int(round(a0.row)))):
                     sub = list(seg)
                     if is_live_start:
-                        sub[0] = SimRouteStep(float(p0[0]), float(p0[1]), wait_sec=0.0, wait_until_play_time=0.0)
+                        sub[0] = SimRouteStep(
+                            float(p0[0]),
+                            float(p0[1]),
+                            wait_sec=0.0,
+                            wait_until_play_time=0.0,
+                            is_checkpoint=False,
+                        )
                 else:
                     new_pts = _find_ground_path(grid, p0, p1, allow_diagonal=True, extra_blocked=crate_tiles)
                     if len(new_pts) < 2 or new_pts[-1] != p1:
@@ -6874,7 +7053,15 @@ def simulate_stage_battle(
                     sub = []
                     for k, pt in enumerate(new_pts):
                         if k == 0:
-                            sub.append(SimRouteStep(float(pt[0]), float(pt[1]), wait_sec=w0, wait_until_play_time=wu0))
+                            sub.append(
+                                SimRouteStep(
+                                    float(pt[0]),
+                                    float(pt[1]),
+                                    wait_sec=w0,
+                                    wait_until_play_time=wu0,
+                                    is_checkpoint=(False if is_live_start else a0.is_checkpoint),
+                                )
+                            )
                         elif k == len(new_pts) - 1:
                             sub.append(
                                 SimRouteStep(
@@ -6883,6 +7070,7 @@ def simulate_stage_battle(
                                     wait_sec=a1.wait_sec,
                                     teleport_jump=a1.teleport_jump,
                                     wait_until_play_time=a1.wait_until_play_time,
+                                    is_checkpoint=a1.is_checkpoint,
                                 )
                             )
                         else:
@@ -7167,6 +7355,17 @@ def simulate_stage_battle(
             if cur_t_a < acc_a:
                 return int(_am)
         return int(runes.audio_phases[-1][0])
+
+    def _is_mujica_lit(r_m: float, c_m: float, cur_t_m: float) -> bool:
+        if not runes.mujica_light_env:
+            return False
+        dur_m = max(10.0, float(runes.mujica_light_duration))
+        ang = 2.0 * math.pi * ((cur_t_m % dur_m) / dur_m)
+        cr_m = (rows - 1) * 0.5
+        cc_m = (cols - 1) * 0.5
+        return ((c_m - cc_m) * math.cos(ang) + (r_m - cr_m) * math.sin(ang)) >= 0.0
+
+    print_timer = float(runes.print_init_cd) if runes.print_env else 0.0
     cleaned_creep_tiles: set[tuple[int, int]] = set()
     active_creep_tiles: set[tuple[int, int]] = {
         (r_c, c_c)
@@ -7220,13 +7419,16 @@ def simulate_stage_battle(
         crate_tiles = {
             (d.row, d.col)
             for d in battle_devices
-            if d.active and (not d.triggered) and d.device_id in ("trap_001_crate", "trap_043_dupilr", "trap_141_sheltr", "trap_032_mound")
+            if d.active
+            and (not d.triggered)
+            and d.device_id in _ROADBLOCK_DEVICE_IDS
         }
         if debris_positions:
             crate_tiles.update(debris_positions)
         if broken_woodrd_tiles:
             crate_tiles.update(broken_woodrd_tiles)
         # 1) Reroute template routes from ORIGINAL base routes so opened pillars/moved debris unblock cleanly!
+        detoured_route_indices.clear()
         for r_idx, rt_base in schedule.routes.items():
             if rt_base.motion_mode != "WALK" or len(rt_base.steps) < 2:
                 routes_live[r_idx] = rt_base
@@ -7244,21 +7446,29 @@ def simulate_stage_battle(
                     cum_dist_from_end=_compute_route_cum_dist(new_steps),
                     ends_at_defense_goal=rt_base.ends_at_defense_goal,
                 )
+                detoured_route_indices.add(r_idx)
             else:
                 routes_live[r_idx] = rt_base
-        if not crate_tiles:
-            return
-        # 2) Reroute live enemies against their current routes, preserving remaining wait/teleport checkpoints!
+        # 2) Reroute live enemies: handle both newly blocked routes AND unblocked/retreated crates!
         for en_r in enemies:
             if not en_r.alive or en_r.route.motion_mode != "WALK" or en_r.invisible:
                 continue
             rem_steps = en_r.route.steps[en_r.step_idx :]
             if len(rem_steps) < 2:
                 continue
-            if not any((int(round(st_p.row)), int(round(st_p.col))) in crate_tiles for st_p in rem_steps[1:]):
+            hits_crate = bool(crate_tiles) and any(
+                (int(round(st_p.row)), int(round(st_p.col))) in crate_tiles for st_p in rem_steps[1:]
+            )
+            if (not hits_crate) and (not en_r.was_detoured):
                 continue
             cur_xy = (int(round(en_r.col)), int(round(en_r.row)))
-            new_steps = _reroute_steps_around_crates(en_r.route.steps, en_r.step_idx, cur_xy, crate_tiles)
+            new_steps = _reroute_steps_around_crates(
+                en_r.route.steps,
+                en_r.step_idx,
+                cur_xy,
+                crate_tiles,
+                force_recompute=en_r.was_detoured,
+            )
             if new_steps is not None:
                 en_r.route = SimRoute(
                     motion_mode="WALK",
@@ -7267,11 +7477,12 @@ def simulate_stage_battle(
                     ends_at_defense_goal=en_r.route.ends_at_defense_goal,
                 )
                 en_r.step_idx = 0
+                en_r.was_detoured = bool(crate_tiles)
 
     if gravity_dir >= 0 and debris_positions:
         _slide_debris(gravity_dir)
     if (
-        any(d.active and (not d.triggered) and d.device_id in ("trap_001_crate", "trap_043_dupilr", "trap_141_sheltr") for d in battle_devices)
+        any(d.active and (not d.triggered) and d.device_id in _ROADBLOCK_DEVICE_IDS for d in battle_devices)
         or bool(debris_positions)
         or bool(broken_woodrd_tiles)
     ):
@@ -7335,6 +7546,7 @@ def simulate_stage_battle(
                     wave_idx=sp_ev.wave_idx,
                     wait_left=s0.wait_sec,
                     wait_until_play_time=s0.wait_until_play_time,
+                    was_detoured=(sp_ev.route_index in detoured_route_indices),
                 )
                 if sp_ev.enemy.level_type == "BOSS":
                     events.append(
@@ -7357,6 +7569,7 @@ def simulate_stage_battle(
                     wave_idx=sp_ev.wave_idx,
                     wait_left=s0.wait_sec,
                     wait_until_play_time=s0.wait_until_play_time,
+                    was_detoured=(sp_ev.route_index in detoured_route_indices),
                 )
                 if sp_ev.enemy.level_type == "BOSS":
                     events.append(
@@ -7404,7 +7617,7 @@ def simulate_stage_battle(
                         is_player_card=True,
                     )
                     battle_devices.append(new_dev)
-                    if c_id == "trap_001_crate":
+                    if c_id in _ROADBLOCK_DEVICE_IDS:
                         crate_added_now = True
                     elif c_id in ("trap_060_bouncy", "trap_267_xdmac1", "trap_268_xdmac2", "trap_269_xdmac3", "trap_026_inverter"):
                         pending_instant_devices.append(new_dev)
@@ -7967,6 +8180,67 @@ def simulate_stage_battle(
                 _al_ab.audio_buff_left = max(0.0, _al_ab.audio_buff_left - dt)
                 if _al_ab.audio_buff_left <= 0.0:
                     _al_ab.audio_buff_mode = 0
+        # Wave g12: act49side periodic printing press on tile_character / tile_characterf
+        if runes.print_env:
+            print_timer -= dt
+            if print_timer <= 1e-6:
+                print_timer = max(5.0, float(runes.print_cd))
+                for _ep_pr in live_enemies:
+                    if not _ep_pr.alive or _ep_pr.invisible or _ep_pr.revive_invuln > 0.0:
+                        continue
+                    _pr_r, _pr_c = _enemy_tile_rc(_ep_pr)
+                    if 0 <= _pr_r < rows and 0 <= _pr_c < cols and grid[_pr_r][_pr_c].tile_key in ("tile_character", "tile_characterf"):
+                        _damage_enemy(_ep_pr, float(runes.print_enemy_dmg), "TRUE")
+                for _al_pr in deployed_allies:
+                    if _al_pr.is_trap or _al_pr.skill_invuln_left > 0.0 or _al_pr.devoured_by_eid >= 0:
+                        continue
+                    _ar_p, _ac_p = _al_pr.hint.row, _al_pr.hint.col
+                    if 0 <= _ar_p < rows and 0 <= _ac_p < cols and grid[_ar_p][_ac_p].tile_key in ("tile_character", "tile_characterf"):
+                        _apply_damage_to_ally(_al_pr, float(runes.print_ally_dmg), "PHYSICAL", cur_t=t)
+        # Wave g12: high-frequency enemy skills (courage, spin_aoe, sky_proj) & prism debuff decay
+        for _eg12 in live_enemies:
+            if not _eg12.alive:
+                continue
+            if _eg12.prism_debuff_left > 0.0:
+                _eg12.prism_debuff_left = max(0.0, _eg12.prism_debuff_left - dt)
+            if _eg12.courage_left > 0.0:
+                _eg12.courage_left = max(0.0, _eg12.courage_left - dt)
+            if _eg12.spec.courage_cd > 0.0 and _eg12.silenced_left <= 0.0 and _eg12.stun_left <= 0.0 and _eg12.frozen_left <= 0.0:
+                _eg12.courage_cd_left -= dt
+                if _eg12.courage_cd_left <= 1e-6:
+                    _eg12.courage_cd_left = float(_eg12.spec.courage_cd)
+                    _eg12.courage_left = max(_eg12.courage_left, float(_eg12.spec.courage_dur))
+            if _eg12.spec.spin_aoe_cd > 0.0 and _eg12.silenced_left <= 0.0 and _eg12.stun_left <= 0.0 and _eg12.frozen_left <= 0.0:
+                if _eg12.spin_aoe_left > 0.0:
+                    _eg12.spin_aoe_left = max(0.0, _eg12.spin_aoe_left - dt)
+                    _eg12.spin_aoe_tick -= dt
+                    if _eg12.spin_aoe_tick <= 1e-6:
+                        _eg12.spin_aoe_tick = 1.0
+                        _s_rad = max(0.8, float(_eg12.spec.spin_aoe_radius))
+                        _s_dmg = float(_eg12.spec.atk) * max(0.5, float(_eg12.spec.spin_aoe_scale))
+                        for _al_sp in deployed_allies:
+                            if not _al_sp.is_trap and _al_sp.skill_invuln_left <= 0.0 and _al_sp.devoured_by_eid < 0:
+                                if math.hypot(_al_sp.hint.row - _eg12.row, _al_sp.hint.col - _eg12.col) <= _s_rad + 0.4:
+                                    _apply_damage_to_ally(_al_sp, _s_dmg, "PHYSICAL", cur_t=t)
+                else:
+                    _eg12.spin_aoe_cd_left -= dt
+                    if _eg12.spin_aoe_cd_left <= 1e-6:
+                        _eg12.spin_aoe_cd_left = float(_eg12.spec.spin_aoe_cd)
+                        _eg12.spin_aoe_left = float(_eg12.spec.spin_aoe_dur)
+                        _eg12.spin_aoe_tick = 0.0
+            if _eg12.spec.sky_proj_cd > 0.0 and _eg12.silenced_left <= 0.0 and _eg12.stun_left <= 0.0 and _eg12.frozen_left <= 0.0 and not _eg12.invisible:
+                _eg12.sky_proj_cd_left -= dt
+                if _eg12.sky_proj_cd_left <= 1e-6:
+                    _eg12.sky_proj_cd_left = float(_eg12.spec.sky_proj_cd)
+                    _sp_tgts = [
+                        _al_sk for _al_sk in deployed_allies
+                        if not _al_sk.is_trap and _al_sk.skill_invuln_left <= 0.0 and _al_sk.devoured_by_eid < 0
+                        and math.hypot(_al_sk.hint.row - _eg12.row, _al_sk.hint.col - _eg12.col) <= max(2.5, float(_eg12.spec.range_radius) + 1.0)
+                    ]
+                    _sp_tgts.sort(key=lambda _a: (-_a.taunt_level, -_a.deploy_order))
+                    _sp_dmg = float(_eg12.spec.atk) * max(0.3, float(_eg12.spec.sky_proj_scale))
+                    for _al_sk in _sp_tgts[:3]:
+                        _apply_damage_to_ally(_al_sk, _sp_dmg, "PHYSICAL", cur_t=t)
         if gravity_dir >= 0:
             _held_dirs: set[int] = set()
             for _al_g in deployed_allies:
@@ -9705,6 +9979,10 @@ def simulate_stage_battle(
                 and en.spec.damage_reduction > 0.0
                 and en.silenced_left <= 0.0
                 and not (en.spec.dmg_red_only_unblocked and en.blocked_by_uid >= 0)
+                and not (en.spec.dmg_red_requires_gems and not any(_eg.alive and _eg.spec.is_crystal_gem for _eg in enemies))
+                and not (en.spec.dmg_red_only_after_revive and not en.revived_once)
+                and not (en.spec.dmg_red_only_with_barrier and en.barrier_hp <= 0.0)
+                and not (en.spec.barrel_disables_dr and en.barrel_dr_stripped)
                 and not (has_carnival_env and t >= carnival_start_t and en.spec.carnival_disables_dr)
                 and not (en.spec.camera_zone_disables_dr and _in_cam_dm)
             ):
@@ -9835,6 +10113,7 @@ def simulate_stage_battle(
                             wait_left=s0_b.wait_sec,
                             wait_until_play_time=s0_b.wait_until_play_time,
                             is_child=True,
+                            was_detoured=(b_ev.route_index in detoured_route_indices),
                         )
                         if not b_ev.enemy.not_count_in_total:
                             total_enemies += 1
@@ -10073,6 +10352,133 @@ def simulate_stage_battle(
                         and not _is_sandstorm_sheltered(_al_ss.hint.row, _al_ss.hint.col, int(dev.direction) % 4)
                     ):
                         _apply_damage_to_ally(_al_ss, 50.0 * dt, "TRUE", cur_t=t, is_dot_tick=True)
+            elif dev.device_id == "trap_142_barrel":
+                # act32side Explosive Barrel: detonates when enemy approaches, deals 3500 Phys + 3s stun & strips Mateo DR
+                if any(
+                    _eb.alive and (not _eb.invisible) and math.hypot(_eb.row - dev.row, _eb.col - dev.col) <= 1.5
+                    for _eb in live_enemies
+                ):
+                    dev.triggered = True
+                    dev.active = False
+                    for _eb in live_enemies:
+                        if _eb.alive and (not _eb.invisible) and math.hypot(_eb.row - dev.row, _eb.col - dev.col) <= 1.85:
+                            _eb.barrel_dr_stripped = True
+                            _damage_enemy(_eb, _calc_damage(3500.0, "PHYSICAL", _eb.spec.defense, _eb.spec.magic_resistance), "PHYSICAL")
+                            if not _eb.spec.stun_immune:
+                                _eb.stun_left = max(_eb.stun_left, 3.0)
+            elif dev.device_id in ("trap_181_sgray", "trap_182_sglink"):
+                # act35side / act1break Refraction Prism Ray: damages enemies along ray, shatters sggem crystals, applies ASPD debuff
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    dev.cd_left = 1.0
+                    _pdr, _pdc = _DIR_VECS_G6[int(dev.direction) % 4]
+                    for _ep in live_enemies:
+                        if not _ep.alive or _ep.invisible or _ep.revive_invuln > 0.0:
+                            continue
+                        _drp = _ep.row - dev.row
+                        _dcp = _ep.col - dev.col
+                        _along = _drp * _pdr + _dcp * _pdc
+                        _perp = abs(_drp * _pdc - _dcp * _pdr)
+                        if -0.4 <= _along <= 8.5 and _perp <= 0.85:
+                            if _ep.spec.is_crystal_gem:
+                                _damage_enemy(_ep, 5000.0, "TRUE")
+                            else:
+                                _damage_enemy(_ep, _calc_damage(250.0, "ARTS", _ep.spec.defense, _ep.spec.magic_resistance), "ARTS")
+                                _ep.prism_debuff_left = max(_ep.prism_debuff_left, 3.0)
+            elif dev.device_id in ("trap_148_amblls", "trap_147_spblls"):
+                # act33side Babel Ballista: fires directional piercing bolt every 8s
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    dev.cd_left = 8.0
+                    _bdr, _bdc = _DIR_VECS_G6[int(dev.direction) % 4]
+                    for _eb2 in live_enemies:
+                        if not _eb2.alive or _eb2.invisible or _eb2.revive_invuln > 0.0:
+                            continue
+                        _drb = _eb2.row - dev.row
+                        _dcb = _eb2.col - dev.col
+                        _along = _drb * _bdr + _dcb * _bdc
+                        _perp = abs(_drb * _bdc - _dcb * _bdr)
+                        if 0.0 <= _along <= 10.0 and _perp <= 0.65:
+                            _damage_enemy(_eb2, _calc_damage(500.0, "PHYSICAL", _eb2.spec.defense, _eb2.spec.magic_resistance), "PHYSICAL")
+                    for _ab2 in deployed_allies:
+                        if _ab2.is_trap or _ab2.skill_invuln_left > 0.0 or _ab2.devoured_by_eid >= 0:
+                            continue
+                        _drb = _ab2.hint.row - dev.row
+                        _dcb = _ab2.hint.col - dev.col
+                        _along = _drb * _bdr + _dcb * _bdc
+                        _perp = abs(_drb * _bdc - _dcb * _bdr)
+                        if 0.0 <= _along <= 10.0 and _perp <= 0.65:
+                            _apply_damage_to_ally(_ab2, 500.0, "PHYSICAL", cur_t=t)
+            elif dev.device_id == "trap_125_bonore":
+                # Ch.13 Blood Altar: periodically deals 150 Arts damage to nearby allies
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    dev.cd_left = 5.0
+                    for _al_ba in deployed_allies:
+                        if not _al_ba.is_trap and _al_ba.skill_invuln_left <= 0.0 and _al_ba.devoured_by_eid < 0:
+                            if math.hypot(_al_ba.hint.row - dev.row, _al_ba.hint.col - dev.col) <= 1.6:
+                                _apply_damage_to_ally(_al_ba, 150.0, "ARTS", cur_t=t)
+            elif dev.device_id == "trap_140_dhsb":
+                # act31side Water Pump: cleanses polluted farm tiles in 3x3 and up to 4 tiles ahead
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    dev.cd_left = 5.0
+                    for _dr_wp in (-1, 0, 1):
+                        for _dc_wp in (-1, 0, 1):
+                            polluted_farm_tiles.discard((dev.row + _dr_wp, dev.col + _dc_wp))
+                    _wdr, _wdc = _DIR_VECS_G6[int(dev.direction) % 4]
+                    for _step_w in range(1, 5):
+                        polluted_farm_tiles.discard((dev.row + _wdr * _step_w, dev.col + _wdc * _step_w))
+            elif dev.device_id == "trap_087_allady":
+                # Ch.11 Allerdale's Protection: heals nearby allies every 10s
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    dev.cd_left = 10.0
+                    for _al_ag in deployed_allies:
+                        if not _al_ag.is_trap and not _al_ag.cannot_be_healed_by_allies:
+                            if math.hypot(_al_ag.hint.row - dev.row, _al_ag.hint.col - dev.col) <= 2.5:
+                                _al_ag.hp = min(_al_ag.max_hp, _al_ag.hp + 300.0)
+            elif dev.device_id == "trap_117_ltstat":
+                # act26side Monastery Statue: periodic minor heal
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    dev.cd_left = 10.0
+                    for _al_ms in deployed_allies:
+                        if not _al_ms.is_trap and not _al_ms.cannot_be_healed_by_allies:
+                            if math.hypot(_al_ms.hint.row - dev.row, _al_ms.hint.col - dev.col) <= 2.0:
+                                _al_ms.hp = min(_al_ms.max_hp, _al_ms.hp + 100.0)
+            elif dev.device_id == "trap_006_antidr":
+                # Anti-drone jammer: damages & slows FLY enemies within 3.5 tiles every 3s
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    dev.cd_left = 3.0
+                    for _e_ad in live_enemies:
+                        if _e_ad.alive and not _e_ad.invisible and _e_ad.revive_invuln <= 0.0 and _e_ad.spec.motion == "FLY":
+                            if math.hypot(_e_ad.row - dev.row, _e_ad.col - dev.col) <= 3.5:
+                                _damage_enemy(_e_ad, _calc_damage(300.0, "ARTS", _e_ad.spec.defense, _e_ad.spec.magic_resistance), "ARTS")
+                                _e_ad.sluggish_left = max(_e_ad.sluggish_left, 2.0)
+            elif dev.device_id == "trap_078_rmtarms":
+                # R-11a Power Armor: fires at nearest enemy within 2.0 tiles every 2.5s
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    dev.cd_left = 2.5
+                    _pa_cands = [
+                        _e_pa for _e_pa in live_enemies
+                        if _e_pa.alive and not _e_pa.invisible and _e_pa.revive_invuln <= 0.0
+                        and math.hypot(_e_pa.row - dev.row, _e_pa.col - dev.col) <= 2.0
+                    ]
+                    if _pa_cands:
+                        _pa_tgt = min(_pa_cands, key=lambda _ep: math.hypot(_ep.row - dev.row, _ep.col - dev.col))
+                        _damage_enemy(_pa_tgt, _calc_damage(400.0, "PHYSICAL", _pa_tgt.spec.defense, _pa_tgt.spec.magic_resistance), "PHYSICAL")
+            elif dev.device_id == "trap_184_vtarsn":
+                # Arsenal Platform: heals nearby allies every 10s
+                dev.cd_left -= dt
+                if dev.cd_left <= 1e-6:
+                    dev.cd_left = 10.0
+                    for _al_ap in deployed_allies:
+                        if not _al_ap.is_trap and not _al_ap.cannot_be_healed_by_allies:
+                            if math.hypot(_al_ap.hint.row - dev.row, _al_ap.hint.col - dev.col) <= 1.5:
+                                _al_ap.hp = min(_al_ap.max_hp, _al_ap.hp + 200.0)
             elif dev.device_id in ("trap_050_blizzard", "trap_019_electric"):
                 if dev.device_id == "trap_050_blizzard" and dev.duration > 0.0:
                     dev.duration_left -= dt
@@ -11025,7 +11431,13 @@ def simulate_stage_battle(
                 or e.fear_left > 0.0
                 or e.dormant_left > 0.0
                 or e.ember_hp_left > 0
-                or (e.spec.p1_immobile and not e.revived_once and (e.step_idx >= 1 or len(e.route.steps) <= 2))
+                or (
+                    e.spec.p1_immobile
+                    and not e.revived_once
+                    and not (has_carnival_env and t >= carnival_start_t)
+                    and t < 45.0
+                    and (e.step_idx >= 1 or len(e.route.steps) <= 2)
+                )
                 or (e.spec.camera_zone_freezes and bool(camera_zone_tiles) and _enemy_tile_rc(e) in camera_zone_tiles)
             ):
                 e.charge_time = 0.0
@@ -11333,6 +11745,8 @@ def simulate_stage_battle(
                     dyn_aspd += 50.0
                 elif a.audio_buff_mode == 2:
                     dyn_aspd -= 10.0
+            if runes.mujica_light_env and runes.mujica_ally_aspd_buff != 0.0 and _is_mujica_lit(float(a.hint.row), float(a.hint.col), t):
+                dyn_aspd += float(runes.mujica_ally_aspd_buff)
             if a.berserk_max_aspd > 0.0:
                 hp_r = max(a.berserk_min_hp_ratio, min(1.0, a.hp / max(1.0, a.max_hp)))
                 span = max(0.05, 1.0 - a.berserk_min_hp_ratio)
@@ -12119,6 +12533,7 @@ def simulate_stage_battle(
                         step_idx=e.step_idx,
                         wave_idx=e.wave_idx,
                         is_child=True,
+                        was_detoured=e.was_detoured,
                     )
                     if not child_spec.not_count_in_total:
                         total_enemies += 1
@@ -12193,6 +12608,7 @@ def simulate_stage_battle(
                                 step_idx=e.step_idx,
                                 wave_idx=e.wave_idx,
                                 is_child=True,
+                                was_detoured=e.was_detoured,
                             )
                             if not c_clean.not_count_in_total:
                                 total_enemies += 1

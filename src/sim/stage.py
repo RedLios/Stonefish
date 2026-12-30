@@ -268,6 +268,24 @@ class StageEnemyEntry(BaseModel):
     refraction_res: float = Field(default=0.0, ge=0.0)
     damage_reduction: float = Field(default=0.0, ge=0.0, le=0.95)
     dmg_red_only_unblocked: bool = False
+    dmg_red_requires_gems: bool = False  # act35side sgactr: gems.damage_resistance only while sggem alive
+    dmg_red_only_after_revive: bool = False  # act22side duskld: aura.damage_resistance only after revive
+    dmg_red_only_with_barrier: bool = False  # main_16 fearpj / act27side shpkg: DR active only while barrier_hp > 0
+    barrel_disables_dr: bool = False  # act32side bolicp: trap_142_barrel strips damage_reduction
+    is_crystal_gem: bool = False  # act35side enemy_10009_sggem
+    courage_cd: float = Field(default=0.0, ge=0.0)  # enemy_8014_mcnelp courage skill
+    courage_init_cd: float = Field(default=0.0, ge=0.0)
+    courage_dur: float = Field(default=0.0, ge=0.0)
+    courage_aspd: float = Field(default=0.0, ge=0.0)
+    courage_ms: float = Field(default=0.0, ge=0.0)
+    spin_aoe_cd: float = Field(default=0.0, ge=0.0)  # enemy_10116_ymgtop SwitchModeTrigger
+    spin_aoe_init_cd: float = Field(default=0.0, ge=0.0)
+    spin_aoe_dur: float = Field(default=0.0, ge=0.0)
+    spin_aoe_scale: float = Field(default=0.0, ge=0.0)
+    spin_aoe_radius: float = Field(default=0.0, ge=0.0)
+    sky_proj_cd: float = Field(default=0.0, ge=0.0)  # enemy_10123_uareap SkyProjectile
+    sky_proj_init_cd: float = Field(default=0.0, ge=0.0)
+    sky_proj_scale: float = Field(default=0.0, ge=0.0)
     grants_blocker_block: bool = False
     death_spawn_count: int = Field(default=0, ge=0, le=4)
     death_spawn_consume_on_attack: bool = False  # IW Shinxing (DeadSpawn.cnt_add < 0): consumes 1 stack per attack (min 1)
@@ -726,12 +744,9 @@ def _is_ground_walkable(cell: StageTileCell) -> bool:
 
 
 def _tile_step_penalty(cell: StageTileCell) -> float:
-    """Arknights SPFA-style extra traversal cost (holes have +1000 so enemies route around them)."""
-    tk = cell.tile_key
-    if tk == "tile_hole":
-        return 1000.0
-    if tk in ("tile_deepwater", "tile_deepsea"):
-        return 0.45
+    """Arknights SPFA-style extra traversal cost (holes have +1,000,000 so enemies route around them)."""
+    if cell.tile_key == "tile_hole":
+        return 1_000_000.0
     return 0.0
 
 
@@ -746,7 +761,7 @@ def _find_ground_path(
     """Compute Arknights-faithful shortest walkable path `(col, row)` avoiding highlands & holes.
 
     - Strictly forbids crossing `HIGHLAND` / `tile_wall` / `tile_forbidden` (`passable_mask != "ALL"`).
-    - Assigns +1000 penalty to `tile_hole` so ground enemies route around pits unless forced.
+    - Assigns +1,000,000 penalty to `tile_hole` so ground enemies route around pits unless forced.
     - Diagonal moves (`sqrt(2)`) are allowed ONLY when BOTH adjacent orthogonal tiles are walkable
       and neither is a `tile_hole` (prevents corner-clipping through highland walls!).
     """
@@ -788,81 +803,67 @@ def _find_ground_path(
     walkable[sr][sc] = True
     walkable[gr][gc] = True
 
-    ortho_dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
-    diag_dirs = ((1, 1), (1, -1), (-1, 1), (-1, -1))
-    diag_cost = math.sqrt(2.0)
+    # Authentic Arknights ground pathfinding (SPFA): 4-directional orthogonal shortest distance
+    # computed backward from `goal_xy`, traced forward with cardinal tie-break (R, D, L, U).
+    ortho_dirs = ((0, 1), (1, 0), (0, -1), (-1, 0))
 
-    def _run_dijkstra(enforce_elev: bool) -> dict[tuple[int, int], tuple[int, int]]:
+    def _run_spfa_backward(enforce_elev: bool) -> list[tuple[int, int]] | None:
         def _elev_ok(r0: int, c0: int, r1: int, c1: int) -> bool:
             if not enforce_elev:
                 return True
             return is_pw[r0][c0] == is_pw[r1][c1] or is_stairs[r0][c0] or is_stairs[r1][c1]
 
-        dist_l: dict[tuple[int, int], float] = {(sr, sc): 0.0}
-        parent_l: dict[tuple[int, int], tuple[int, int]] = {}
-        pq_l: list[tuple[float, int, int, int]] = [(0.0, sr, sc, -1)]
-
+        dist_l: dict[tuple[int, int], float] = {(gr, gc): 0.0}
+        pq_l: list[tuple[float, int, int]] = [(0.0, gr, gc)]
         while pq_l:
-            d_cur, r, c, prev_d = heapq.heappop(pq_l)
+            d_cur, r, c = heapq.heappop(pq_l)
             if d_cur > dist_l.get((r, c), 1e18) + 1e-9:
                 continue
-            if r == gr and c == gc:
-                break
-
-            for d_idx, (dr, dc) in enumerate(ortho_dirs):
+            for dr, dc in ortho_dirs:
                 nr, nc = r + dr, c + dc
                 if not (0 <= nr < rows and 0 <= nc < cols) or not walkable[nr][nc]:
                     continue
-                if not _elev_ok(r, c, nr, nc):
+                if not _elev_ok(nr, nc, r, c):
                     continue
-                turn_pen = 0.002 if (prev_d != -1 and prev_d != d_idx) else 0.0
-                nd = d_cur + 1.0 + penalties[nr][nc] + turn_pen
+                nd = d_cur + 1.0 + penalties[r][c]
                 if nd < dist_l.get((nr, nc), 1e18) - 1e-9:
                     dist_l[(nr, nc)] = nd
-                    parent_l[(nr, nc)] = (r, c)
-                    heapq.heappush(pq_l, (nd, nr, nc, d_idx))
+                    heapq.heappush(pq_l, (nd, nr, nc))
 
-            if allow_diagonal:
-                for j, (dr, dc) in enumerate(diag_dirs):
-                    nr, nc = r + dr, c + dc
-                    if not (0 <= nr < rows and 0 <= nc < cols) or not walkable[nr][nc]:
-                        continue
-                    if not (walkable[r + dr][c] and walkable[r][c + dc]):
-                        continue
-                    if is_hole[r + dr][c] or is_hole[r][c + dc] or is_hole[nr][nc]:
-                        continue
-                    if is_endpoint[r + dr][c] or is_endpoint[r][c + dc]:
-                        continue
-                    if not (
-                        _elev_ok(r, c, r + dr, c)
-                        and _elev_ok(r, c, r, c + dc)
-                        and _elev_ok(r + dr, c, nr, nc)
-                        and _elev_ok(r, c + dc, nr, nc)
-                    ):
-                        continue
-                    d_idx = 4 + j
-                    turn_pen = 0.002 if (prev_d != -1 and prev_d != d_idx) else 0.0
-                    nd = d_cur + diag_cost + penalties[nr][nc] + turn_pen
-                    if nd < dist_l.get((nr, nc), 1e18) - 1e-9:
-                        dist_l[(nr, nc)] = nd
-                        parent_l[(nr, nc)] = (r, c)
-                        heapq.heappush(pq_l, (nd, nr, nc, d_idx))
-        return parent_l
+        if (sr, sc) not in dist_l:
+            return None
 
-    parent = _run_dijkstra(has_pw)
-    if (gr, gc) not in parent and has_pw:
-        parent = _run_dijkstra(False)
+        path_out: list[tuple[int, int]] = [(sc, sr)]
+        cur_r, cur_c = sr, sc
+        max_steps = rows * cols + 2
+        while (cur_r != gr or cur_c != gc) and len(path_out) < max_steps:
+            best_rc: tuple[int, int] | None = None
+            best_val = 1e18
+            for dr, dc in ortho_dirs:
+                nr, nc = cur_r + dr, cur_c + dc
+                if not (0 <= nr < rows and 0 <= nc < cols) or not walkable[nr][nc]:
+                    continue
+                if not _elev_ok(cur_r, cur_c, nr, nc):
+                    continue
+                d_n = dist_l.get((nr, nc))
+                if d_n is None:
+                    continue
+                cand_val = d_n + 1.0 + penalties[nr][nc]
+                if cand_val < best_val - 1e-9:
+                    best_val = cand_val
+                    best_rc = (nr, nc)
+            if best_rc is None:
+                return None
+            cur_r, cur_c = best_rc
+            path_out.append((cur_c, cur_r))
+        return path_out if (cur_r == gr and cur_c == gc) else None
 
-    if (gr, gc) not in parent:
+    pts = _run_spfa_backward(has_pw)
+    if pts is None and has_pw:
+        pts = _run_spfa_backward(False)
+    if pts is None:
         return [start_xy, goal_xy]
-
-    rev: list[tuple[int, int]] = [(gc, gr)]
-    cur = (gr, gc)
-    while cur != (sr, sc):
-        cur = parent[cur]
-        rev.append((cur[1], cur[0]))
-    rev.reverse()
-    return rev
+    return pts
 
 
 def _compress_collinear_points(pts: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -1732,6 +1733,19 @@ def _resolve_stage_enemy_entry(
     summon_count = 0
     summon_cooldown = 0.0
     summon_init_cd = 0.0
+    courage_cd = 0.0
+    courage_init_cd = 0.0
+    courage_dur = 0.0
+    courage_aspd = 0.0
+    courage_ms = 0.0
+    spin_aoe_cd = 0.0
+    spin_aoe_init_cd = 0.0
+    spin_aoe_dur = 0.0
+    spin_aoe_scale = 0.0
+    spin_aoe_radius = 0.0
+    sky_proj_cd = 0.0
+    sky_proj_init_cd = 0.0
+    sky_proj_scale = 0.0
 
     unhandled_skills: list[str] = []
     unhandled_passive_skills: list[str] = []
@@ -1954,6 +1968,99 @@ def _resolve_stage_enemy_entry(
                         ("magic" in pkey) or ("magic_atk_scale" in s_bb) or deals_arts
                     )
 
+        # Wave g12 high-frequency enemy & boss skills
+        if pkey == "courage" and cd > 0.5:
+            sk_handled = True
+            courage_cd = cd
+            courage_init_cd = init_cd if init_cd > 0.0 else cd
+            courage_dur = max(1.0, float(s_bb.get("duration") or 4.0))
+            courage_aspd = max(0.0, float(s_bb.get("attack_speed") or 80.0))
+            courage_ms = max(0.0, float(s_bb.get("move_speed") or 1.0))
+        elif pkey == "shield" and float(s_bb.get("shield_break") or 0.0) > 0.0:
+            sk_handled = True
+            _sh_hp = float(s_bb.get("shield_break") or 700.0)
+            barrier_refresh_hp = max(barrier_refresh_hp, _sh_hp)
+            barrier_refresh_cd = max(barrier_refresh_cd, max(8.0, cd * 4.0))
+        elif pkey == "skyprojectile" and cd > 0.5:
+            sk_handled = True
+            sky_proj_cd = cd
+            sky_proj_init_cd = init_cd if init_cd > 0.0 else cd
+            sky_proj_scale = max(0.3, float(s_bb.get("atk_scale") or 0.7))
+        elif pkey == "switchmodetrigger" and eid.startswith("enemy_10116_ymgtop"):
+            sk_handled = True
+            spin_aoe_cd = cd if cd > 0.5 else 60.0
+            spin_aoe_init_cd = init_cd if init_cd > 0.0 else 10.0
+            spin_aoe_dur = max(5.0, float(bb_map.get("endrotate.rotate_duration") or 60.0))
+            spin_aoe_scale = max(0.5, float(bb_map.get("rotatedamage.attack@atk_scale") or 1.2))
+            spin_aoe_radius = max(0.8, float(bb_map.get("rotatedamage.attack@range_radius") or 1.0))
+        elif pkey == "skill" and eid.startswith("enemy_10144_xdelk"):
+            sk_handled = True
+        elif pkey == "bigattack" and eid.startswith("enemy_10039_cnvber"):
+            sk_handled = True
+            if 1.5 > power_skill_atk_scale:
+                power_skill_atk_scale = 1.5
+                power_skill_cooldown = cd if cd > 0.5 else 15.0
+                power_skill_init_cd = init_cd if init_cd > 0.0 else 5.0
+        elif eid.startswith("enemy_1551_bolicp") and pkey in ("crossattack", "callbdguad", "smokebomb", "shotgun"):
+            sk_handled = True
+            if pkey == "crossattack" and 2.0 > power_skill_atk_scale:
+                power_skill_atk_scale = 2.0
+                power_skill_cooldown = cd if cd > 0.5 else 8.0
+                power_skill_init_cd = init_cd if init_cd > 0.0 else 4.0
+        elif eid.startswith("enemy_1560_cnvlap") and pkey in ("aoe", "mute", "blink", "lock", "lockfire", "lockfirework"):
+            sk_handled = True
+            if pkey == "aoe" and aoe_skill_cooldown <= 0.0:
+                aoe_skill_radius = 2.0
+                aoe_skill_atk_scale = 1.0
+                aoe_skill_cooldown = cd if cd > 0.5 else 20.0
+                aoe_skill_init_cd = init_cd if init_cd > 0.0 else 5.0
+            elif pkey == "mute":
+                skill_aspd_debuff = min(skill_aspd_debuff, -30.0)
+                skill_aspd_debuff_dur = max(skill_aspd_debuff_dur, float(s_bb.get("mute_duration") or 10.0))
+        elif eid.startswith("enemy_1558_sgactr") and pkey in ("bigattack", "fourdirattack", "block", "bigattack2"):
+            sk_handled = True
+            if pkey in ("bigattack", "fourdirattack") and aoe_skill_cooldown <= 0.0:
+                aoe_skill_radius = 2.2
+                aoe_skill_atk_scale = max(0.5, float(s_bb.get("atk_scale") or 0.8))
+                aoe_skill_cooldown = cd if cd > 0.5 else 20.0
+                aoe_skill_init_cd = init_cd if init_cd > 0.0 else 10.0
+        elif eid.startswith("enemy_1552_mmamiy") and pkey in ("devilparticel", "summonamblls", "triggerdevilparticel", "rotateamblls", "amyeffect"):
+            sk_handled = True
+        elif eid.startswith("enemy_1568_dirctr") and pkey in ("control", "control2", "s3", "replace", "replace2"):
+            sk_handled = True
+        elif eid.startswith("enemy_1545_shpkg") and pkey in ("ray", "burst", "burst_2", "falldawn_a", "falldawn_b"):
+            sk_handled = True
+            if pkey == "burst":
+                aoe_skill_radius = max(aoe_skill_radius, 1.4)
+                aoe_skill_atk_scale = max(aoe_skill_atk_scale, 0.5)
+                aoe_skill_cooldown = 50.0
+                aoe_skill_init_cd = 50.0
+        elif eid.startswith(("enemy_1369_bmbcar1", "enemy_1370_bmbcar2")) and pkey == "explosion":
+            sk_handled = True
+            if eid.startswith("enemy_1369_bmbcar1"):
+                death_boom_atk_scale = max(death_boom_atk_scale, 2.5)
+        elif eid.startswith("enemy_1273_stmgun") and pkey == "cannon":
+            sk_handled = True
+            aoe_skill_radius = max(aoe_skill_radius, 1.0)
+            aoe_skill_atk_scale = max(aoe_skill_atk_scale, float(s_bb.get("atk_scale") or 0.55))
+            aoe_skill_cooldown = cd if cd > 0.5 else 25.0
+            aoe_skill_init_cd = init_cd if init_cd > 0.0 else 10.0
+        elif eid.startswith("enemy_1543_cstlrs") and pkey in ("becomestar", "reborning", "becomestar2", "boomall", "ristarattacktrigger"):
+            sk_handled = True
+        elif eid.startswith("enemy_1417_mmdudu") and pkey == "rockyou":
+            sk_handled = True
+            aoe_skill_radius = max(aoe_skill_radius, 1.4)
+            aoe_skill_atk_scale = max(aoe_skill_atk_scale, 0.35)
+            aoe_skill_cooldown = cd if cd > 0.5 else 25.0
+        elif eid.startswith("enemy_10085_hllevi") and pkey == "roar":
+            sk_handled = True
+            skill_aspd_debuff = min(skill_aspd_debuff, float(s_bb.get("attack_speed") or -30.0))
+            skill_aspd_debuff_dur = max(skill_aspd_debuff_dur, float(s_bb.get("duration") or 15.0))
+            aoe_skill_radius = max(aoe_skill_radius, 3.0)
+            aoe_skill_atk_scale = max(aoe_skill_atk_scale, 0.5)
+            aoe_skill_cooldown = cd if cd > 0.5 else 40.0
+            aoe_skill_init_cd = init_cd if init_cd > 0.0 else 20.0
+
         if not sk_handled and pkey:
             if 0.5 < cd < 600.0:
                 if pkey not in unhandled_skills:
@@ -2002,6 +2109,12 @@ def _resolve_stage_enemy_entry(
         crrol_life_int = max(0.5, float(bb_map.get("mode.enemy_crrol[lifetime].interval") or 1.0))
         e_hp_rec -= (e_hp * crrol_life_r) / crrol_life_int
         is_self_hp_drain = True
+    # Ch.13 Blood Amber (`enemy_1367_dseed`) HP decay
+    if eid.startswith("enemy_1367_dseed") and e_hp_rec == 0.0:
+        _ds_hr = float(bb_map.get("passive.hp_ratio") or 0.0)
+        if _ds_hr > 0.0:
+            e_hp_rec = -e_hp * _ds_hr
+            is_self_hp_drain = True
     raw_p_hit = float(_extract_mval(attrs.get("damageHitratePhysical"), 1.0) or 1.0)
     raw_m_hit = float(_extract_mval(attrs.get("damageHitrateMagical"), 1.0) or 1.0)
     raw_evade = max(0.0, float(bb_map.get("evade.prob") or 0.0))
@@ -2133,6 +2246,7 @@ def _resolve_stage_enemy_entry(
     }
     _is_noncombat_env = (
         eid in _noncombat_explicit_ids
+        or eid.startswith("enemy_10091_hlsttu")
         or (
             not_count
             and lp_reduce == 0
@@ -2219,9 +2333,31 @@ def _resolve_stage_enemy_entry(
         or ("저지당하고 있지 않을 때" in ability_text)
     )
     camera_zone_disables_dr = (
-        ("카메라 존 밖의" in ability_text) or ("카메라를 마주 보지 못함" in ability_text)
+        ("카메라 존 밖의" in ability_text)
+        or ("카메라를 마주 보지 못함" in ability_text)
+        or eid.startswith("enemy_1568_dirctr")
     )
     camera_zone_freezes = "카메라 존에 있을 시 이동 불가" in ability_text
+    dmg_red_requires_gems = eid.startswith("enemy_1558_sgactr") or ("gems.damage_resistance" in bb_map)
+    dmg_red_only_after_revive = eid.startswith("enemy_1292_duskld") and ("aura.damage_resistance" in bb_map)
+    dmg_red_only_with_barrier = eid.startswith("enemy_10128_fearpj") or eid.startswith("enemy_1545_shpkg")
+    if eid.startswith("enemy_10128_fearpj"):
+        barrier_refresh_hp = max(barrier_refresh_hp, round(e_hp * 0.10, 1))
+        e_barrier_hp = max(e_barrier_hp, barrier_refresh_hp)
+    elif eid.startswith("enemy_1545_shpkg"):
+        barrier_refresh_hp = max(barrier_refresh_hp, 1200.0)
+        e_barrier_hp = max(e_barrier_hp, barrier_refresh_hp)
+    elif eid.startswith("enemy_1266_nhapos"):
+        _nh_dps = float(bb_map.get("pollutedarea.polluted_damage_low") or 0.0)
+        if _nh_dps > 0.0:
+            aura_dps = max(aura_dps, max(50.0, _nh_dps))
+        else:
+            aura_dps = max(aura_dps, 50.0)
+        aura_radius = max(aura_radius, float(bb_map.get("pollutedarea.range_radius") or 1.1), 1.1)
+    barrel_disables_dr = eid.startswith("enemy_1551_bolicp")
+    is_crystal_gem = eid.startswith("enemy_10009_sggem")
+    if is_crystal_gem or eid.startswith("enemy_1367_dseed") or eid.startswith("enemy_1370_bmbcar2"):
+        block_cost = 0
     dmg_red = min(0.80, max(0.0, float(bb_map.get("weakness.damage_resistance") or 0.0)))
     for bk, bv in bb_map.items():
         if bk.endswith(".damage_resistance") and 0.0 < bv < 0.95:
@@ -2491,6 +2627,24 @@ def _resolve_stage_enemy_entry(
         refraction_res=round(refraction_res, 1),
         damage_reduction=round(dmg_red, 3),
         dmg_red_only_unblocked=dmg_red_only_unblocked,
+        dmg_red_requires_gems=dmg_red_requires_gems,
+        dmg_red_only_after_revive=dmg_red_only_after_revive,
+        dmg_red_only_with_barrier=dmg_red_only_with_barrier,
+        barrel_disables_dr=barrel_disables_dr,
+        is_crystal_gem=is_crystal_gem,
+        courage_cd=round(courage_cd, 2),
+        courage_init_cd=round(courage_init_cd, 2),
+        courage_dur=round(courage_dur, 2),
+        courage_aspd=round(courage_aspd, 1),
+        courage_ms=round(courage_ms, 2),
+        spin_aoe_cd=round(spin_aoe_cd, 2),
+        spin_aoe_init_cd=round(spin_aoe_init_cd, 2),
+        spin_aoe_dur=round(spin_aoe_dur, 2),
+        spin_aoe_scale=round(spin_aoe_scale, 2),
+        spin_aoe_radius=round(spin_aoe_radius, 2),
+        sky_proj_cd=round(sky_proj_cd, 2),
+        sky_proj_init_cd=round(sky_proj_init_cd, 2),
+        sky_proj_scale=round(sky_proj_scale, 2),
         grants_blocker_block=grants_blocker_block,
         death_spawn_count=death_spawn_cnt,
         death_spawn_consume_on_attack=death_spawn_consume_on_attack,
