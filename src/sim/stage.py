@@ -2280,9 +2280,12 @@ def _resolve_stage_enemy_entry(
         block_cost = 2
 
     if multi_target_count == 1:
-        m_mt = re.search(r"(?:동시에|최대)\s*([2-6])\s*(?:명|개의?\s*목표)", ability_text)
+        m_mt = re.search(
+            r"(?:동시에|최대)\s*(?:([2-6])\s*(?:명|개의?\s*목표)|(?:목표|아군|대상|적)\s*([2-6])\s*(?:명|개))",
+            ability_text,
+        )
         if m_mt:
-            multi_target_count = int(m_mt.group(1))
+            multi_target_count = min(5, int(m_mt.group(1) or m_mt.group(2)))
 
     e_barrier_hp = max(barrier_refresh_hp, float(bb_map.get("shield.dynamic") or 0.0))
     if barrier_aspd_bonus <= 0.0 and float(bb_map.get("shield.attack_speed") or 0.0) > 0.0:

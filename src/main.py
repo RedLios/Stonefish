@@ -119,6 +119,20 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_update_data(args: argparse.Namespace) -> int:
+    from src.core.update_data import run_update_pipeline
+
+    return run_update_pipeline(
+        check_only=args.check_only,
+        force=args.force,
+        skip_levels=args.skip_levels,
+        all_levels=args.all_levels,
+        skip_icons=args.skip_icons,
+        skip_tests=args.skip_tests,
+        workers=args.workers,
+    )
+
+
 def _cmd_switch_server(args: argparse.Namespace) -> int:
     result = switch_server(
         args.server,
@@ -2113,6 +2127,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--servers", nargs="+", choices=SUPPORTED_SERVERS, default=None, help="동기화할 서버 목록 지정 (예: --servers kr cn)")
     p_sync.add_argument("--add-server", action="append", choices=SUPPORTED_SERVERS, default=None, help="기존 서버에 추가 동기화할 서버 (반복 가능)")
     p_sync.set_defaults(func=_cmd_sync)
+
+    p_upd = sub.add_parser(
+        "update-data",
+        help="최신 게임 데이터 동기화·아티팩트 재빌드·신규 레벨/아이콘·무결성 테스트 일괄 실행",
+    )
+    p_upd.add_argument("--check-only", action="store_true", help="업스트림 최신 커밋 여부만 확인 (파일 수정 없음)")
+    p_upd.add_argument("--force", action="store_true", help="해시 일치 여부와 무관하게 테이블·아티팩트·아이콘 강제 갱신")
+    p_upd.add_argument("--skip-levels", action="store_true", help="신규 스테이지/통합전략 레벨 JSON 다운로드 생략")
+    p_upd.add_argument("--all-levels", action="store_true", help="신규뿐 아니라 미캐시된 전체 레벨 JSON 다운로드")
+    p_upd.add_argument("--skip-icons", action="store_true", help="인게임 아바타/적/스킬 아이콘 동기화 생략")
+    p_upd.add_argument("--skip-tests", action="store_true", help="완료 후 pytest 무결성·감사 테스트 생략")
+    p_upd.add_argument("--workers", type=int, default=12, help="병렬 다운로드 워커 수 (기본 12)")
+    p_upd.set_defaults(func=_cmd_update_data)
 
     p_sw = sub.add_parser("switch-server", help="캐시된 서버/언어로 활성 데이터 전환 (기본: 아티팩트 자동 재빌드)")
     p_sw.add_argument("server", choices=SUPPORTED_SERVERS, help="전환할 서버 (kr, cn, en, jp, tw)")
