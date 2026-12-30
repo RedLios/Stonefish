@@ -281,7 +281,7 @@ def run_sim_to_real_audit(
             break
 
     outcomes: list[ReplayRecordOutcome] = []
-    stage_audits: dict[str, StageGimmickAudit] = {}
+    stage_audits: dict[tuple[str, bool], StageGimmickAudit] = {}
     stage_load_errors = 0
     sim_wall_sec = 0.0
 
@@ -300,10 +300,11 @@ def run_sim_to_real_audit(
                 _skip(rec, "execution_failure", "stage load: level JSON missing")
             continue
 
-        g_audit = stage_audits.get(sid)
+        audit_key = (sid, cm)
+        g_audit = stage_audits.get(audit_key)
         if g_audit is None:
-            g_audit = audit_stage_gimmicks(stage, lvl)
-            stage_audits[sid] = g_audit
+            g_audit = audit_stage_gimmicks(stage, lvl, challenge_mode=cm)
+            stage_audits[audit_key] = g_audit
 
         rows = len(stage.tile_grid)
         cols = len(stage.tile_grid[0]) if rows else 0
@@ -704,7 +705,7 @@ def run_sim_to_real_audit(
     for o in gimmick_all:
         if o.cleared:
             continue
-        ga = stage_audits[o.stage_id]
+        ga = stage_audits[(o.stage_id, o.challenge_mode)]
         for tk in ga.unsupported_tiles:
             unsup_tile_impact[tk] += 1
         for dk in ga.unsupported_devices:

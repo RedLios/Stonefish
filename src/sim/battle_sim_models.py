@@ -200,6 +200,12 @@ class StageRuneModifiers:
     char_cost_add_rules: tuple[tuple[str, str, float], ...] = ()  # (prof_mask, buildable_mask, delta)
     char_block_rules: tuple[tuple[str, str, int], ...] = ()  # (prof_mask, buildable_mask, delta)
     char_skill_cd_rules: tuple[tuple[str, str, str, float], ...] = ()  # (prof_mask, buildable_mask, char_filter, scale)
+    char_attr_mul_rules: tuple[tuple[str, str, str, str, float], ...] = ()  # (prof_mask, buildable_mask, char_filter, attr, mul)
+    char_attr_add_rules: tuple[tuple[str, str, str, str, float], ...] = ()  # (prof_mask, buildable_mask, char_filter, attr, add)
+    global_squad_num_limit: int | None = None
+    token_cnt_deltas: tuple[tuple[str, int], ...] = ()  # (trap_or_token_id, delta)
+    ally_sp_recovery_mul: float = 1.0
+    deploy_damage_ratio: float = 0.0
     enemy_mul: dict[str, dict[str, float]] = field(default_factory=dict)  # enemy_id ("" = all) -> attr -> mul
     enemy_add: dict[str, dict[str, float]] = field(default_factory=dict)  # enemy_id ("" = all) -> attr -> add
     enemy_range_mul: dict[str, float] = field(default_factory=dict)
@@ -269,6 +275,9 @@ class StageRuneModifiers:
     tile_bb_mul: dict[str, dict[str, float]] = field(default_factory=dict)
     tile_bb_add: dict[str, dict[str, float]] = field(default_factory=dict)
     tile_bb_assign: dict[str, dict[str, float]] = field(default_factory=dict)
+    tile_bb_loc_mul: dict[tuple[int, int], dict[str, float]] = field(default_factory=dict)
+    tile_bb_loc_add: dict[tuple[int, int], dict[str, float]] = field(default_factory=dict)
+    tile_bb_loc_assign: dict[tuple[int, int], dict[str, float]] = field(default_factory=dict)
     # Authentic `globalBuffs` (toxic mist `periodic_damage`, DP-on-kill `kill_to_add_cost`)
     global_periodic_true_dps: float = 0.0
     global_kill_dp_gain: float = 0.0

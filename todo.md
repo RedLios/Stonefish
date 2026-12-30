@@ -6,58 +6,39 @@
 # 시뮬레이터 기믹 구현 TODO 체크리스트
 
 > 기준 벤치마크:
-> - **최신 전체 기준 (`eb5ff3d` 재측정, `records/zoot_full_actions.jsonl`, `n = 15,775`, 1,855개 스테이지, `--dt 0.20 --no-camp --realistic-roster --max-per-stage 10`)**: Overall Clear **68.52%** (`10,809/15,775`, `g13` 68.34% → **+0.18pp / +28 clears**) · 3★ **56.58%** (`8,926`, **+0.24pp / +39**) · AvgKill **79.83%** (**+0.18pp**) · Clean Non-Camp **n = 10,463** (**68.85%**, 3★ **57.40%**) · Gimmick Non-Camp **n = 5,312** (**67.87%**, 3★ **54.97%**) · Clean Static Core **n = 9,341** (**72.27%**, `6,751/9,341`, Normal **74.83%** / CM **60.21%**, 3★ **60.70%**) · Failure Modes(전체): `unsupported_gimmick` **1,689** · `dps_or_block_leak` **985** · `frontline_collapse` **983** · `early_dp_or_rush` **775** · `redeploy_script` **496** · `timeout` **38** (Clean Static Core 13건) · Skipped: `uncached_stage` **1,107** (`act1~4bossrush` 915, `act14~16mini` 190) · `missing_char` **430** (CN 신규 10인) · `camp_*` 제외 **2,272** (35/35 로컬 캐시 보유)
+> - **최신 전체 기준 (`g19`, `records/zoot_full_actions.jsonl`, `n = 15,777`, 1,855개 스테이지, `--dt 0.20 --no-camp --realistic-roster --max-per-stage 10`)**: Overall Clear **69.01%** (`10,887/15,777`, `g18` 68.79% → **+0.22pp / +34 clears**, `g13` 68.34% → **+0.67pp / +106 clears**) · 3★ **57.37%** (`g18` **+0.10pp**) · AvgKill **80.25%** (**+0.10pp**) · **전 카테고리 미지원 0 (`Tiles 0 · Runes 0 · Devices 0 · Enemies 0`)** · Clean Non-Camp **n = 15,777** (**100.0%**) · Clean Static Core **n = 13,844** (**73.04%**, `10,111/13,844`, `g18` **+0.19pp / +26 clears**, Normal **75.34%** / CM **62.37%**, 3★ **61.13%**) · Failure Modes(전체): `dps_or_block_leak` **1,489** (-9) · `frontline_collapse` **1,400** (-17) · `early_dp_or_rush` **1,064** (-2) · `redeploy_script` **888** (-7) · `timeout` **49** · `unsupported_gimmick` **0** · Skipped: `uncached_stage` **1,107** · `missing_char` **422** · `camp_*` 제외 **2,272**
 > - **RL 목표선**: Overall Clear **75~78%** · Clean Static Core **82~85%** + Negative/Precision 테스트 구축
-> - **완료 기믹 및 이전 벤치마크 이력 (`g1`~`g13`)**: [docs/completed-gimmicks.md](docs/completed-gimmicks.md)
+> - **완료 기믹 및 이전 벤치마크 이력 (`g1`~`g19`)**: [docs/completed-gimmicks.md](docs/completed-gimmicks.md)
 
 ---
 
-## `g14` 우선 과제 (다음 고ROI 타깃)
+## Phase 2 오차 저감 진행 (`g19` 완료 → `g20` 우선 과제)
 
-### 1. 풀액션(`compile_full_action_episode_json`) 플레이어 트랩 배치·스킬 무음 드롭 해소 (`src/sim/native_bridge.py`)
-- [ ] **`_card_specs` 확장 (현재 16종만 등록 → 9,900+건 배치 드롭, 이미 엔진 구현된 장치 포함)**: `trap_123_stmbot`(4,084, `act27side`), `trap_135_portlent`(1,798, `act29side`), `trap_138_winstone`(1,182), `trap_140_dhsb`(757, `act31side`), `trap_139_dhtl`(566, `act31side`), `trap_318_ubodst`(295), `trap_045_dublst`(251), `trap_016_peon`(238), `trap_173_slfrut`(222), `trap_286_tjgsd`(220), `trap_143_rnfcar`(148), `trap_009_battery`(118), `trap_181_sgray`(102), `trap_182_sglink`(101), `trap_100_mhlbmb`(93), `trap_006_antidr`(70), `trap_099_mhflsb`(67)
-- [ ] **트랩 스킬 발동(`kind == "skill" and is_trap`) 확장 (현재 `trap_080_garage` 112건만 처리 → 2,100+건 드롭)**: `trap_126_outset`(644, 제13장 폭탄 기폭), `trap_008_farm`(218), `trap_117_ltstat`(142), `trap_048_neonlamp`(115), `trap_159_lrcore`(99), `trap_252_pckstp`(99), `trap_025_prison`(97), `trap_134_condtr`(84), `trap_211_cjgtow`(62), `trap_171_trpot`(54), `trap_100_mhlbmb`(35), `trap_033_sbomb`(34), `trap_237_hlnpcb`(29), `trap_227_mpweak`(21), `trap_270_spawnp`(20), `trap_184_vtarsn`(17)
+> `g14`~`g19` 상세 완료 항목은 [docs/completed-gimmicks.md](docs/completed-gimmicks.md) 참고 (`g19`: 1★ 로봇 8종 `uses_deploy_limit=False` + 배치 즉시 재능(`Lancet-2`, `THRM-EX`, `Castle-3`, `Friston-3`, `CONFESS-47`), `데겐블레허 S3`·`위디 S2`·`Mon3tr S1/S2`·`슈 S3`·`르무엔 S2`·`ZERO_PARSED_EFFECT` 키 보강, `skill_audit` **오류 0 · 경고 0 · 정보 ≤ 5** → Overall **69.01% (+34 clears, 프리픽스 회귀 0)**, Clean Static Core **73.04% (+26 clears)**).
 
-### 2. 감사기(Audit) 정확도 및 False-Clean 마스킹 해소
-- [ ] **`sim_to_real_audit.py` CM 감사 누락 수정**: `audit_stage_gimmicks(stage, lvl)` 호출 시 `challenge_mode=cm` 미전달 및 `stage_audits`의 `sid` 단일 키 캐싱 버그 수정 (현재 **31개 스테이지·141건·66 fails**의 CM 전용 미구현 룬이 Clean Static CM으로 오분류: `enemy_talent_blackb_add` 21, `global_squad_num_limit` 13, `enemy_skill_blackb_mul` 9, `enemy_talent_blackb_mul` 7, `cbuff_token_initial_cnt` 6, `global_token_cnt_add` 3, `enemy_talent_blackb_max` 3, `ebuff_talent_blackb_mul` 2)
-- [ ] **Rust `engine.rs` no-op 장치 14종 실구현 또는 미구현 복원** (`rust/stonefish_sim/src/engine.rs` L8724–8766 & `src/sim/native_bridge.py`): `SUPPORTED_DEVICE_KINDS`에 등록만 되고 빈 arm(`=> {}`)인 `Valve`(`trap_139_dhtl`), `FateBumper`(`trap_253..254`), `MagicCircle`(`trap_064`), `WaterCannon`(`trap_041`), `PrtsWeak`(`trap_227`), `PortalEntry`/`PortalExit`(`trap_135..136`), `MujicaShadow`(`trap_249`), `ForestTree`(`trap_218..221`), `StageProp`(`trap_248`), `PrintType`(`trap_285..295`), `BombOutset`(`trap_126`), `SeaShell`(`trap_156`), `VendettaCtrl`(`trap_092`) 처리
-- [ ] **`DeviceKind::Supply` 오매핑 분리**: 비보급 장치 15종(`trap_172..176`, `trap_316..318`, `trap_329`, `trap_273..282`)이 `Supply`(8000 HP/100 DEF 공격 가능 오브젝트)로 오매핑된 부분 분리
-- [ ] **`battle_sim.py` 무음 `pass` 룬 복원 또는 실구현** (L460–473, L620–622, L662–663): `env_system_new` 8종(`env_038_act47side`, `env_044_act51side`, `env_039_act50side`, `env_v073_mainline17*`, `env_035_act1break_boss[hud]`, `env_v060_mainline15_prtsCtrl`, `env_005_mainline12_sightSystem`) 및 `char_skill_blackb_add`, `global_enemy_taunt_level_pow`, `char_talent_blackb_assign`, `strife_mode_feature`
+### 1. 우선 오차 저감 대상 (`g20` 후보)
+- [ ] **1★ 로봇 & 저재현 오퍼 잔여 메커니즘 심화**: `Friston-3`(`20.8%`), `THRM-EX`(`23.8%`, 3s 지연 자폭), `Castle-3`(`27.8%`), `위디 S2`(`20.0%`, 물대포 소환수+밀치기), `네크라스 S3`(`26.7%`, 망령 소환/합체), `Mon3tr S1`(`35.9%`), `노시스 S1`(`38.5%`), `리 S3`(`39.1%`), `실버애쉬 더 레인프로스트 S2`(`37.5%`, `counsellor` 특성)
+- [ ] **CN 전용 오퍼 8종 폴백 연동** (`missing_char` **422건 스킵** 복원: `char_4217_makoto`, `char_1015_aglna2`, `char_4247_oxi` 등 `data/cn/gamedata` 연동)
+- [ ] **`timeout` 49건 (Clean Static Core 38건)** 및 `main_09` 미세 변동 (`172→170`) 점검
+- [ ] **`battle_sim.py` 무음 `pass` 룬 실구현 검토**: `env_system_new` 8종 (`env_038_act47side`, `env_044_act51side`, `env_039_act50side`, `env_v073_mainline17*`, `env_035_act1break_boss[hud]`, `env_v060_mainline15_prtsCtrl`, `env_005_mainline12_sightSystem`)
+- [ ] **Rust `engine.rs` 잔여 no-op 장치 실구현 검토**: `FateBumper`, `MagicCircle`, `WaterCannon`, `MujicaShadow`, `ForestTree`, `StageProp`, `PrintType`, `SeaShell`, `VendettaCtrl`
+- [ ] **`test_boom_aura.py` 잔여 2건 정리**: `test_regular_death_boom_still_uses_tag_fallback`
 
-### 3. CM 룬 파싱 누락 및 Normal↔CM 격차 해소 (Normal **74.83%** vs CM **60.21%**, `-14.6pp`)
-- [ ] **`act16d5`(-75.0pp) / `act44side`(-59.1pp) / `act24side`(-58.5pp) / `act42side`(-57.1pp) / `act12side`(-56.8pp)** 격차 원인 점검
-- [ ] **`char_attribute_mul` / `cbuff_attribute` 누락 속성 추가**: `attack_speed`·`magic_resistance`·`professionMask`/`buildableMask` 필터 반영 (`WR-EX-6` CM `attack_speed=0.5` 누락 등)
-- [ ] **미지원 CM 룬 구현**: `global_squad_num_limit`, `cbuff_token_initial_cnt`, `global_token_cnt_add`, `enemy_talent_blackb_max`, `ebuff_talent_blackb_mul`, `env_gbuff_new(deploy_damage)`, `enemy_talent_blackb_add/mul` 잔여 키(`CircleShield.shield_add_rate` 등)
+### 2. CM↔Normal 격차 해소 (Normal **75.34%** vs CM **62.37%**, `-13.0pp`) & 상위 실패 Clean 스테이지
+- [ ] `HE-EX-2` (`act26side_ex02`, 0/17, `굶주린 노오비스트` 17)
+- [ ] `HS-S-4` (`act31side_s04`, 0/15, `폭주한 천주 - 을형` 12)
+- [ ] `CV-EX-6` (`act28side_ex06`, 3/18, `복사에너지 원석충 α` 15)
+- [ ] `LE-EX-8` (`act18side_ex08`, 0/14, `'길거리 취객'` 14)
+- [ ] `OS-S-5` (`act46side_s05`, 0/14) / `H6-4` (`hard_06-04`, 0/14) / `6-14` (`main_06-12`, 0/12)
+- [ ] `CW-EX-1` (`act25side_ex01`, 5/19, `고급 군용 사냥개` 14)
+- [ ] `MT-S-2` (`act42side_s02`, 2/15) / `SL-EX-5` (`act27side_ex05`, 4/17)
+- [ ] `AS-EX-1` (`act35side_ex01`, 0/12, `파손된 대형 그릇`) / `SN-EX-6` (`act17side_ex06`, 1/13, `부영양의 분출자`)
 
-### 4. 잔여 타임아웃 38건 해소 (근본 원인별)
-- [ ] **`BB-10` (5건)**: `enemy_1552_mmamiy` `bleeding` 지속 자해 미파싱
-- [ ] **`FC-EX-8` (5건)**: `enemy_1536_ncrmcr` `chain_1/2`·`sacrifice_1/2` 미구현
-- [ ] **`CR-EX-8` (5건)**: `enemy_1551_bolicp` + 폭발성 통(`trap_142_barrel`) 연동
-- [ ] **`AD-EX-8` (2건)**: `'트라고디아'` 70% 피감/카메라존 연동
-- [ ] **`TA-10` (2건)**: 쉐이 4부위(30~40만 HP) 연동/`break` 기믹
-- [ ] **`M8-7` (2건)** 및 **`WR-EX-6` (`act16d5_ex06`) 하드모드(CM) 상자 회수 타이밍 정밀화**
-
-### 5. 0%~15% Clean Static 핵심 스테이지 근본 원인 수정 (63개 스테이지 중 상위)
-- [ ] `HS-S-4`/`HS-S-3` (`act31side_s04/s03`, 0/15, 0/12): `폭주한 천주 - 을형`(1 HP 비행 부착 공격) + `trap_139_dhtl`/`trap_140_dhsb` 드롭/no-op
-- [ ] `AS-EX-1` (`act35side_ex01`, 0/12): `파손된 대형 그릇`(25,000 HP, `-625 HP/s`) 초반 누수 + `trap_181_sgray`/`trap_182_sglink` 배치 드롭
-- [ ] `EA-EX-6` (`act41side_ex06`, 0/11): `'중점'`(`enemy_10071_ftprg_2_*`) 침입 포인트 위장·소환(`spawn_1..3`, `skill:born`) 미구현으로 초반 즉시 이동 누수
-- [ ] `16-13` (`main_16-12`, 0/12): `'망핵'`(`enemy_10128_fearpj`) 접근 자폭(`BoomAura` 미파싱)·`m0shield`·`blockmcreep`
-- [ ] `13-7` (`tough_13-06`, 0/10): `블러드 앰버`(`enemy_1367_dseed`) `blk=0` + `lp=1` 직행 누수 + `trap_126_outset`(644회) 수동 기폭 드롭/no-op
-- [ ] `SS-EX-4`/`SS-6` (`act45side_ex04/06`, 1/12, 0/10): `울프의 실루엣`(`enemy_10109_mjcgst_2`) 달빛 무관 영구 `blk=0` 오파싱 + `깊게 잠든 어금니` `wakeup` 스킬 누락
-- [ ] `PV-EX-8`/`PV-S-5`/`PV-9` (`act38side`, 0/10 each): `'카르네발레 주인공'` 초반 이동 누수
-- [ ] `6-14`/`6-15`/`6-11`/`6-5`/`H6-4` (`main_06` 51.0%, `hard_06` 46.3%): `눈의 악마 소대`/`프로스트팽`/`쇄빙자` 빙결 추가딜(`atkup`)·냉기/빙결 밸런스 및 `폭주한 숙주 투척병`
-- [ ] `SL-EX-5`/`SL-S-4` (`act27side`, 4/17, 0/11): `바람개비행사`/`노래방랑자` `bus`(젠가 탑승/비행) + `trap_123_stmbot`(4,084회) 배치 드롭
-- [ ] `OS-S-5` (`act46side_s05`, 0/14), `CV-EX-6` (`act28side_ex06`, 3/18), `CW-EX-1` (`act25side_ex01`, 5/19), `MT-S-2`/`MT-S-3` (`act42side_s02/s03`, 2/15, 3/15, `reducecost`·`costmeleeattack`), `SN-EX-6`/`SN-S-3-A` (`act17side`, 1/13, 0/10, `부영양의 분출자` 명흔 전역 공격), `7-18` (2/14), `TW-S-1` (0/10), `BI-EX-4` (0/10), `14-11`/`14-12` (0/10 each)
-
-### 6. 재배치 · 불법 타일 오판 · 특수 모드 처리
-- [ ] **재배치 스크립트 (`has_redeploy_dup` 1,560건, 클리어율 42.1%, `redeploy_script` 실패 496건)**: 다중 재배치·토큰 재소환·스킬 타이밍 정합화 (`WR-EX-8` 18, `SN-EX-8` 14, `CW-S-4` 14, `R8-8` 14, `ZT-S-5` 13, `SL-S-5` 12)
-- [ ] **불법 타일 오판 (`has_invalid_tile` 472건, 클리어율 30.1%)**: `tile_fence_bound`/`tile_character`/`tile_creep`/동적 배치 가능 타일(목교·카누·플랫폼) 배치 가능 판정 점검 (`BP-EX-5` 14, `TA-EX-3` 10, `OS-EX-6` 9, `IG-TR-1` 7)
-- [ ] **특수 이벤트 모드**: `act5bossrush` (**2.4%**, 81/83 fails, 다중 페이즈/보스러시 전환), `act1multi`/`act2multi` (**34.4% / 21.9%**, 협동 모드), `act1halfidle` (**32.6%**)
-
-### 7. 상위 미구현 장치 · 적 · 룬 (`eb5ff3d` 실측 기준)
-- [ ] **상위 미구현 장치**: `trap_211_cjgtow`(38), `trap_212_cjbtow`(38), `trap_286_tjgsd`(38), `trap_146_dhdcr`(36), `trap_098_mire`(35), `trap_157_bounc2`(35), `trap_118_rockfl`(34), `trap_037_airsup`(33), `trap_283_ctlblk`(33), `trap_045_dublst`(33)
-- [ ] **고빈도 미구현 적 기믹**: `enemy_3001_upeopl`(34), `enemy_1567_pope`(33), `enemy_10079_mpmage_2`(33), `enemy_1517_xi`(32), `enemy_1104_lfkght_2`(29), `enemy_1548_ltniak`(28), `enemy_10027_vtsk`(27), `enemy_1559_vtlionk`(27), `enemy_1321_wdarft_2`(27), `enemy_1531_bbrain`(26)
-- [ ] **잔여 미구현 룬**: `enemy_talent_blackb_mul`(15), `mainline14_enemy_sign_effect`(10), `enemy_skill_blackb_mul`(8), `cooperate_enemy_side_shared`(6), `enemy_talent_blackb_add`(6)
+### 3. 저재현 핵심 오퍼레이터 (`g19` Clean Static Core, `n >= 15`)
+- [ ] `char_400_weedy#S2` (20.0%, 12/15) / `char_4093_frston#S0` (20.8%, 19/24) / `char_376_therex#S0` (23.8%, 16/21)
+- [ ] `char_450_necras#S3` (26.7%, 11/15) / `char_286_cast3#S0` (27.8%, 26/36)
+- [ ] `char_4179_monstr#S1` (35.9%, 25/39) / `char_1045_svash2#S2` (37.5%, 10/16) / `char_206_gnosis#S1` (38.5%, 16/26)
+- [ ] `char_322_lmlee#S3` (39.1%, 39/64) / `char_2023_ling#S1` (41.2%, 10/17) / `char_4182_oblvns#S3` (42.9%, 12/21) / `char_491_humus#S1` (43.8%, 9/16)
 
 ---
 

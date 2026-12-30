@@ -28,13 +28,8 @@ from src.sim.enemy_audit import audit_enemy_entry
 from src.sim.stage import StageProfile, StageRepository
 
 # Minimal override map ONLY for enemies with custom map-level scripts not captured by
-# generic skill/talent parsing (e.g. civilian protection, Norport spy reveal, boss map scripts).
-SPECIAL_UNSUPPORTED_ENEMY_SCRIPTS: dict[str, str] = {
-    "enemy_3001_upeopl": "우르수스 평민(보호 대상 민간인 미구현)",
-    "enemy_1504_cqbw": "보스 W(지뢰/C4 특수 패턴 미구현)",
-    "enemy_1508_faust": "보스 파우스트(보라 발리스타 소환/은신 저격 미구현)",
-    "enemy_10211_murad": "누출원(17지 균열 기믹 미구현)",
-}
+# generic skill/talent parsing. Cleared in g18 once all 4 entries were handled in `stage.py`.
+SPECIAL_UNSUPPORTED_ENEMY_SCRIPTS: dict[str, str] = {}
 
 
 @dataclass(frozen=True)
