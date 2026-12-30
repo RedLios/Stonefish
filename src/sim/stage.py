@@ -416,6 +416,7 @@ class StageEnemyEntry(BaseModel):
     # Automatically tracked by `_resolve_stage_enemy_entry` (SSOT: no manual enemy list needed)
     unhandled_skills: list[str] = Field(default_factory=list)
     unhandled_talents: list[str] = Field(default_factory=list)
+    stub_skills: list[str] = Field(default_factory=list)
 
     @property
     def unconditional_boom_scale(self) -> float:
@@ -1753,6 +1754,11 @@ def _resolve_stage_enemy_entry(
 
     unhandled_skills: list[str] = []
     unhandled_passive_skills: list[str] = []
+    stub_skills: list[str] = []
+
+    def _mark_stub_skill(pk: str) -> None:
+        if pk and pk not in stub_skills:
+            stub_skills.append(pk)
     for sk in (merged.get("skills") or []):
         if not isinstance(sk, dict):
             continue
@@ -2034,6 +2040,7 @@ def _resolve_stage_enemy_entry(
                 aoe_skill_init_cd = init_cd if init_cd > 0.0 else 10.0
         elif eid.startswith("enemy_1552_mmamiy") and pkey in ("devilparticel", "summonamblls", "triggerdevilparticel", "rotateamblls", "amyeffect"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1536_ncrmcr") and pkey in ("chain_1", "chain_2", "sacrifice_1", "sacrifice_2", "arson"):
             sk_handled = True
             if pkey in ("chain_1", "chain_2") and aoe_skill_cooldown <= 0.0:
@@ -2048,6 +2055,7 @@ def _resolve_stage_enemy_entry(
                 barrier_refresh_hp = max(barrier_refresh_hp, round(e_hp * 0.25, 1))
         elif eid.startswith("enemy_1568_dirctr") and pkey in ("control", "control2", "s3", "replace", "replace2"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1545_shpkg") and pkey in ("ray", "burst", "burst_2", "falldawn_a", "falldawn_b"):
             sk_handled = True
             if pkey == "burst":
@@ -2067,6 +2075,7 @@ def _resolve_stage_enemy_entry(
             aoe_skill_init_cd = init_cd if init_cd > 0.0 else 10.0
         elif eid.startswith("enemy_1543_cstlrs") and pkey in ("becomestar", "reborning", "becomestar2", "boomall", "ristarattacktrigger"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1417_mmdudu") and pkey == "rockyou":
             sk_handled = True
             aoe_skill_radius = max(aoe_skill_radius, 1.4)
@@ -2223,6 +2232,7 @@ def _resolve_stage_enemy_entry(
                 barrier_refresh_cd = cd if cd > 0.5 else 20.0
         elif eid.startswith("enemy_1576_spbell") and pkey in ("pray", "hurt", "big_attack"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_10016_sggint") and pkey == "block":
             sk_handled = True
             barrier_refresh_hp = max(barrier_refresh_hp, 2000.0)
@@ -2234,6 +2244,7 @@ def _resolve_stage_enemy_entry(
                 barrier_refresh_cd = cd if cd > 0.5 else 45.0
         elif eid.startswith("enemy_2019_cshost") and pkey == "summon":
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_2020_cswrtr") and pkey in ("aoe", "dot", "aoe[rage]", "dot[rage]"):
             sk_handled = True
             if pkey == "aoe" and aoe_skill_cooldown <= 0.0:
@@ -2254,8 +2265,10 @@ def _resolve_stage_enemy_entry(
             skill_aspd_debuff_dur = max(skill_aspd_debuff_dur, 10.0)
         elif eid.startswith(("enemy_1379_ltncdt", "enemy_1378_ltnmst")) and pkey == "charge":
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_10058_cjfrog") and pkey == "prey":
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_8010_mcnist") and pkey in ("get_shield", "multiattack", "fake_revive", "shield_advance", "reborn_like"):
             sk_handled = True
             if pkey == "get_shield":
@@ -2268,8 +2281,10 @@ def _resolve_stage_enemy_entry(
                 aoe_skill_init_cd = init_cd if init_cd > 0.0 else 15.0
         elif eid.startswith("enemy_1356_egun") and pkey == "addenergy":
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1217_rescar") and pkey == "borncar":
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1535_wlfmster") and pkey in ("wildcalling", "fearcage"):
             sk_handled = True
             if pkey == "wildcalling" and aoe_skill_cooldown <= 0.0:
@@ -2279,6 +2294,7 @@ def _resolve_stage_enemy_entry(
                 aoe_skill_init_cd = init_cd if init_cd > 0.0 else 15.0
         elif eid.startswith("enemy_10051_cjmag") and pkey == "summon":
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1429_lrwzrd") and pkey == "laser":
             sk_handled = True
             if 1.4 > power_skill_atk_scale:
@@ -2326,6 +2342,7 @@ def _resolve_stage_enemy_entry(
                 aoe_skill_init_cd = init_cd if init_cd > 0.0 else 20.0
         elif eid.startswith("enemy_10107_mjcdog") and pkey == "getchar":
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1085_sotiwz") and pkey in ("immo", "immo[rage]"):
             sk_handled = True
             if aoe_skill_cooldown <= 0.0:
@@ -2346,6 +2363,7 @@ def _resolve_stage_enemy_entry(
                 aoe_skill_init_cd = init_cd if init_cd > 0.0 else 20.0
         elif eid.startswith("enemy_1538_ymmons") and pkey in ("summonfake1", "reborning", "transporttrigger", "fakecall", "aoe", "call"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1544_cledub") and pkey in ("m1ridicule", "m1maketrouble", "m1activerockfl", "m2maketrouble", "m2ridicule", "m2summonenemy", "m2start"):
             sk_handled = True
             if pkey == "m1maketrouble":
@@ -2405,6 +2423,7 @@ def _resolve_stage_enemy_entry(
                 aoe_skill_init_cd = init_cd if init_cd > 0.0 else 10.0
         elif eid.startswith("enemy_1549_windoc") and pkey in ("extingushwinfire", "extingushwinfire[s2]", "inspireenemy", "nova"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1557_trcerb") and pkey in ("powerattack", "p2skill", "p3skill", "starteat"):
             sk_handled = True
             if pkey == "p3skill" and aoe_skill_cooldown <= 0.0:
@@ -2478,6 +2497,7 @@ def _resolve_stage_enemy_entry(
                 aoe_skill_init_cd = init_cd if init_cd > 0.0 else 30.0
         elif eid.startswith("enemy_1527_martyr") and pkey in ("bounceattackp1", "bounceattackp2", "noonarrived"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1521_dslily") and pkey in (
             "tidewater",
             "rockfall",
@@ -2509,6 +2529,7 @@ def _resolve_stage_enemy_entry(
             skill_aspd_debuff_dur = max(skill_aspd_debuff_dur, 8.0)
         elif eid.startswith("enemy_1580_mnchrn") and pkey == "moveup":
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1581_mnchrs") and pkey == "skill":
             sk_handled = True
             if aoe_skill_cooldown <= 0.0:
@@ -2518,6 +2539,7 @@ def _resolve_stage_enemy_entry(
                 aoe_skill_init_cd = init_cd if init_cd > 0.0 else 10.0
         elif eid.startswith("enemy_10171_ssttz") and pkey in ("triggerpartialprint", "sacrificeenemy"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1523_mandra") and pkey in (
             "petrifiedray",
             "reborn",
@@ -2539,6 +2561,7 @@ def _resolve_stage_enemy_entry(
                 aoe_skill_init_cd = init_cd if init_cd > 0.0 else 12.0
         elif eid.startswith("enemy_1554_lrtsia") and pkey in ("duplicatelrccon", "doom", "duplicatelrcconp2", "doomp2", "duplicatelrcconp3"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_8007_eltrsm") and pkey in (
             "hurldivinerapier",
             "transtomp1m2",
@@ -2630,13 +2653,16 @@ def _resolve_stage_enemy_entry(
                 power_skill_init_cd = init_cd if init_cd > 0.0 else 5.0
         elif eid.startswith("enemy_5503_arcslma") and pkey == "summon":
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_18008_lhbbos") and pkey in ("spawn", "aoeattack", "rebuild"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1539_reid") and pkey == "rush":
             sk_handled = True
             charge_speed_bonus = max(charge_speed_bonus, 0.8)
         elif eid.startswith("enemy_4012_mumssi") and pkey in ("passtheball", "slapshot"):
             sk_handled = True
+            _mark_stub_skill(pkey)
         elif eid.startswith("enemy_1579_nstmom") and pkey in ("raytile", "raytilem2"):
             sk_handled = True
             if pkey == "raytile" and aoe_skill_cooldown <= 0.0:
@@ -3428,6 +3454,7 @@ def _resolve_stage_enemy_entry(
             }
         )
         + unhandled_passive_skills,
+        stub_skills=stub_skills,
     )
 
 

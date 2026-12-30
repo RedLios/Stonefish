@@ -1944,6 +1944,37 @@ export const MapViewerView: React.FC<Props> = ({
             </div>
           );
         })()}
+        {detail?.gimmick_audit && detail.gimmick_audit.is_clean && (detail.gimmick_audit.stub_warning_count ?? 0) > 0 && (() => {
+          const stub = detail.gimmick_audit.stub_warnings ?? [];
+          const tileItems = stub.filter((w) => w.category === "tile").map((w) => w.code);
+          const deviceItems = stub.filter((w) => w.category === "device").map((w) => w.code);
+          const runeItems = stub.filter((w) => w.category === "rune").map((w) => w.code);
+          const enemyItems = stub.filter((w) => w.category === "enemy").map((w) => w.detail);
+          const waveItems = stub.filter((w) => w.category === "wave").map((w) => w.code);
+          return (
+            <div
+              style={{
+                padding: "4px 9px",
+                border: "1px solid rgba(100,116,139,0.45)",
+                background: "rgba(30,41,59,0.42)",
+                fontSize: 10,
+                color: "#cbd5e1",
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 8,
+                alignItems: "center",
+              }}
+              title="시뮬레이터에 등록/스텁 처리되었으나 세부 런타임 동작이 아직 미구현인 기믹 (Stub Warn)"
+            >
+              <b>ℹ 스텁/부분구현 기믹({stub.length}):</b>
+              {tileItems.length > 0 && <span>타일({tileItems.slice(0, 4).join(", ")}{tileItems.length > 4 ? ` 외 ${tileItems.length - 4}` : ""})</span>}
+              {deviceItems.length > 0 && <span>장치({deviceItems.slice(0, 4).join(", ")}{deviceItems.length > 4 ? ` 외 ${deviceItems.length - 4}` : ""})</span>}
+              {runeItems.length > 0 && <span>룬({runeItems.slice(0, 3).join(", ")}{runeItems.length > 3 ? ` 외 ${runeItems.length - 3}` : ""})</span>}
+              {enemyItems.length > 0 && <span>적({enemyItems.slice(0, 2).join(", ")}{enemyItems.length > 2 ? ` 외 ${enemyItems.length - 2}` : ""})</span>}
+              {waveItems.length > 0 && <span>웨이브({waveItems.join(", ")})</span>}
+            </div>
+          );
+        })()}
 
         {(busyMsg || banner) && (
           <div

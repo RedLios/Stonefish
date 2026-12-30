@@ -263,6 +263,39 @@ SUPPORTED_DEVICE_IDS: frozenset[str] = frozenset(SUPPORTED_DEVICE_KINDS) | SUPPO
 # Decorative/non-combat devices that do not alter battle outcomes (reported as soft warnings in CLI).
 COSMETIC_DEVICE_IDS: frozenset[str] = frozenset()
 
+# Pure map-controller marker tokens whose mechanics live in env flags / tile logic rather than device ticks.
+CONTROLLER_MARKER_DEVICE_KINDS: frozenset[str] = frozenset(
+    {
+        "lr_ctrl",
+        "sleep_ctrl",
+        "mire_ctrl",
+    }
+)
+
+# Registered `DeviceKind` values that have NO real runtime behavior in Rust `engine.rs`
+# (empty `{}` tick arm and/or instant self-destruct in `apply_instant_card_device`).
+# Guarded by `test_rust_engine_device_kind_ssot_self_consistency`.
+STUB_DEVICE_KINDS: frozenset[str] = frozenset(
+    {
+        "stage_object",
+        "peon",
+        "fate_bumper",
+        "magic_circle",
+        "water_cannon",
+        "mujica_shadow",
+        "forest_tree",
+        "stage_prop",
+        "print_type",
+        "sea_shell",
+        "vendetta_ctrl",
+        "tianzhu_pillar",
+    }
+)
+
+STUB_DEVICE_IDS: frozenset[str] = frozenset(
+    did for did, kind in SUPPORTED_DEVICE_KINDS.items() if kind in STUB_DEVICE_KINDS
+)
+
 # Tiles fully handled by `compile_stage_native` below (structural + combat/buff/hazard).
 SUPPORTED_TILE_KEYS: frozenset[str] = frozenset(
     {
@@ -359,6 +392,31 @@ COSMETIC_TILE_KEYS: frozenset[str] = frozenset(
     {
         "tile_rcm_crate",
         "tile_rcm_operator",
+    }
+)
+
+# Tiles registered in `SUPPORTED_TILE_KEYS` that have official gameplay mechanics yet zero runtime
+# combat handling in `engine.rs` / `battle_sim.py` (reported as stub warnings instead of False Clean).
+STUB_TILE_KEYS: frozenset[str] = frozenset(
+    {
+        "tile_merope",
+        "tile_rarope",
+        "tile_balloon",
+        "tile_balloon_fbd",
+        "tile_sleep_road",
+        "tile_sleep_wall",
+        "tile_act48side",
+        "tile_mpprts_enemy_born",
+        "tile_green",
+        "tile_sandrope",
+        "tile_sandrope_2",
+        "tile_football",
+        "tile_allygoal",
+        "tile_enemygoal",
+        "tile_act27side",
+        "tile_end_cooperate",
+        "tile_start_cooperate",
+        "tile_wooden_wall",
     }
 )
 

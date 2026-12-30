@@ -150,6 +150,13 @@ COSMETIC_RUNE_KEYS: frozenset[str] = frozenset(
         "level_disable_auto_battle",
         "level_ban_char_skill_hint",
         "global_forbid_pause",
+        # Non-combat logging / metadata env_gbuff keys
+        "act2break_napkgt_log",
+        "act49side_enemy_report_info",
+        "act49side_character_report_born",
+        "act44side_enemy_fall_down_grade",
+        "common_char_melee_built",
+        "cooperate_get_branch",
     }
 )
 
@@ -268,6 +275,7 @@ def _parse_stage_runes(
     predef_overrides: dict[str, bool] = {}
     unhandled_solid: list[str] = []
     unhandled_soft: list[str] = []
+    stub_runes_list: list[str] = []
 
     def _record_unhandled(rkey: str, *, force_soft: bool = False) -> None:
         if not rkey:
@@ -279,6 +287,12 @@ def _parse_stage_runes(
         else:
             if rkey not in unhandled_solid:
                 unhandled_solid.append(rkey)
+
+    def _record_stub(rkey: str) -> None:
+        if not rkey:
+            return
+        if rkey not in stub_runes_list:
+            stub_runes_list.append(rkey)
 
     for r in level_json.get("runes") or []:
         if not isinstance(r, dict):
@@ -403,6 +417,7 @@ def _parse_stage_runes(
             sq_v = int(round(bb_num.get("value", 0.0)))
             if sq_v > 0:
                 g_squad_limit = sq_v
+            _record_stub(key)
         elif key in ("cbuff_token_initial_cnt", "global_token_cnt_add"):
             t_cid = bb_str.get("char", bb_str.get("token", "")).strip()
             t_dv = int(round(bb_num.get("value", 0.0)))
@@ -600,7 +615,7 @@ def _parse_stage_runes(
                 "env_023_act1arcade_car_buff",
                 "env_v074_football_cup_mgr",
             ):
-                pass
+                _record_stub(f"env_system_new({env_k})")
             elif env_k == "env_017_act35side":
                 prism_env = True
                 if "attack_speed" in bb_num:
@@ -623,9 +638,11 @@ def _parse_stage_runes(
                     print_ally_dmg = max(0.0, float(bb_num["print_dmg_to_ally"]))
             elif env_k in ("env_026_act41side", "env_028_act41side_boss"):
                 forest_env = True
+                _record_stub(f"env_system_new({env_k})")
             elif env_k == "env_031_act43side":
                 theater_env = True
                 theater_speed_scale = max(0.0, float(bb_num.get("speed_scale", 0.1)))
+                _record_stub(f"env_system_new({env_k})")
             else:
                 _record_unhandled(f"env_system_new({env_k})" if env_k else key)
         elif key in ("env_gbuff_new", "env_gbuff_new_with_verify"):
@@ -633,17 +650,20 @@ def _parse_stage_runes(
             if gb_k == "defense_buff_add_if_cancelable_buff[enemy]":
                 enemy_cancelable_def_buff = max(enemy_cancelable_def_buff, bb_num.get("def", 100.0) or 100.0)
             elif gb_k in (
-                "mainline16_enemy_target_free",
                 "cooperate_get_branch",
                 "act44side_enemy_fall_down_grade",
                 "common_char_melee_built",
-                "act45side_mujica_special",
                 "act49side_enemy_report_info",
                 "act49side_character_report_born",
                 "act2break_napkgt_log",
+            ):
+                _record_unhandled(f"{key}({gb_k})", force_soft=True)
+            elif gb_k in (
+                "mainline16_enemy_target_free",
+                "act45side_mujica_special",
                 "character_not_withdrawable",
             ):
-                pass
+                _record_stub(f"{key}({gb_k})")
             elif gb_k == "act45side_enemy_global_buff":
                 if bb_num.get("attack_speed", 0.0) != 0.0:
                     mujica_enemy_aspd_buff = max(mujica_enemy_aspd_buff, float(bb_num["attack_speed"]))
@@ -656,8 +676,9 @@ def _parse_stage_runes(
                 ally_sp_mul *= max(0.1, 1.0 + float(bb_num.get("sp_recover_ratio", -0.3)))
             elif gb_k == "deploy_damage":
                 deploy_dmg_ratio = max(deploy_dmg_ratio, abs(float(bb_num.get("hp_ratio", 0.0))))
+                _record_stub(f"{key}({gb_k})")
             elif gb_k == "heal_scale":
-                pass
+                _record_stub(f"{key}({gb_k})")
             else:
                 # Generic stat-modifier env_gbuff_new handling
                 matched_gb = False
@@ -715,7 +736,7 @@ def _parse_stage_runes(
                 e_targets = [x.strip() for x in target_eid.split("|") if x.strip()] if target_eid else [""]
                 for one_eid in e_targets:
                     e_dyn_ab.setdefault(one_eid, []).append(ab_k)
-        elif key == "enemy_skill_radius_mul":
+        elif key in ("enemy_skill_radius_mul", "ebuff_skill_radius"):
             sc = bb_num.get("scale", bb_num.get("value", 1.0))
             if sc > 0.05 and abs(sc - 1.0) > 1e-4:
                 e_targets = [x.strip() for x in target_eid.split("|") if x.strip()] if target_eid else [""]
@@ -760,7 +781,7 @@ def _parse_stage_runes(
             "level_input_card_delete",
             "cooperate_enemy_side_shared",
         ):
-            pass
+            _record_stub(key)
         elif key == "enemy_damage_scale_when_whether_blocked":
             _sc_blk = bb_num.get("scale", 1.0)
             if 0.2 <= _sc_blk <= 3.0 and abs(_sc_blk - 1.0) > 1e-4:
@@ -822,7 +843,7 @@ def _parse_stage_runes(
             "game_city_mode_feature",
             "character_not_withdrawable",
         ):
-            pass
+            _record_stub(pk)
         elif pk:
             _record_unhandled(pk)
 
@@ -941,6 +962,7 @@ def _parse_stage_runes(
         predef_enable_overrides=predef_overrides,
         unhandled_runes=tuple(unhandled_solid),
         soft_unhandled_runes=tuple(unhandled_soft),
+        stub_runes=tuple(stub_runes_list),
     )
 
 

@@ -288,6 +288,7 @@ class StageRuneModifiers:
     # Automatically populated by `_parse_stage_runes` (SSOT: no separate manual list!)
     unhandled_runes: tuple[str, ...] = ()
     soft_unhandled_runes: tuple[str, ...] = ()
+    stub_runes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

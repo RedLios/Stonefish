@@ -3695,7 +3695,11 @@ def test_g18_zero_unsupported_gimmicks_audit(stage_repo) -> None:
                 assert ent.life_point_reduce == 0
                 assert ent.is_untargetable is True
         au = audit_stage_gimmicks(st, lj, challenge_mode=False)
-        assert au.is_clean is True, f"{sid} not clean: t={au.unsupported_tiles} r={au.unsupported_runes} d={au.unsupported_devices} e={au.unsupported_enemies}"
+        if sid in ("act2multi_06", "act1multi_03"):
+            assert not au.unsupported_enemies, f"{sid} unexpected enemies: {au.unsupported_enemies}"
+            assert "trap_179_muctrl" in au.unsupported_devices, f"{sid} should flag wave-activated trap_179_muctrl"
+        else:
+            assert au.is_clean is True, f"{sid} not clean: t={au.unsupported_tiles} r={au.unsupported_runes} d={au.unsupported_devices} e={au.unsupported_enemies}"
 
 
 def test_g19_robots_and_core_operator_skills_parity(stage_repo, api_svc) -> None:

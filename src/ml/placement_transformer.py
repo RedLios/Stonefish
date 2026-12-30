@@ -3618,23 +3618,37 @@ def audit_predefined_tutorial_stage(
             exclusion_reasons=tuple(reasons),
         )
 
-    pd = level_json.get("predefines") or {}
-    tok_cards = [(x.get("inst") or {}).get("characterKey", "") for x in (pd.get("tokenCards") or [])]
-    tok_insts = [(x.get("inst") or {}).get("characterKey", "") for x in (pd.get("tokenInsts") or [])]
-    if tok_cards:
-        reasons.append(f"배치형 특수 장치 카드 미구현: {sorted(set(tok_cards))}")
-    if tok_insts:
-        reasons.append(f"맵 특수 장치 기믹 제외: {sorted(set(tok_insts))}")
-
     from src.sim.gimmick_audit import audit_stage_gimmicks
 
     g_audit = audit_stage_gimmicks(stage, level_json)
+    active_tok_cards = [
+        d.device_id for d in stage.predefined_devices
+        if d.is_card and (d.initial_cnt > 0 or not d.hidden)
+    ]
+    active_tok_insts = [
+        d.device_id for d in stage.predefined_devices
+        if not d.is_card and not d.hidden
+    ]
+    if active_tok_cards:
+        reasons.append(f"셀프플레이 미지원 배치형 장치 카드: {sorted(set(active_tok_cards))}")
+    if active_tok_insts:
+        reasons.append(f"셀프플레이 제외 맵 장치: {sorted(set(active_tok_insts))}")
     if g_audit.unsupported_runes:
         reasons.append(f"특수 환경 룬/버프 미구현: {g_audit.unsupported_runes}")
     if g_audit.unsupported_tiles:
         reasons.append(f"미구현 특수 타일: {g_audit.unsupported_tiles}")
     if g_audit.unsupported_devices:
         reasons.append(f"미구현 장치: {g_audit.unsupported_devices}")
+    if g_audit.stubbed_runes:
+        reasons.append(f"스텁/미구현 환경 룬: {g_audit.stubbed_runes}")
+    if g_audit.stubbed_tiles:
+        reasons.append(f"스텁/미구현 타일: {g_audit.stubbed_tiles}")
+    if g_audit.stubbed_devices:
+        reasons.append(f"스텁/미구현 장치: {g_audit.stubbed_devices}")
+    if g_audit.stubbed_enemies:
+        reasons.append(f"스텁/미구현 적 스킬: {g_audit.stubbed_enemies}")
+    if g_audit.unsupported_wave_actions:
+        reasons.append(f"미구현 웨이브 액션: {g_audit.unsupported_wave_actions}")
     for w in g_audit.solid_warnings:
         if w.category == "enemy":
             reasons.append(w.detail)
